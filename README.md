@@ -209,6 +209,19 @@ and a redacted Gitleaks history scan. Legacy runner scripts delegate to pytest
 and propagate its exit status; a partial pass is not a release or prediction-quality claim.
 Type coverage can expand as feature and model modules land.
 
+Two AI reviewers, Kilo Code Review and CodeRabbit, look at every pull request.
+Both report success whatever they find, and CodeRabbit also reports success when
+it was rate limited and did not review. So merging into main, auto-merge
+included, also waits for two more conditions:
+
+- **Every review thread resolved.** A finding holds the merge until it is fixed
+  and its thread resolved. Whoever pushes the fix replies with the commit and
+  resolves the thread; resolving one without a fix dismisses the finding.
+- **CodeRabbit reviewed** (`.github/workflows/agent-reviews.yml`). It passes
+  only once CodeRabbit's status on the commit says "Review completed". If
+  CodeRabbit was rate limited, failed or skipped, the check fails; comment
+  `@coderabbitai review` on the pull request to ask again, and the check follows.
+
 ```bash
 uv run --locked ruff check .
 uv run --locked mypy
