@@ -84,8 +84,10 @@ def _bin(probability: float, bins: int) -> int:
 
 
 def _log_loss(probability: float, outcome: int, eps: float = EPSILON) -> float:
-    clipped = min(max(probability, eps), 1 - eps)
-    return -math.log(clipped if outcome else 1 - clipped)
+    # Clip the probability given to the observed outcome, so an eps too small
+    # to move 1 - eps below 1.0 still cannot reach log(0).
+    observed = probability if outcome else 1 - probability
+    return -math.log(max(observed, eps))
 
 
 def _validate(

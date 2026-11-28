@@ -15,7 +15,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from enum import Enum
 import hashlib
 import json
-from typing import Any, Mapping
+from typing import Any, Callable, Hashable, Mapping, TypeVar
 
 from tennis_api.models.canonical import (
     Event,
@@ -41,6 +41,7 @@ CUTOFF_POLICY = "prior_event_until_timing_verified"
 REQUIRED_ACTIONS = ("automated_ingestion", "paid_prize_pool_use")
 DECIDED = (MatchStatus.COMPLETED, MatchStatus.RETIRED, MatchStatus.WALKOVER)
 _SYNTHETIC_PREFIX = "synthetic"
+_Record = TypeVar("_Record", PlayerMatchStats, RankingSnapshot)
 
 
 class Partition(str, Enum):
@@ -315,6 +316,36 @@ class PreparedData:
         object.__setattr__(self, "ranking_index", RankingIndex(self.rankings))
 
 
+def _without_conflicts(
+    records: list[_Record],
+    key: Callable[[_Record], Hashable],
+    reason: str,
+    quarantine: Counter[str],
+) -> list[_Record]:
+    """Order-independent de-duplication: identical copies collapse to one,
+    and every copy of a key with differing contents is quarantined."""
+    groups: dict[Hashable, list[_Record]] = {}
+    for record in records:
+        groups.setdefault(key(record), []).append(record)
+    kept: list[_Record] = []
+    for group in groups.values():
+        if len({_canonical_json(item.to_dict()) for item in group}) == 1:
+            kept.append(group[0])
+        else:
+            quarantine[reason] += len(group)
+    return kept
+
+
+def holdout_key(dataset: EvaluationDataset, splits: SeasonSplits) -> str:
+    """Identity of the frozen holdout a claim consumes: source and seasons.
+
+    It deliberately ignores the dataset digest, so editing training, validation
+    or shadow records (or the holdout itself) never makes a fresh holdout.
+    """
+    first, last = splits.holdout
+    return f"{dataset.source_id}:holdout:{first}-{last}"
+
+
 def prepare(dataset: EvaluationDataset, splits: SeasonSplits) -> PreparedData:
     """Partition whole events by start season and quarantine ambiguous records."""
     quarantine: Counter[str] = Counter()
@@ -368,21 +399,35 @@ def prepare(dataset: EvaluationDataset, splits: SeasonSplits) -> PreparedData:
         )
     accepted = {item.match.match_id: item.match for item in matches}
     statistics: dict[MatchId, list[PlayerMatchStats]] = {}
-    stat_keys: set[tuple[MatchId, PlayerId]] = set()
+    kept_stats: list[PlayerMatchStats] = []
     for stats in dataset.statistics:
         target = accepted.get(stats.match_id)
         if target is None or stats.player_id not in (target.player1_id, target.player2_id):
             quarantine["statistics_without_accepted_match"] += 1
         elif target.status is MatchStatus.WALKOVER:
             quarantine["statistics_for_walkover"] += 1
-        elif (stats.match_id, stats.player_id) in stat_keys:
-            quarantine["duplicate_statistics"] += 1
         else:
-            stat_keys.add((stats.match_id, stats.player_id))
-            statistics.setdefault(stats.match_id, []).append(stats)
-    rankings = tuple(item for item in dataset.rankings if item.tour is Tour.ATP)
-    if len(rankings) != len(dataset.rankings):
-        quarantine["ranking_tour_out_of_scope"] += len(dataset.rankings) - len(rankings)
+            kept_stats.append(stats)
+    for stats in _without_conflicts(
+        kept_stats,
+        lambda item: (item.match_id, item.player_id),
+        "conflicting_statistics",
+        quarantine,
+    ):
+        statistics.setdefault(stats.match_id, []).append(stats)
+    in_scope = [item for item in dataset.rankings if item.tour is Tour.ATP]
+    if len(in_scope) != len(dataset.rankings):
+        quarantine["ranking_tour_out_of_scope"] += len(dataset.rankings) - len(in_scope)
+    # Later-available corrections differ in availability and stay valid; two
+    # different snapshots published at the same instant cannot be ordered.
+    rankings = tuple(
+        _without_conflicts(
+            in_scope,
+            lambda item: (item.player_id, item.tour, item.ranking_date, item.provenance.available_at),
+            "conflicting_rankings",
+            quarantine,
+        )
+    )
     matches.sort(key=lambda item: (item.release, item.match.match_id))
     return PreparedData(
         splits=splits,

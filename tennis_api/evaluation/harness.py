@@ -17,6 +17,7 @@ retrospectively. Both refuse real datasets while the source gates are blocked.
 from __future__ import annotations
 
 from collections import Counter
+from bisect import insort
 from dataclasses import dataclass, field
 from datetime import date, datetime
 import heapq
@@ -32,10 +33,11 @@ from tennis_api.evaluation.data import (
     SeasonSplits,
     digest_json,
     event_cutoff,
+    holdout_key,
     prepare,
     require_data_permission,
 )
-from tennis_api.evaluation.metrics import MetricSummary, summarize
+from tennis_api.evaluation.metrics import MetricSummary, brier_score, log_loss, summarize
 from tennis_api.evaluation.registry import (
     EvaluationLedger,
     EvaluationThresholds,
@@ -385,8 +387,16 @@ def _eligible(match: Match, config: EvaluationConfig) -> bool:
     return config.include_retirements and match.status is MatchStatus.RETIRED
 
 
+def _played_order(item: PreparedMatch) -> tuple[datetime, str]:
+    return item.occurred, item.match.match_id
+
+
 class _HistoryIndex:
-    """Known decided results per player, released in prior-event order."""
+    """Known decided results per player.
+
+    Results become visible in release order, but each player's list is kept in
+    match-time order so the history cap keeps the most recently played results.
+    """
 
     def __init__(self, data: PreparedData, allowed: Callable[[PreparedMatch], bool]) -> None:
         self._pending = [
@@ -403,7 +413,7 @@ class _HistoryIndex:
             self._next += 1
             released.append(item)
             for player in (item.match.player1_id, item.match.player2_id):
-                self._by_player.setdefault(player, []).append(item)
+                insort(self._by_player.setdefault(player, []), item, key=_played_order)
         return tuple(released)
 
     def context_inputs(
@@ -413,10 +423,8 @@ class _HistoryIndex:
         for player in players:
             for item in self._by_player.get(player, [])[-limit:] if limit else []:
                 candidates[item.match.match_id] = item
-        chosen = heapq.nlargest(
-            limit, candidates.values(), key=lambda item: (item.occurred, item.match.match_id)
-        )
-        chosen.sort(key=lambda item: (item.occurred, item.match.match_id))
+        chosen = heapq.nlargest(limit, candidates.values(), key=_played_order)
+        chosen.sort(key=_played_order)
         history = tuple(item.match for item in chosen)
         statistics = tuple(
             stats
@@ -458,11 +466,14 @@ def _build_steps(
     if not eval_events:
         return None, None, (), exclusions
     fold_cutoff = event_cutoff(eval_events[0])
+    # The event record itself must also be known by the cutoff; a later
+    # correction would otherwise hand future metadata to the fit.
     train_matches = tuple(
         item.match
         for item in data.matches
         if fold.train_seasons[0] <= item.season <= fold.train_seasons[1]
         and item.release <= fold_cutoff
+        and item.event.provenance.available_at < fold_cutoff
     )
     train_ids = {match.match_id for match in train_matches}
     train_event_ids = {match.event_id for match in train_matches}
@@ -571,6 +582,17 @@ def _checked(
     return response
 
 
+def _lineage_of(response: MatchProbability) -> tuple[object, ...]:
+    """Response metadata that must not depend on player orientation."""
+    return (
+        response.model_version,
+        response.calibration_version,
+        response.coverage,
+        response.warnings,
+        response.includes_availability_risk,
+    )
+
+
 def _run_provider(
     factory: ProviderFactory,
     window: TrainingWindow,
@@ -601,10 +623,11 @@ def _run_provider(
                     if (
                         abs(mirrored.player1_win_probability - (1 - response.player1_win_probability))
                         > config.symmetry_tolerance
-                        or mirrored.model_version != response.model_version
+                        or _lineage_of(mirrored) != _lineage_of(response)
                     ):
                         raise ProviderContractError(
-                            "predict(context.swapped()) must complement predict(context)"
+                            "predict(context.swapped()) must complement predict(context) "
+                            "with the same model, calibration, coverage and warnings"
                         )
             except PredictionUnavailable as exc:
                 gaps[f"provider_unavailable:{exc.reason}"] += 1
@@ -660,14 +683,51 @@ def _run_provider(
     )
 
 
+def _non_regression(
+    item: ProviderFoldResult,
+    baseline: ProviderFoldResult | None,
+    thresholds: EvaluationThresholds,
+) -> list[str]:
+    """Compare losses on the matches both providers predicted, not each one's own set."""
+    if baseline is None or not baseline.predictions:
+        return ["baseline_missing"]
+    reference = {match_id: probability for match_id, probability, _ in baseline.predictions}
+    shared = [
+        (probability, reference[match_id], outcome)
+        for match_id, probability, outcome in item.predictions
+        if match_id in reference
+    ]
+    if len(shared) < thresholds.min_fold_matches:
+        return ["non_regression_not_established"]
+    outcomes = [outcome for _, _, outcome in shared]
+    candidate = [probability for probability, _, _ in shared]
+    base = [probability for _, probability, _ in shared]
+    failures = []
+    if log_loss(candidate, outcomes) - log_loss(base, outcomes) > thresholds.max_log_loss_regression:
+        failures.append("log_loss_regression")
+    if brier_score(candidate, outcomes) - brier_score(base, outcomes) > thresholds.max_brier_regression:
+        failures.append("brier_regression")
+    return failures
+
+
 def check_thresholds(
-    folds: Sequence[FoldResult], thresholds: EvaluationThresholds
+    folds: Sequence[FoldResult],
+    thresholds: EvaluationThresholds,
+    candidates: Sequence[str] = (),
 ) -> tuple[ThresholdResult, ...]:
-    """Apply registered gates to every provider in every fold."""
+    """Apply registered gates to every provider in every fold.
+
+    A candidate in ``candidates`` with no result in a fold (for example a fold
+    whose season holds only walkovers) fails rather than passing silently.
+    """
     results = []
     for fold in folds:
         by_name = {item.provider: item for item in fold.providers}
         baseline = by_name.get(thresholds.baseline)
+        for name in sorted(set(candidates) - set(by_name)):
+            results.append(
+                ThresholdResult(name, fold.fold.name, False, ("no_eligible_matches",))
+            )
         for item in fold.providers:
             failures = []
             overall = item.overall
@@ -684,19 +744,7 @@ def check_thresholds(
             ):
                 failures.append("calibration_in_the_large_above_maximum")
             if item.provider != thresholds.baseline:
-                if baseline is None or baseline.overall.log_loss is None:
-                    failures.append("baseline_missing")
-                elif overall.log_loss is None or overall.brier is None:
-                    failures.append("no_predictions")
-                else:
-                    assert baseline.overall.brier is not None
-                    if (
-                        overall.log_loss - baseline.overall.log_loss
-                        > thresholds.max_log_loss_regression
-                    ):
-                        failures.append("log_loss_regression")
-                    if overall.brier - baseline.overall.brier > thresholds.max_brier_regression:
-                        failures.append("brier_regression")
+                failures.extend(_non_regression(item, baseline, thresholds))
             results.append(
                 ThresholdResult(item.provider, fold.fold.name, not failures, tuple(failures))
             )
@@ -713,6 +761,7 @@ def _lineage(
     run_at: datetime,
     folds: Sequence[FoldResult],
     candidates: Sequence[str],
+    thresholds: EvaluationThresholds,
     registration: Registration | None,
 ) -> dict[str, Any]:
     return {
@@ -740,6 +789,7 @@ def _lineage(
             )
             for name in sorted(candidates)
         },
+        "thresholds": thresholds.to_dict(),
         "registration_digest": None if registration is None else registration.digest,
     }
 
@@ -753,9 +803,7 @@ def _run(
     config: EvaluationConfig,
     thresholds: EvaluationThresholds,
 ) -> tuple[FoldResult, ...]:
-    names = [factory.name for factory in factories]
-    if not names or len(set(names)) != len(names):
-        raise ValueError("provider names must be unique and non-empty")
+    _provider_names(factories)
     results = []
     for fold in folds:
         cutoff, window, steps, exclusions = _build_steps(data, fold, config)
@@ -782,6 +830,13 @@ def _run(
     return tuple(results)
 
 
+def _provider_names(factories: Sequence[ProviderFactory]) -> list[str]:
+    names = [factory.name for factory in factories]
+    if not names or len(set(names)) != len(names) or any(not name.strip() for name in names):
+        raise ValueError("provider names must be unique, non-blank and non-empty")
+    return names
+
+
 def _require_utc(run_at: datetime) -> None:
     if run_at.tzinfo is None or run_at.utcoffset() is None:
         raise ValueError("run_at must be timezone-aware")
@@ -802,6 +857,7 @@ def evaluate_development(
 ) -> EvaluationReport:
     """Evaluate candidates on expanding development folds; the holdout is untouched."""
     _require_utc(run_at)
+    names = _provider_names(factories)
     require_data_permission(dataset, policy, as_of)
     splits = SeasonSplits.from_policy(policy)
     folds = development_folds(splits, eval_seasons)
@@ -810,14 +866,14 @@ def evaluate_development(
     results = _run("development", dataset, factories, folds, data, config, thresholds)
     lineage = _lineage(
         "development", dataset, dataset_digest, splits, config, code_version, run_at,
-        results, [factory.name for factory in factories], None,
+        results, names, thresholds, None,
     )
     report = EvaluationReport(
         kind="development",
         lineage=lineage,
         quarantined=data.quarantined,
         folds=results,
-        thresholds=check_thresholds(results, thresholds),
+        thresholds=check_thresholds(results, thresholds, names),
     )
     if ledger is not None:
         ledger.record_run("development_run", lineage, {"report_digest": report.digest})
@@ -840,15 +896,18 @@ def evaluate_holdout(
     """Evaluate the registered candidates once on the frozen holdout season.
 
     The registration must already be in the ledger and must match this
-    dataset, policy version, candidate set and configuration exactly. A
-    repeated run is refused unless ``override_reason`` is given; it is then
-    recorded and the report is marked contaminated, unfit for selection.
+    dataset, holdout identity, policy version, candidate set and configuration
+    exactly. A repeated run on the same holdout (even with a changed dataset
+    digest) is refused unless ``override_reason`` is given; it is then recorded
+    and the report is marked contaminated, unfit for selection.
     """
     _require_utc(run_at)
+    names = sorted(_provider_names(factories))
     require_data_permission(dataset, policy, as_of)
     splits = SeasonSplits.from_policy(policy)
     dataset_digest = dataset.digest
-    names = sorted(factory.name for factory in factories)
+    if registration.holdout_key != holdout_key(dataset, splits):
+        raise HoldoutRefused("registration names a different holdout")
     if registration.dataset_digest != dataset_digest:
         raise HoldoutRefused("registration names a different dataset")
     if registration.policy_version != splits.policy_version:
@@ -863,14 +922,14 @@ def evaluate_holdout(
     results = _run("holdout", dataset, factories, folds, data, config, registration.thresholds)
     lineage = _lineage(
         "holdout", dataset, dataset_digest, splits, config, code_version, run_at,
-        results, names, registration,
+        results, names, registration.thresholds, registration,
     )
     report = EvaluationReport(
         kind="holdout",
         lineage=lineage,
         quarantined=data.quarantined,
         folds=results,
-        thresholds=check_thresholds(results, registration.thresholds),
+        thresholds=check_thresholds(results, registration.thresholds, names),
         holdout_contaminated=access.contaminated,
     )
     ledger.record_run(

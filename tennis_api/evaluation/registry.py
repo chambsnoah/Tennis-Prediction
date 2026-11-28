@@ -2,20 +2,29 @@
 
 Thresholds, candidates and evaluation configuration are registered for one
 dataset digest before the frozen holdout is touched. The ledger is a
-hash-chained JSON Lines file; editing or removing an earlier entry breaks the
-chain and every later read fails. The first holdout run consumes that holdout;
-another run is refused unless the caller records a reason, and its report is
-then marked contaminated.
+hash-chained JSON Lines file: editing an entry, or removing one that later
+entries follow, breaks the chain and every later read fails. Removing trailing
+entries leaves a valid prefix, so callers that need truncation detection record
+``tip()`` outside the ledger and pass it back as ``anchor``.
+
+Holdout access is counted per holdout identity (source and holdout seasons),
+not per dataset digest, so changing unrelated records cannot reset it. The
+first claim consumes the holdout; another is refused unless the caller records
+a reason, and its report is then marked contaminated. Every read-decide-append
+sequence holds an exclusive lock on a sibling ``.lock`` file (POSIX ``flock``).
 """
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
+import fcntl
 import json
 import math
+import os
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Iterator, Mapping
 
 from tennis_api.evaluation.data import digest_json
 
@@ -85,6 +94,7 @@ class Registration:
 
     registration_id: str
     dataset_digest: str
+    holdout_key: str
     policy_version: str
     candidates: tuple[str, ...]
     config_digest: str
@@ -92,8 +102,10 @@ class Registration:
     registered_at: datetime
 
     def __post_init__(self) -> None:
-        if not self.registration_id.strip():
-            raise ValueError("registration_id is required")
+        if not self.registration_id.strip() or not self.holdout_key.strip():
+            raise ValueError("registration_id and holdout_key are required")
+        if any(not name.strip() for name in self.candidates):
+            raise ValueError("candidate names must not be blank")
         if self.registered_at.tzinfo is None or self.registered_at.utcoffset() is None:
             raise ValueError("registered_at must be timezone-aware")
         if len(set(self.candidates)) != len(self.candidates) or not self.candidates:
@@ -105,6 +117,7 @@ class Registration:
         return {
             "registration_id": self.registration_id,
             "dataset_digest": self.dataset_digest,
+            "holdout_key": self.holdout_key,
             "policy_version": self.policy_version,
             "candidates": sorted(self.candidates),
             "config_digest": self.config_digest,
@@ -130,18 +143,18 @@ class EvaluationLedger:
 
     The caller chooses the path; keep it outside the repository with the
     other private run artifacts. Entries hold digests and lineage, never data.
+    ``anchor``, when given, is an entry hash recorded elsewhere (``tip()`` after
+    a holdout claim); a ledger that no longer contains it fails verification.
     """
 
     path: Path
+    anchor: str | None = None
 
     def entries(self) -> list[dict[str, Any]]:
-        if not self.path.exists():
-            return []
         entries: list[dict[str, Any]] = []
         previous = _GENESIS
-        for number, line in enumerate(
-            self.path.read_text(encoding="utf-8").splitlines(), 1
-        ):
+        lines = self.path.read_text(encoding="utf-8").splitlines() if self.path.exists() else []
+        for number, line in enumerate(lines, 1):
             try:
                 entry = json.loads(line)
             except json.JSONDecodeError as exc:
@@ -157,49 +170,80 @@ class EvaluationLedger:
                 raise LedgerCorrupted(f"ledger line {number} breaks the hash chain")
             previous = entry["entry_hash"]
             entries.append(entry)
+        if self.anchor is not None and self.anchor not in {
+            entry["entry_hash"] for entry in entries
+        }:
+            raise LedgerCorrupted("ledger no longer contains its anchor; it was truncated or replaced")
         return entries
 
-    def _append(self, kind: str, payload: Mapping[str, Any]) -> dict[str, Any]:
+    def tip(self) -> str:
+        """Hash of the last entry; record it outside the ledger to detect truncation."""
         entries = self.entries()
+        return entries[-1]["entry_hash"] if entries else _GENESIS
+
+    @contextmanager
+    def _transaction(self) -> Iterator[list[dict[str, Any]]]:
+        """Hold an exclusive lock from reading the chain until the append completes."""
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self.path.with_name(self.path.name + ".lock").open("a") as lock:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+            try:
+                yield self.entries()
+            finally:
+                fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+
+    def _append(
+        self, entries: list[dict[str, Any]], kind: str, payload: Mapping[str, Any]
+    ) -> dict[str, Any]:
         body = {
+            **payload,
             "schema_version": LEDGER_SCHEMA_VERSION,
             "kind": kind,
             "previous_hash": entries[-1]["entry_hash"] if entries else _GENESIS,
-            **payload,
         }
         entry = {**body, "entry_hash": digest_json(body)}
-        self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.path.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(entry, sort_keys=True) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
         return entry
 
-    def holdout_claims(self, dataset_digest: str) -> list[dict[str, Any]]:
-        """Every recorded attempt to evaluate this dataset's holdout."""
+    @staticmethod
+    def _claims(entries: list[dict[str, Any]], holdout_key: str) -> list[dict[str, Any]]:
         return [
             entry
-            for entry in self.entries()
-            if entry["kind"] == "holdout_claim" and entry["dataset_digest"] == dataset_digest
+            for entry in entries
+            if entry["kind"] == "holdout_claim" and entry["holdout_key"] == holdout_key
         ]
 
-    def register(self, registration: Registration) -> None:
-        """Record thresholds; refused once that dataset's holdout was evaluated."""
-        if self.holdout_claims(registration.dataset_digest):
-            raise HoldoutRefused(
-                "thresholds cannot be registered after the holdout was evaluated"
-            )
-        if any(
-            entry["kind"] == "registration"
-            and entry["registration"]["registration_id"] == registration.registration_id
-            for entry in self.entries()
-        ):
-            raise ValueError("registration_id already used; registrations are immutable")
-        self._append(
-            "registration",
-            {"registration": registration.to_dict(), "registration_digest": registration.digest},
-        )
+    def holdout_claims(self, holdout_key: str) -> list[dict[str, Any]]:
+        """Every recorded attempt to evaluate this holdout, whatever the dataset digest."""
+        return self._claims(self.entries(), holdout_key)
 
-    def require_registration(self, registration: Registration, at: datetime) -> None:
-        for entry in self.entries():
+    def register(self, registration: Registration) -> None:
+        """Record thresholds; refused once that holdout was evaluated."""
+        with self._transaction() as entries:
+            if self._claims(entries, registration.holdout_key):
+                raise HoldoutRefused(
+                    "thresholds cannot be registered after the holdout was evaluated"
+                )
+            if any(
+                entry["kind"] == "registration"
+                and entry["registration"]["registration_id"] == registration.registration_id
+                for entry in entries
+            ):
+                raise ValueError("registration_id already used; registrations are immutable")
+            self._append(
+                entries,
+                "registration",
+                {"registration": registration.to_dict(), "registration_digest": registration.digest},
+            )
+
+    @staticmethod
+    def _require_registration(
+        entries: list[dict[str, Any]], registration: Registration, at: datetime
+    ) -> None:
+        for entry in entries:
             if (
                 entry["kind"] == "registration"
                 and entry["registration_digest"] == registration.digest
@@ -214,33 +258,41 @@ class EvaluationLedger:
     ) -> HoldoutAccess:
         """Record this holdout access before any holdout outcome is read.
 
-        The first claim for a dataset is clean. Later claims are refused unless
+        The first claim for a holdout is clean. Later claims are refused unless
         a reason is given; they are recorded as contaminated. A claim is
         written even if the run then fails, so a crash cannot reset the count.
+        Counting, deciding and appending happen under one lock.
         """
-        self.require_registration(registration, at)
-        prior = len(self.holdout_claims(registration.dataset_digest))
         reason = (override_reason or "").strip() or None
-        if prior and reason is None:
-            raise HoldoutRefused(
-                "the holdout was already evaluated; repeated selection or tuning on it "
-                "is forbidden (pass an override reason to record a contaminated rerun)"
+        with self._transaction() as entries:
+            self._require_registration(entries, registration, at)
+            prior = len(self._claims(entries, registration.holdout_key))
+            if prior and reason is None:
+                raise HoldoutRefused(
+                    "the holdout was already evaluated; repeated selection or tuning on it "
+                    "is forbidden (pass an override reason to record a contaminated rerun)"
+                )
+            access = HoldoutAccess(
+                contaminated=bool(prior), prior_accesses=prior, override_reason=reason
             )
-        access = HoldoutAccess(contaminated=bool(prior), prior_accesses=prior, override_reason=reason)
-        self._append(
-            "holdout_claim",
-            {
-                "dataset_digest": registration.dataset_digest,
-                "registration_digest": registration.digest,
-                "claimed_at": at.isoformat(),
-                "contaminated": access.contaminated,
-                "prior_accesses": prior,
-                "override_reason": reason,
-            },
-        )
+            self._append(
+                entries,
+                "holdout_claim",
+                {
+                    "holdout_key": registration.holdout_key,
+                    "dataset_digest": registration.dataset_digest,
+                    "registration_digest": registration.digest,
+                    "claimed_at": at.isoformat(),
+                    "contaminated": access.contaminated,
+                    "prior_accesses": prior,
+                    "override_reason": reason,
+                },
+            )
         return access
 
-    def record_run(self, kind: str, lineage: Mapping[str, Any], extra: Mapping[str, Any]) -> None:
+    def record_run(self, kind: str, lineage: Mapping[str, Any], details: Mapping[str, Any]) -> None:
+        """Append a run's lineage; ``details`` is stored under its own key."""
         if kind not in ("development_run", "holdout_run"):
             raise ValueError("unknown run kind")
-        self._append(kind, {"lineage": dict(lineage), **extra})
+        with self._transaction() as entries:
+            self._append(entries, kind, {"lineage": dict(lineage), "details": dict(details)})

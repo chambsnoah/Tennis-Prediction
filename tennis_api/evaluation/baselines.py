@@ -58,16 +58,10 @@ class RankingBaseline:
     def predict(self, context: PredictionContext) -> MatchProbability:
         rank1 = self._rank(context.rankings, context.player1_id)
         rank2 = self._rank(context.rankings, context.player2_id)
-        missing = tuple(
-            name
-            for name, rank in (("player1_rank", rank1), ("player2_rank", rank2))
-            if rank is None
-        )
-        observed = tuple(
-            name
-            for name in ("player1_rank", "player2_rank")
-            if name not in missing
-        )
+        # Orientation-independent, so a swapped context reports the same coverage.
+        complete = rank1 is not None and rank2 is not None
+        observed = ("rankings",) if complete else ()
+        missing = () if complete else ("rankings",)
         gap = math.log(rank2 or self.unranked_rank) - math.log(rank1 or self.unranked_rank)
         warnings: tuple[str, ...] = ("uncalibrated_ranking_baseline",)
         if not self.training_rows:

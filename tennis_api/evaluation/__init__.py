@@ -13,6 +13,7 @@ from tennis_api.evaluation.data import (
     EvaluationDataset,
     Partition,
     SeasonSplits,
+    holdout_key,
     require_data_permission,
 )
 from tennis_api.evaluation.harness import (
@@ -59,5 +60,6 @@ __all__ = [
     "evaluate_development",
     "evaluate_holdout",
     "holdout_fold",
+    "holdout_key",
     "require_data_permission",
 ]

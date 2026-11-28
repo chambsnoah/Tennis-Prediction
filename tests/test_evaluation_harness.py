@@ -34,6 +34,7 @@ from tennis_api.evaluation import (
     evaluate_development,
     evaluate_holdout,
     holdout_fold,
+    holdout_key,
 )
 from tennis_api.evaluation.__main__ import main as smoke_main
 from tennis_api.evaluation.data import prepare
@@ -390,9 +391,7 @@ def test_ranking_baseline_learns_a_positive_slope_and_reports_missing_ranks(poli
     assert result.coverage == 1.0
     assert all(":slope=" in v and "slope=-" not in v for v in result.model_versions)
     assert result.overall.log_loss < math.log(2)
-    assert result.warnings.get("missing:player1_rank", 0) + result.warnings.get(
-        "missing:player2_rank", 0
-    ) > 0
+    assert result.warnings.get("missing:rankings", 0) > 0
     assert result.calibration_versions == (None,)
 
 
@@ -525,6 +524,7 @@ def registration(dataset, policy, **overrides):
     values = dict(
         registration_id="reg-1",
         dataset_digest=dataset.digest,
+        holdout_key=holdout_key(dataset, SeasonSplits.from_policy(policy)),
         policy_version=policy["policy_version"],
         candidates=("ranking_baseline", "spy"),
         config_digest=FAST.digest,
@@ -587,7 +587,7 @@ def test_holdout_runs_once_and_reruns_are_recorded_as_contaminated(tmp_path, pol
     assert rerun.holdout_contaminated
     kinds = [entry["kind"] for entry in ledger.entries()]
     assert kinds == ["registration", "holdout_claim", "holdout_run", "holdout_claim", "holdout_run"]
-    claims = ledger.holdout_claims(dataset.digest)
+    claims = ledger.holdout_claims(holdout_key(dataset, SeasonSplits.from_policy(policy)))
     assert [c["contaminated"] for c in claims] == [False, True]
     assert claims[1]["override_reason"] == "audit replay"
 
@@ -702,3 +702,204 @@ def test_smoke_entry_point(capsys):
     assert smoke_main() == 0
     summary = json.loads(capsys.readouterr().out)
     assert set(summary["folds"]) == {"validation-2023", "validation-2024"}
+
+
+# --- review regressions ---------------------------------------------------------------
+
+
+def test_conflicting_rankings_and_statistics_are_quarantined_in_any_order(policy):
+    event = make_event("e", date(2023, 3, 1))
+    played = make_match("m", event, A, B, A)
+    snapshot = make_ranking(A, date(2023, 2, 1), 2)
+    rival = replace(snapshot, rank=20)
+    correction = make_ranking(A, date(2023, 2, 1), 3, available=utc(date(2023, 2, 5)))
+    stats = PlayerMatchStats(
+        match_id=played.match_id, player_id=A, provenance=provenance(utc(date(2023, 3, 9))), aces=3
+    )
+    splits = SeasonSplits.from_policy(policy)
+    for order in ((snapshot, rival), (rival, snapshot)):
+        data = prepare(
+            tiny([event], [played], [*order, correction, snapshot], [stats, replace(stats, aces=4)]),
+            splits,
+        )
+        assert data.quarantined == {"conflicting_rankings": 3, "conflicting_statistics": 2}
+        assert [r.rank for r in data.rankings] == [3]  # the later correction stays valid
+        assert data.statistics == {}
+    # Identical copies collapse to one instead of being quarantined.
+    data = prepare(tiny([event], [played], [snapshot, snapshot], [stats, stats]), splits)
+    assert data.quarantined == {}
+    assert len(data.rankings) == 1 and len(data.statistics[played.match_id]) == 1
+
+
+def test_history_cap_keeps_the_most_recently_played_results(policy):
+    january = make_event("jan", date(2023, 1, 10))
+    february = make_event("feb", date(2023, 2, 10))
+    target = make_event("target", date(2023, 4, 1))
+    matches = [
+        # Played first but published last, still before the target's cutoff.
+        make_match("m-jan", january, A, C, A, available=utc(date(2023, 3, 20))),
+        make_match("m-feb", february, A, D, A),
+        make_match("m-target", target, A, B, A),
+    ]
+    spy = Spy()
+    run(tiny([january, february, target], matches), policy, (spy,),
+        config=replace(FAST, max_history_matches=1))
+    context = next(c for c in spy.contexts if c.target_match_id == MatchId("synthetic:m-target"))
+    assert [m.match_id for m in context.history] == [MatchId("synthetic:m-feb")]
+
+
+def test_training_window_omits_events_corrected_after_the_cutoff(policy):
+    known = make_event("known", date(2022, 5, 1))
+    corrected = replace(
+        make_event("corrected", date(2022, 6, 1)),
+        provenance=provenance(utc(date(2023, 2, 1))),
+    )
+    target = make_event("target", date(2023, 1, 10))
+    matches = [
+        make_match("m-known", known, A, B, A),
+        make_match("m-corrected", corrected, C, D, C),
+        make_match("m-target", target, A, C, A),
+    ]
+    spy = Spy()
+    run(tiny([known, corrected, target], matches), policy, (spy,))
+    window = spy.windows[0]
+    assert [m.match_id for m in window.matches] == [MatchId("synthetic:m-known")]
+    assert [e.event_id for e in window.events] == [known.event_id]
+
+
+def test_swapped_responses_must_keep_their_metadata(policy, dataset):
+    class Drifting(Spy):
+        def predict(self, context):
+            response = super().predict(context)
+            if context.player1_id > context.player2_id:
+                return replace(response, calibration_version="other")
+            return response
+
+    with pytest.raises(ProviderContractError):
+        run(dataset, policy, (Drifting(),))
+
+
+def test_non_regression_compares_the_same_matches(policy, dataset):
+    report = run(dataset, policy, (RankingBaselineFactory(),))
+    baseline = report.folds[0].providers[0]
+    by_id = {match_id: (p, outcome) for match_id, p, outcome in baseline.predictions}
+    # A candidate that answers only the matches the baseline called confidently
+    # and correctly, but less sharply, looks better on its own easy subset than
+    # the baseline does overall. It must still fail on the shared matches.
+    picked = [
+        (match_id, 0.5 + (p - 0.5) * 0.8, outcome)
+        for match_id, (p, outcome) in by_id.items()
+        if (p > 0.5) == bool(outcome) and abs(p - 0.5) > 0.1
+    ]
+    own_loss = log_loss([p for _, p, _ in picked], [o for _, _, o in picked])
+    assert own_loss < baseline.overall.log_loss  # the old aggregate gate would pass it
+    candidate = replace(baseline, provider="cherry", predictions=tuple(picked))
+    fold = replace(report.folds[0], providers=(baseline, candidate))
+    loose = EvaluationThresholds(min_fold_matches=5, max_ece=1.0, max_calibration_in_the_large=1.0)
+    (_, verdict) = check_thresholds([fold], loose)
+    assert "log_loss_regression" in verdict.failures
+    small = EvaluationThresholds(min_fold_matches=10_000)
+    assert "non_regression_not_established" in check_thresholds([fold], small)[1].failures
+
+
+def test_blank_provider_names_are_refused(policy, dataset, tmp_path):
+    with pytest.raises(ValueError):
+        run(dataset, policy, (RankingBaselineFactory(), Spy(name="   ")))
+    with pytest.raises(ValueError):
+        registration(dataset, policy, candidates=("ranking_baseline", "  "))
+
+
+def test_an_empty_holdout_fold_fails_every_candidate(tmp_path, policy):
+    train = make_event("train", date(2024, 3, 1))
+    walkover = make_event("walkover", date(2025, 3, 1))
+    data = tiny(
+        [train, walkover],
+        [make_match("m-train", train, A, B, A),
+         make_match("m-wo", walkover, A, B, A, status=MatchStatus.WALKOVER)],
+    )
+    ledger = EvaluationLedger(tmp_path / "ledger.jsonl")
+    reg = registration(data, policy)
+    ledger.register(reg)
+    report = holdout(data, policy, ledger, reg)
+    assert report.folds[0].providers == ()
+    assert {(t.provider, t.passed, t.failures) for t in report.thresholds} == {
+        ("ranking_baseline", False, ("no_eligible_matches",)),
+        ("spy", False, ("no_eligible_matches",)),
+    }
+    with pytest.raises(HoldoutRefused):  # the empty run still consumed the holdout
+        holdout(data, policy, ledger, reg)
+
+
+def test_development_lineage_records_the_applied_thresholds(policy, dataset):
+    loose = EvaluationThresholds(max_ece=0.10)
+    looser = EvaluationThresholds(max_ece=0.12)
+    first = run(dataset, policy, (RankingBaselineFactory(),), thresholds=loose)
+    second = run(dataset, policy, (RankingBaselineFactory(),), thresholds=looser)
+    assert first.lineage["thresholds"]["max_ece"] == 0.10
+    assert first.digest != second.digest
+
+
+def test_changing_other_records_cannot_reset_a_claimed_holdout(tmp_path, policy, dataset):
+    ledger = EvaluationLedger(tmp_path / "ledger.jsonl")
+    reg = registration(dataset, policy)
+    ledger.register(reg)
+    holdout(dataset, policy, ledger, reg)
+    # Drop one shadow-season match: a new digest, the same frozen holdout.
+    shadow = next(m for m in dataset.matches if m.match_id.startswith("synthetic:m2026"))
+    edited = replace(dataset, matches=tuple(m for m in dataset.matches if m is not shadow))
+    assert edited.digest != dataset.digest
+    with pytest.raises(HoldoutRefused):
+        ledger.register(registration(edited, policy, registration_id="reg-2"))
+    with pytest.raises(HoldoutRefused):
+        holdout(edited, policy, ledger, registration(edited, policy))
+
+
+def test_log_loss_handles_epsilons_below_float_resolution():
+    assert log_loss([1.0], [0], eps=1e-20) == pytest.approx(-math.log(1e-20))
+    assert log_loss([0.0], [1], eps=1e-300) == pytest.approx(-math.log(1e-300))
+
+
+def test_ledger_anchor_detects_trailing_truncation(tmp_path, policy, dataset):
+    path = tmp_path / "ledger.jsonl"
+    ledger = EvaluationLedger(path)
+    reg = registration(dataset, policy)
+    ledger.register(reg)
+    holdout(dataset, policy, ledger, reg)
+    anchor = ledger.tip()
+    lines = path.read_text().splitlines()
+    path.write_text("\n".join(lines[:1]) + "\n")  # drop the claim and the run
+    assert EvaluationLedger(path).entries()  # a bare prefix still verifies...
+    with pytest.raises(LedgerCorrupted):
+        EvaluationLedger(path, anchor=anchor).entries()  # ...but not against the anchor
+
+
+def test_concurrent_ledger_writers_keep_one_chain_and_one_clean_claim(tmp_path, policy, dataset):
+    from concurrent.futures import ThreadPoolExecutor
+
+    path = tmp_path / "ledger.jsonl"
+    reg = registration(dataset, policy)
+    EvaluationLedger(path).register(reg)
+
+    def claim(_):
+        try:
+            return EvaluationLedger(path).claim_holdout(reg, RUN_AT, None).contaminated
+        except HoldoutRefused:
+            return "refused"
+
+    def write(index):
+        EvaluationLedger(path).record_run("development_run", {"run": index}, {"n": index})
+
+    with ThreadPoolExecutor(8) as pool:
+        outcomes = list(pool.map(claim, range(8)))
+        list(pool.map(write, range(16)))
+    assert outcomes.count(False) == 1 and outcomes.count("refused") == 7
+    entries = EvaluationLedger(path).entries()
+    assert len(entries) == 1 + 1 + 16
+
+
+def test_run_details_cannot_override_ledger_fields(tmp_path):
+    ledger = EvaluationLedger(tmp_path / "ledger.jsonl")
+    ledger.record_run("development_run", {"run": 1}, {"schema_version": 2, "lineage": "x"})
+    (entry,) = ledger.entries()
+    assert entry["schema_version"] == 1 and entry["lineage"] == {"run": 1}
+    assert entry["details"] == {"schema_version": 2, "lineage": "x"}

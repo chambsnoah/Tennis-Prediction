@@ -254,27 +254,33 @@ strictly before that instant, so overlapping events and late publications stay
 out. Rankings are the latest ranking date among snapshots available before the
 cutoff, and statistics only accompany included history. Each fold fits its
 candidates on a `TrainingWindow`: training-season records known before the
-fold's first evaluation cutoff. Imputation values, coefficients and any other
-preprocessing come from that window only. A training-season event that runs
-past the cutoff is not fitted. A fitted provider that defines
+fold's first evaluation cutoff, whose event records were also available by
+then. Imputation values, coefficients and any other preprocessing come from
+that window only. A training-season event that runs past the cutoff, or whose
+event record was corrected after it, is not fitted. A fitted provider that defines
 `observe(matches, cutoff)` receives later results, in order, before each later
-event. Contexts carry the `max_history_matches` most recent known results of
-the two players. Player1 is the smaller canonical ID, so orientation never
+event. Contexts carry the `max_history_matches` most recently played known
+results of the two players (by match time, not publication order). Player1 is the smaller canonical ID, so orientation never
 reveals the winner.
 
 Ambiguous records are quarantined with a reason and counted in the report:
 duplicate event or match IDs (every copy), non-ATP events, seasons outside the
 plan, unknown events, unknown match times, and matches dated outside their
-event. Walkovers, withdrawals and unplayed matches are excluded rather than
+event. Identical copies of a ranking or statistics record collapse to one;
+differing copies with the same key (player-match statistics, or rankings with
+the same player, date and availability) are all quarantined, so record order
+never changes the inputs. A later-available ranking correction stays valid. Walkovers, withdrawals and unplayed matches are excluded rather than
 scored, and retirements are excluded unless `include_retirements` is set.
 
 **Provider contract.** Every response must be a `MatchProbability` bound to its
 context (`require_context`). With `check_symmetry` (the default), the swapped
-context must return the complement under the same model version; otherwise
+context must return the complement with the same model and calibration
+versions, coverage, warnings and availability flag; otherwise
 `ProviderContractError` stops the run. A provider declines one prediction by
 raising `PredictionUnavailable(reason)`, which is counted as a coverage gap.
 `RankingBaselineFactory` fits a single-slope logistic model on the log-rank gap
-and reports missing rankings in coverage; it is uncalibrated. `ProviderSlots`
+and reports missing rankings in coverage (`rankings`, orientation-independent);
+it is uncalibrated. Provider names must be unique and non-blank. `ProviderSlots`
 keeps the `elo` and `surface_elo` slots reserved: resolving an unfilled slot
 fails rather than substituting another model.
 
@@ -288,21 +294,32 @@ favourite's and underdog's as-of ranking tier. Cohorts smaller than
 **Thresholds and the holdout.** `EvaluationThresholds` sets minimum coverage,
 fold size and cohort size, the maximum ECE and calibration-in-the-large, and
 the allowed log-loss and Brier regression against the named baseline.
-`check_thresholds` applies them to each provider and fold. A holdout run needs
+`check_thresholds` applies them to each provider and fold. Non-regression is
+measured on the matches both the candidate and the baseline predicted; fewer
+shared matches than `min_fold_matches` report `non_regression_not_established`.
+A candidate with no result in a fold (for example a season of walkovers only)
+fails with `no_eligible_matches`. A holdout run needs
 a `Registration` already in the `EvaluationLedger`, dated no later than the
-run. The registration must name this dataset digest, policy version, candidate
-set, configuration digest and thresholds. The ledger is an append-only,
-hash-chained JSON Lines file, kept outside the repository; an edited or removed
-entry fails verification. `evaluate_holdout` writes a claim before reading any
-holdout outcome. The first claim for a dataset is clean. A later claim is
-refused unless `override_reason` is given; that rerun is recorded and the
-report is marked `holdout_contaminated`. No new thresholds can be registered for
-a dataset whose holdout was claimed.
+run. The registration must name this dataset digest, holdout key
+(`holdout_key`: source and holdout seasons), policy version, candidate set,
+configuration digest and thresholds. The ledger is an append-only,
+hash-chained JSON Lines file, kept outside the repository. An edited entry, or a
+removed entry that later entries follow, fails verification. Removing trailing
+entries leaves a valid prefix, so record `ledger.tip()` somewhere else after a
+holdout claim and open the ledger with `EvaluationLedger(path, anchor=tip)`;
+a ledger that no longer contains the anchor fails. Every read-check-append runs
+under an exclusive `flock` on a sibling `.lock` file, so concurrent writers keep
+one chain and at most one clean claim. `evaluate_holdout` writes a claim before
+reading any holdout outcome. Claims are counted per holdout key, not per dataset
+digest, so editing other records cannot create a fresh holdout. The first claim
+is clean. A later claim is refused unless `override_reason` is given; that
+rerun is recorded and the report is marked `holdout_contaminated`. No new
+thresholds can be registered once that holdout was claimed.
 
 **Lineage.** Every report records the dataset digest, origin and source
 version, the caller's code version, the configuration and its digest, the seed,
-the splits and policy version, the candidates and their model versions, and the
-registration digest. The report digest is deterministic for equal inputs.
+the splits and policy version, the candidates and their model versions, the
+applied thresholds, and the registration digest. The report digest is deterministic for equal inputs.
 Development runs are appended to the ledger when one is given. The CI smoke
 step `python -m tennis_api.evaluation` runs the ranking baseline twice over the
 seeded synthetic generator (`tennis_api.evaluation.synthetic`) and fails if the
