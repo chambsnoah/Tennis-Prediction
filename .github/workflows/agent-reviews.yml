@@ -43,7 +43,7 @@ jobs:
           SHA: ${{ github.event.sha || inputs.sha }}
         run: |
           set -euo pipefail
-          line="$(gh api "repos/$REPO/commits/$SHA/status" --jq '.statuses[] | select(.context == "CodeRabbit") | "\(.state)\t\(.description // "")"' | head -n 1)"
+          line="$(gh api "repos/$REPO/commits/$SHA/status" --jq 'first(.statuses[] | select(.context == "CodeRabbit") | "\(.state)\t\(.description // "")")')"
           state="${line%%$'\t'*}"; desc="${line#*$'\t'}"
           [ -n "$line" ] || { state=missing; desc="no CodeRabbit status on this commit"; }
           echo "CodeRabbit on $SHA: $state ($desc)"
