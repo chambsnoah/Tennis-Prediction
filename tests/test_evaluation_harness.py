@@ -38,7 +38,7 @@ from tennis_api.evaluation import (
 from tennis_api.evaluation.__main__ import main as smoke_main
 from tennis_api.evaluation.data import prepare
 from tennis_api.evaluation.harness import check_thresholds
-from tennis_api.evaluation.metrics import summarize
+from tennis_api.evaluation.metrics import brier_score, log_loss, reliability, summarize
 from tennis_api.evaluation.registry import LedgerCorrupted
 from tennis_api.evaluation.synthetic import SOURCE, synthetic_dataset
 from tennis_api.models.canonical import (
@@ -470,6 +470,27 @@ def test_scoring_rules_on_known_values():
     assert empty.log_loss is None and empty.low_sample
     with pytest.raises(ValueError):
         summarize([1.2], [1], ["a"], bins=10, replicates=0, seed=1, min_matches=1)
+
+
+def test_public_metric_helpers_match_the_summary():
+    probabilities, outcomes = [0.9, 0.2, 0.6, 0.5], [True, False, False, True]
+    summary = summarize(
+        probabilities, outcomes, list("abcd"), bins=4, replicates=0, seed=1, min_matches=1
+    )
+    assert log_loss(probabilities, outcomes) == pytest.approx(summary.log_loss)
+    assert brier_score(probabilities, outcomes) == pytest.approx(summary.brier)
+    assert reliability(probabilities, outcomes, bins=4) == summary.reliability
+    assert reliability([1.0], [1], bins=4)[-1].count == 1  # 1.0 lands in the last bin
+    assert log_loss([0.0], [1], eps=1e-6) == pytest.approx(-math.log(1e-6))
+    for call in (
+        lambda: log_loss([], []),
+        lambda: brier_score([0.5], [1, 0]),
+        lambda: reliability([0.5], [2]),
+        lambda: reliability([0.5], [1], bins=0),
+        lambda: log_loss([0.5], [1], eps=0.0),
+    ):
+        with pytest.raises(ValueError):
+            call()
 
 
 def test_bootstrap_intervals_are_seeded_and_bracket_the_estimate():

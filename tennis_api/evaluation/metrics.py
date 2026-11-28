@@ -83,9 +83,55 @@ def _bin(probability: float, bins: int) -> int:
     return min(int(probability * bins), bins - 1)
 
 
-def _log_loss(probability: float, outcome: int) -> float:
-    clipped = min(max(probability, EPSILON), 1 - EPSILON)
+def _log_loss(probability: float, outcome: int, eps: float = EPSILON) -> float:
+    clipped = min(max(probability, eps), 1 - eps)
     return -math.log(clipped if outcome else 1 - clipped)
+
+
+def _validate(
+    probabilities: Sequence[float], outcomes: Sequence[int | bool], *, allow_empty: bool
+) -> None:
+    if len(probabilities) != len(outcomes):
+        raise ValueError("probabilities and outcomes must align")
+    if not allow_empty and not probabilities:
+        raise ValueError("at least one prediction is required")
+    if any(not math.isfinite(p) or not 0 <= p <= 1 for p in probabilities):
+        raise ValueError("probabilities must be finite and in [0, 1]")
+    if any(outcome not in (0, 1) for outcome in outcomes):
+        raise ValueError("outcomes must be 0/1 or booleans")
+
+
+def log_loss(
+    probabilities: Sequence[float], outcomes: Sequence[int | bool], *, eps: float = EPSILON
+) -> float:
+    """Mean negative log-likelihood of P(player1 wins); outcome = player1 won."""
+    _validate(probabilities, outcomes, allow_empty=False)
+    if not 0 < eps < 0.5:
+        raise ValueError("eps must be in (0, 0.5)")
+    return sum(_log_loss(p, int(y), eps) for p, y in zip(probabilities, outcomes)) / len(
+        probabilities
+    )
+
+
+def brier_score(probabilities: Sequence[float], outcomes: Sequence[int | bool]) -> float:
+    """Mean squared error of P(player1 wins) against the 0/1 outcome."""
+    _validate(probabilities, outcomes, allow_empty=False)
+    return sum((p - int(y)) ** 2 for p, y in zip(probabilities, outcomes)) / len(
+        probabilities
+    )
+
+
+def reliability(
+    probabilities: Sequence[float], outcomes: Sequence[int | bool], *, bins: int = 10
+) -> tuple[ReliabilityBin, ...]:
+    """Equal-width bins on [0, 1]; the last bin includes 1. Empty bins report None."""
+    _validate(probabilities, outcomes, allow_empty=False)
+    if bins < 1:
+        raise ValueError("bins must be positive")
+    totals = _Totals.empty(bins)
+    for p, y in zip(probabilities, outcomes):
+        totals.add(p, int(y))
+    return totals.reliability()
 
 
 def _correct(probability: float, outcome: int) -> float:
@@ -136,6 +182,23 @@ class _Totals:
             self.bin_p[index] += other.bin_p[index]
             self.bin_y[index] += other.bin_y[index]
 
+    def reliability(self) -> tuple[ReliabilityBin, ...]:
+        bins = len(self.bin_n)
+        return tuple(
+            ReliabilityBin(
+                lower=index / bins,
+                upper=(index + 1) / bins,
+                count=self.bin_n[index],
+                mean_probability=self.bin_p[index] / self.bin_n[index]
+                if self.bin_n[index]
+                else None,
+                observed_rate=self.bin_y[index] / self.bin_n[index]
+                if self.bin_n[index]
+                else None,
+            )
+            for index in range(bins)
+        )
+
     def ece(self) -> float:
         return sum(
             abs(p - y) for p, y in zip(self.bin_p, self.bin_y)
@@ -169,37 +232,19 @@ def summarize(
     min_matches: int,
 ) -> MetricSummary:
     """Score player1 probabilities against 0/1 outcomes, clustered by event."""
-    if not len(probabilities) == len(outcomes) == len(clusters):
+    _validate(probabilities, outcomes, allow_empty=True)
+    if len(clusters) != len(probabilities):
         raise ValueError("probabilities, outcomes and clusters must align")
     if bins < 1 or replicates < 0:
         raise ValueError("bins must be positive and replicates non-negative")
-    if any(not 0 <= p <= 1 or not math.isfinite(p) for p in probabilities):
-        raise ValueError("probabilities must be finite and in [0, 1]")
-    if any(outcome not in (0, 1) for outcome in outcomes):
-        raise ValueError("outcomes must be 0 or 1")
     total = _Totals.empty(bins)
     by_cluster: dict[str, _Totals] = {}
     for probability, outcome, cluster in zip(probabilities, outcomes, clusters):
         total.add(probability, outcome)
         by_cluster.setdefault(cluster, _Totals.empty(bins)).add(probability, outcome)
-    reliability = tuple(
-        ReliabilityBin(
-            lower=index / bins,
-            upper=(index + 1) / bins,
-            count=total.bin_n[index],
-            mean_probability=total.bin_p[index] / total.bin_n[index]
-            if total.bin_n[index]
-            else None,
-            observed_rate=total.bin_y[index] / total.bin_n[index]
-            if total.bin_n[index]
-            else None,
-        )
-        for index in range(bins)
-    )
+    curve = total.reliability()
     if total.n == 0:
-        return MetricSummary(
-            0, 0, None, None, None, None, None, {}, reliability, low_sample=True
-        )
+        return MetricSummary(0, 0, None, None, None, None, None, {}, curve, low_sample=True)
     point = total.metrics()
     intervals: dict[str, Interval] = {}
     if replicates and len(by_cluster) > 1:
@@ -226,6 +271,6 @@ def summarize(
         ece=point["ece"],
         calibration_in_the_large=(total.probability - total.outcome) / total.n,
         intervals=intervals,
-        reliability=reliability,
+        reliability=curve,
         low_sample=total.n < min_matches,
     )
