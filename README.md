@@ -219,8 +219,8 @@ included, also waits for two more conditions:
   resolves the thread; resolving one without a fix dismisses the finding.
 - **CodeRabbit reviewed** (`.github/workflows/agent-reviews.yml`). It passes
   only once CodeRabbit's status on the commit says "Review completed". If
-  CodeRabbit was rate limited, failed or skipped, the check fails; comment
-  `@coderabbitai review` on the pull request to ask again, and the check follows.
+  CodeRabbit was rate limited, failed or skipped, the status fails; comment
+  `@coderabbitai review` on the pull request to ask again, and the status follows.
 
 ```bash
 uv run --locked ruff check .
