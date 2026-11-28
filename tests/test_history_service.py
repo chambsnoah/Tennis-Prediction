@@ -174,6 +174,9 @@ def test_invalid_monitoring_input_is_refused(client, season_root):
     write_monitoring(season_root, thresholds={"unknown": 1})
     response = client.post("/api/pool/history", json={"event_id": "monte_carlo"})
     assert response.get_json() == {"error": "invalid_monitoring_input"}
+    scheduled = client.post("/api/pool/decision", json=decision_payload(trigger="schedule"))
+    assert scheduled.get_json() == {"error": "invalid_monitoring_input"}
+    decide(client)  # a refresh the user asked for does not depend on monitoring.json
 
 
 def correction(hours, key):

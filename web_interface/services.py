@@ -610,9 +610,13 @@ class LocalServices:
         trigger = RefreshTrigger(_choice(request, "trigger", "user_request", TRIGGERS))
         store = self._history_store()
         history = store.load() if store else RecommendationHistory()
+        # monitoring.json is read only for a scheduled refresh, so a broken file never
+        # blocks a refresh the user asked for.
+        schedule = (self._monitoring().schedule(event_id)
+                    if trigger is RefreshTrigger.SCHEDULE else None)
         refresh = authorize_refresh(trigger, event_id=event_id, now=now,
                                     deadline=terms.deadline, history=history,
-                                    schedule=self._monitoring().schedule(event_id))
+                                    schedule=schedule)
         if not refresh.allowed:
             raise ServiceError("refresh_" + refresh.reason, 409)
         job = DecisionJob(
