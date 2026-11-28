@@ -175,7 +175,8 @@ class EvaluationLedger:
             previous = entry["entry_hash"]
             entries.append(entry)
         if self.anchor is not None and self.anchor not in {
-            entry["entry_hash"] for entry in entries
+            _GENESIS,  # the tip of an empty ledger anchors the empty prefix
+            *(entry["entry_hash"] for entry in entries),
         }:
             raise LedgerCorrupted("ledger no longer contains its anchor; it was truncated or replaced")
         return entries

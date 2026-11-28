@@ -333,7 +333,8 @@ def _without_conflicts(
             kept.append(group[0])
         else:
             quarantine[reason] += len(group)
-    return kept
+    # Input order must never reach provider inputs or context digests.
+    return sorted(kept, key=lambda item: _canonical_json(item.to_dict()))
 
 
 def holdout_key(dataset: EvaluationDataset, splits: SeasonSplits) -> str:

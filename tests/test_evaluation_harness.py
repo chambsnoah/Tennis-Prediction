@@ -931,3 +931,33 @@ def test_run_details_cannot_override_ledger_fields(tmp_path):
     (entry,) = ledger.entries()
     assert entry["schema_version"] == 1 and entry["lineage"] == {"run": 1}
     assert entry["details"] == {"schema_version": 2, "lineage": "x"}
+
+
+def test_statistics_order_never_changes_contexts(policy):
+    early = make_event("early", date(2023, 2, 1))
+    target = make_event("target", date(2023, 3, 1))
+    earlier = make_match("m-early", early, A, C, A)
+    stats = [
+        PlayerMatchStats(
+            match_id=earlier.match_id, player_id=player,
+            provenance=provenance(utc(date(2023, 2, 9))), aces=aces,
+        )
+        for player, aces in ((A, 3), (C, 5))
+    ]
+    digests = []
+    for order in (stats, stats[::-1]):
+        spy = Spy()
+        run(tiny([early, target], [earlier, make_match("m-target", target, A, C, A)], (), order),
+            policy, (spy,))
+        digests.append(spy.contexts[0].digest)
+    assert digests[0] == digests[1]
+
+
+def test_empty_ledger_tip_is_a_valid_anchor(tmp_path):
+    path = tmp_path / "ledger.jsonl"
+    tip = EvaluationLedger(path).tip()
+    assert EvaluationLedger(path, anchor=tip).entries() == []
+    EvaluationLedger(path).record_run("development_run", {"run": 1}, {})
+    assert len(EvaluationLedger(path, anchor=tip).entries()) == 1
+    with pytest.raises(LedgerCorrupted):
+        EvaluationLedger(path, anchor="f" * 64).entries()
