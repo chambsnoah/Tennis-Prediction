@@ -362,7 +362,8 @@ build these records and call the job functions or `preview_upload` themselves.
 | `POST /api/pool/scenarios` | `simulate_tournament` | `build_scenarios` over a canonical draw; per-player mean/p90 points and the rule register used |
 | `POST /api/pool/recommend` | `recommend` | Scenarios plus `optimizer.recommend` for a configured pool `event_id` (the draw's event and scoring kind must match it) and optional `EntryState`; refused with `deadline_passed` once a configured season says the event is locked |
 | `POST /api/pool/season` | `season` | `{event_id, allow_provisional}`: ledger replay at the server clock; banks, uses, standings, gaps, calendar and the decision/monitoring mode |
-| `POST /api/pool/decision` | `decision` | Scenario fields plus `event_id`, `objective`, `season_objective` and an optional locked `compare` sheet; refused with `deadline_passed` at or after the deadline |
+| `POST /api/pool/decision` | `decision` | Scenario fields plus `event_id`, `objective`, `season_objective`, an optional locked `compare` sheet and `trigger` (`user_request` by default, or `schedule`); refused with `deadline_passed` at or after the deadline; returns and stores the refresh's snapshot |
+| `POST /api/pool/history` | `history` | `{event_id, allow_provisional}`: stored snapshots, what changed between them, schedule slots, retroactivity check, drift diagnostics and model versions |
 
 **No request paths.** Legacy tournaments are addressed by catalog ID
 (`YYYY/slug`, fixed patterns), pool events by an ID from the configured
@@ -482,11 +483,112 @@ API response, kept in page memory only, rendered as text, and never logged;
 ledger failures return `invalid_season_input` without detail.
 
 Not yet in the dashboard: exporting the commissioner sheet
-(`tennis_pool.submission`), importing season workbooks into the ledger, and
-importing results to update season state; the operator edits `season.json`.
+(`tennis_pool.submission`) and importing season workbooks or results through
+the page; the operator edits `season.json` and `monitoring.json`, and the
+history view checks that no edit changed what a stored snapshot saw.
 Stress tests and calibrated artifacts are separate work, so without a
 configured provider loader the decision route answers `no_provider_loader`.
 
 Tests build synthetic tournaments, workbooks, registries, draws, seasons and a
 fixture provider at runtime; the fixture provider is uncalibrated and exists
 only to exercise the boundary.
+
+## Recommendation History and Drift
+
+Three pure-Python modules cover the season after a recommendation: what was
+recommended and why it changed (`tennis_pool.history`, described in the
+[pool modules](pool/modules.md#recommendation-history)), how the probabilities
+are doing (`tennis_api.monitoring`) and which model version is in use
+(`tennis_api.model_registry`). None of them fetches data, trains a model or
+switches models on its own.
+
+**Prediction log and result import.** `PredictionLog` holds pre-match
+`PredictionRecord`s (a `MatchProbability`, the match and event, when it was
+recorded and cohort labels such as surface or round) and the `MatchOutcome`s
+imported later. A prediction cannot be replaced, or recorded once its result is
+known. `import_outcomes` attaches outcomes without touching any prediction (the
+predictions' digest is checked) and refuses evidence not yet available at the
+import time or a different outcome for a recorded match. Outcomes known at or
+before a prediction's cutoff are quarantined (`known_before_prediction`), and
+those naming another winner or event are quarantined too. Unverified outcomes
+(`verified_by` is null), walkovers and outcomes without a prediction are kept
+but never scored.
+
+**Monitoring.** `monitor(log, now=..., model_version=..., thresholds=...)`
+scores the latest `MonitoringPolicy.window` verified outcomes (500 by default)
+known before `now`, overall and for each cohort. It calls the chronological
+harness's `tennis_api.evaluation.metrics.summarize` (log loss, Brier, ECE,
+calibration in the large, reliability bins and event-cluster bootstrap
+intervals) and uses the harness's registered `EvaluationThresholds`; it has
+no metric code of its own. A cohort below `min_cohort_matches`, or with a
+single event and so no interval, gets a `small_sample` caution and no alarm.
+Otherwise warnings are raised for:
+
+- degraded performance: the lower end of the log-loss interval is above the
+  active model's promotion reference, or above the named baseline's log loss
+  on the same matches, by more than `max_log_loss_regression`;
+- miscalibration: the lower end of the ECE interval exceeds `max_ece`, or
+  calibration in the large exceeds `max_calibration_in_the_large` and two
+  binomial standard errors;
+- low coverage: fewer than `min_coverage` of the recent verified matches had
+  a pre-match prediction (a caution below the minimum sample);
+- ownership error: the mean absolute gap between projected and realized
+  ownership exceeds `max_ownership_mae` (0.10, an unfitted default) over at
+  least `min_ownership_events` events (a caution with fewer);
+- stale sources (no successful read within `max_age_hours`) and schema
+  changes (the observed schema differs from the expected one).
+
+Any warning attaches a `baseline_option`: the configured `NamedBaseline` with
+`requires_explicit_choice: true`, or a note that none is configured. Missing
+coverage tallies come from the predictions' declared missing features.
+
+**Model versions.** `ModelRegistry` is an append-only list of `register`,
+`record_evaluation`, `promote` and `rollback` entries in time order, replayed
+and checked whenever it is built or parsed. Promotion needs a registered
+candidate whose training inputs are marked verified, a recorded
+`ChronologicalEvidence` from a `holdout_run` whose test window starts strictly
+after the training cutoff, that passed the registered thresholds and was not
+contaminated, and an approver and reason. Rollback re-activates an earlier
+promoted version, again with an approver and reason. `active(at)` gives the
+version in use at any time and `reference(version)` the evaluation it was
+promoted on, which the monitor uses as its reference log loss.
+
+**In the local app.** The decision job builds a `RecommendationSnapshot` for
+every refresh and returns it with the result. If the operator has created a
+`history` folder in the trusted pool directory (owned by the running user, not
+group or world writable), the service appends it to `history/snapshots.jsonl`:
+one line per snapshot with its ID and the chain digest, written with
+`O_APPEND | O_NOFOLLOW` and mode 0600, at most 32 MiB. Lines are never
+rewritten; a file whose chain does not verify is refused with
+`history_tampered` and is not repaired. Without the folder nothing is stored.
+The response's `history.change` explains the refresh against the last stored
+snapshot.
+
+A refresh is either the user's request (the default) or
+`"trigger": "schedule"`, which is accepted only at a due, unused slot of the
+event's configured schedule (`refresh_not_due`, `refresh_no_schedule` or
+`refresh_slot_already_refreshed` otherwise). The app never starts a refresh
+by itself; an operator-run scheduler may post the scheduled request.
+
+The optional, operator-maintained `monitoring.json` in the pool directory is
+read on every request and never written:
+
+```json
+{"schema_version": 1, "predictions": <PredictionLog>, "registry": <ModelRegistry>,
+ "baseline": <NamedBaseline>, "sources": [<SourceStatus>],
+ "ownership": [<OwnershipObservation>], "schedules": [<RefreshSchedule>],
+ "policy": <MonitoringPolicy>, "thresholds": {<EvaluationThresholds fields>}}
+```
+
+Every key but `schema_version` is optional. `/api/pool/history` runs as a
+bounded job. It lists the event's snapshots and the changes between them,
+replays `season.json` at every snapshot's cutoff to report any snapshot whose
+ledger inputs would now differ, reports the schedule's next slot, and runs the
+monitor for the registry's active model at the server clock. Without a
+promoted model it monitors the most recently recorded version, without a
+reference, and says so. The dashboard's seventh panel shows all of this,
+loaded after each refresh or with "History and monitoring".
+
+Calibrated artifacts and real historical data are still blocked by the data
+gates, so the monitor has nothing real to score yet: tests generate synthetic
+predictions, outcomes, sources, registries and snapshots at runtime.

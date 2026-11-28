@@ -399,6 +399,70 @@ rival choice noise) are unfitted priors disclosed in every plan. Fitting them
 and validating policies on real history needs the chronological backtesting
 harness. Tests use synthetic entries only.
 
+## Recommendation History
+
+`tennis_pool.history` keeps an immutable record of every refresh of an event
+decision and explains what changed between refreshes.
+
+```python
+from tennis_pool.history import (
+    RecommendationHistory, RefreshSchedule, RefreshTrigger, authorize_refresh,
+    import_results,
+)
+
+decision = authorize_refresh(RefreshTrigger.SCHEDULE, event_id="madrid", now=now,
+                             deadline=terms.deadline, history=history, schedule=schedule)
+history = history.append(snapshot)        # a new history; the old one is unchanged
+history.changes("madrid")                 # one SnapshotChange per consecutive pair
+result = import_results(ledger=ledger, log=log, history=history, at=now,
+                        records=audited_points, outcomes=match_results)
+```
+
+**Snapshots.** A `RecommendationSnapshot` holds the event, creation time,
+information cutoff, trigger, the inputs as of the cutoff (draw digest and
+source version, ranking digest, withdrawal probabilities, the ledger history
+digest replayed at the cutoff, the information snapshot digest and each cited
+observation used, scenario digest, count, seed and objectives), the artifact,
+model, calibration and rule versions, and the sheet with its expected points,
+standard error, P(top-3), expected payout and tie count. Its `snapshot_id` is
+the SHA-256 of all of that, so editing a stored snapshot changes its identity.
+A snapshot cannot use information at or after its cutoff, or a cutoff after
+its creation. The dashboard's decision job builds one on every refresh; it
+records no observations yet because the decision does not read any.
+
+**History.** `RecommendationHistory` is append-only: snapshots of one event
+are kept in creation order, an identical retry is a no-op, and each schedule
+slot holds at most one scheduled refresh. `head` is a hash chain over the
+snapshot IDs. Availability changes (new draws, news, withdrawals, results)
+produce a new snapshot; they never rewrite an old one.
+
+**Explaining changes.** `explain_change(before, after)` names each changed
+input (cutoff, draw, rankings, news added or no longer used, withdrawal
+probabilities, season ledger, model, calibration, rules, settings), the
+primaries in and out, primaries whose substitute changed, and the change in
+expected points and P(top-3). Each refresh draws its own scenarios, so the
+two estimates are independent: a move within two combined standard errors,
+with P(top-3) moving under 1.5 points, is reported as simulation noise.
+
+**Refresh policy.** `authorize_refresh` allows a refresh before the deadline
+when the user asks for it, or at a configured `RefreshSchedule` slot that is
+due and not yet used. Only the latest due slot counts; missed earlier slots
+are not replayed, and slots at or after the deadline are never offered.
+Nothing refreshes on its own: a schedule only permits a refresh that a
+caller (for example the operator's own scheduler) requests.
+
+**Results never rewrite the past.** `retroactive_changes(history, ledger)`
+replays the ledger at every snapshot's cutoff and lists snapshots whose
+ledger history digest no longer matches. `import_results` appends audited
+ledger records (season state) and match outcomes (the prediction log, see
+[drift monitoring](../architecture.md#recommendation-history-and-drift)). It
+refuses evidence not yet available at the import time and raises
+`RetroactiveImportError`, changing nothing, when a backdated record would
+change what a stored snapshot saw before its cutoff. Recorded pre-match
+predictions stay byte-identical.
+
+Tests use synthetic snapshots, ledgers and outcomes only.
+
 ## Submission Export
 
 `tennis_pool.submission` fills the commissioner's pick template for one

@@ -21,6 +21,14 @@
         invalid_rankings: 'The rankings file is not a list of canonical ranking snapshots for draw players.',
         busy: 'Another job is running; try again in a moment.',
         job_timeout: 'The job hit its time limit; lower the simulations.',
+        history_tampered: 'history/snapshots.jsonl failed its hash-chain check. Stored snapshots are never repaired automatically; restore the file from a backup.',
+        history_conflict: 'This snapshot conflicts with the stored history (creation order or schedule slot).',
+        history_full: 'The snapshot history reached its size limit; archive history/snapshots.jsonl.',
+        history_unwritable: 'The history folder cannot be written.',
+        invalid_monitoring_input: 'monitoring.json failed validation.',
+        refresh_no_schedule: 'No refresh schedule is configured for this event.',
+        refresh_not_due: 'No scheduled refresh slot is due yet.',
+        refresh_slot_already_refreshed: 'The due schedule slot was already refreshed.',
     };
     const BANDS = ['1-4', '5-8', '9-16', '17-32'];
 
@@ -389,7 +397,14 @@
     }
 
     function renderImpact(result, previous) {
-        if (!previous) { fill('dash-impact'); return; }
+        const stored = result.history && result.history.change;
+        const explained = stored ? [el('h4', {}, 'Versus the last stored snapshot'),
+            el('ul', {}, stored.summary.map(line => el('li', {}, line)))] : null;
+        if (!previous) {
+            fill('dash-impact', explained);
+            if (stored) show('dash-compare-panel');
+            return;
+        }
         const before = new Set(previous.recommendation.best.pairs.map(p => p.primary.player_id));
         const after = new Set(result.recommendation.best.pairs.map(p => p.primary.player_id));
         const added = [...after].filter(p => !before.has(p)).map(name);
@@ -407,7 +422,7 @@
             ['P(top-3)', `${pct(was.p_top3)} → ${pct(now.p_top3)}`],
         ];
         fill('dash-impact', el('h4', {}, 'Refresh impact (versus the previous refresh)'),
-            table(['What', 'Change'], changes));
+            table(['What', 'Change'], changes), explained);
         show('dash-compare-panel');
     }
 
@@ -495,6 +510,66 @@
             el('ul', { class: 'dash-warnings' }, result.coverage_warnings.map(w => el('li', {}, w))));
     }
 
+    function renderHistory(view) {
+        const refresh = view.refresh;
+        fill('dash-refresh',
+            el('p', { class: 'dash-note' },
+                'Refreshes happen only when you ask, or at a configured schedule slot. A refresh never rewrites an earlier snapshot. ',
+                view.store.configured
+                    ? `${view.store.this_event} stored snapshot(s) for this event; chain head ${view.store.head.slice(0, 16)}….`
+                    : 'Snapshots are not stored: create a "history" folder in the pool directory to keep them.'),
+            refresh ? el('p', {}, `Schedule: ${refresh.schedule.length ? refresh.schedule.map(when).join(', ') : 'none configured'}. `,
+                `Next slot: ${when(refresh.next_scheduled)}. Status: ${refresh.reason}.`) : null,
+            view.retroactive.length ? [el('h4', {}, 'Snapshots whose inputs would now replay differently'),
+                el('ul', { class: 'dash-warnings' }, view.retroactive.map(r =>
+                    el('li', {}, `${r.snapshot_id.slice(0, 12)}… (cutoff ${when(r.cutoff)}): ${r.reason}`)))] : null);
+        fill('dash-snapshots', view.snapshots.length ? [el('h4', {}, 'Snapshots'),
+            scroll(table(['Created', 'Cutoff', 'Trigger', 'Primaries', 'Expected points', 'P(top-3)', 'Model', 'Calibration', 'ID'],
+                view.snapshots.map(s => [when(s.created_at), when(s.cutoff),
+                    s.trigger === 'schedule' ? `schedule (${when(s.scheduled_for)})` : 'your request',
+                    s.pairs.map(p => selection(p.primary)).join(', '),
+                    pm(s.expected_points, s.points_se), pct(s.p_top3),
+                    `${s.versions.artifact} [${s.versions.model_versions.join(', ') || 'none'}]`,
+                    s.versions.calibration_versions.join(', ') || 'none',
+                    `${s.snapshot_id.slice(0, 12)}…`])))] : null);
+        fill('dash-changes', view.changes.length ? [el('h4', {}, 'What changed between snapshots'),
+            el('ol', {}, view.changes.map(c => el('li', {}, c.summary.join(' '),
+                c.primaries_in.length ? ` In: ${c.primaries_in.map(name).join(', ')}.` : '',
+                c.primaries_out.length ? ` Out: ${c.primaries_out.map(name).join(', ')}.` : '')))] : null);
+        const m = view.monitoring;
+        const finding = f => el('li', {}, `${f.subject}: ${f.detail}`);
+        const option = m.baseline_option;
+        fill('dash-monitoring', el('h4', {}, `Probability diagnostics (${m.model_version || 'no model'})`),
+            view.monitoring_notes.map(n => el('p', { class: 'dash-note' }, n)),
+            m.cohorts.length ? scroll(table(['Cohort', 'Matches', 'Events', 'Log loss', 'Brier', 'ECE', 'Mean predicted − observed', 'Status'],
+                m.cohorts.map(c => [c.cohort.key === 'all' ? 'all' : `${c.cohort.key} = ${c.cohort.value}`,
+                    c.summary.matches, c.summary.events, num(c.summary.log_loss, 3), num(c.summary.brier, 3),
+                    num(c.summary.ece, 3), num(c.summary.calibration_in_the_large, 3), c.status]))) : null,
+            m.coverage && m.coverage.eligible !== undefined
+                ? el('p', {}, `Coverage: ${m.coverage.scored} of ${m.coverage.eligible} verified matches predicted (${pct(m.coverage.rate)}); ${m.coverage.unverified_outcomes} unverified result(s) are not scored.`) : null,
+            m.ownership.mae !== null ? el('p', {}, `Ownership error: mean absolute ${pct(m.ownership.mae)} over ${m.ownership.events} event(s).`) : null,
+            m.warnings.length ? [el('h4', {}, 'Warnings'), el('ul', { class: 'dash-warnings' }, m.warnings.map(finding))] : el('p', {}, 'No warnings.'),
+            m.cautions.length ? [el('h4', {}, 'Cautions (small samples: no alarm)'), el('ul', {}, m.cautions.map(finding))] : null,
+            option ? el('p', { class: 'dash-banner' }, option.available
+                ? `Named baseline available: ${option.name} (${option.model_version}). ${option.note}`
+                : option.note) : null);
+        const models = view.models;
+        fill('dash-models', el('h4', {}, 'Model versions'),
+            el('p', {}, `Active: ${models.active || 'none promoted'}. Promoted: ${models.promoted.join(', ') || 'none'}. `,
+                models.reference ? `Promotion reference log loss ${num(models.reference.log_loss, 3)} on a holdout from ${when(models.reference.test_start)}.` : ''),
+            models.entries.length ? scroll(table(['When', 'Action', 'Version', 'By', 'Reason'],
+                models.entries.map(e => [when(e.at), e.action, e.model_version, e.actor, e.reason || '']))) : null);
+        show('dash-history-panel');
+    }
+
+    async function loadHistory() {
+        const context = selectionContext();
+        const view = await postJson('/api/pool/history', { event_id: context.event, allow_provisional: provisional() });
+        if (!current(context)) return;
+        Object.assign(state.names, view.names || {});
+        renderHistory(view);
+    }
+
     function renderDecision(result) {
         Object.assign(state.names, result.names || {});
         const previous = state.previous[result.event_id];
@@ -547,7 +622,9 @@
             const result = await postJson('/api/pool/decision', body);
             if (!latest()) return;
             renderDecision(result);
-            setStatus('Recommendation refreshed. Review it, then send your sheet yourself.');
+            const kept = result.history && result.history.stored ? ' Snapshot stored.' : '';
+            setStatus(`Recommendation refreshed.${kept} Review it, then send your sheet yourself.`);
+            await loadHistory().catch(() => {});
         } catch (error) {
             if (!latest()) return;
             if (error.code === 'deadline_passed') await loadSeason().catch(() => {});
@@ -560,6 +637,7 @@
         $('dash-preview').addEventListener('click', e => busy(e.currentTarget, importDraw));
         $('dash-season').addEventListener('click', e => busy(e.currentTarget, loadSeason));
         $('dash-decide').addEventListener('click', e => busy(e.currentTarget, decide));
+        $('dash-history').addEventListener('click', e => busy(e.currentTarget, loadHistory));
         $('dash-event').addEventListener('change', () => {
             // Results belong to one event: drop the active ones, keep per-event history and locks.
             state.generation += 1;
@@ -568,7 +646,8 @@
             state.drawEvent = null;
             fill('dash-draw');
             ['dash-season-panel', 'dash-event-panel', 'dash-recommendation-panel',
-             'dash-compare-panel', 'dash-rivals-panel', 'dash-plan-panel', 'dash-versions-panel']
+             'dash-compare-panel', 'dash-rivals-panel', 'dash-plan-panel', 'dash-versions-panel',
+             'dash-history-panel']
                 .forEach(id => show(id, false));
             $('dash-decide').dataset.locked = 'false';
             $('dash-decide').disabled = state.deciding;
