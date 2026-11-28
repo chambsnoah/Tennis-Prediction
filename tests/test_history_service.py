@@ -192,6 +192,39 @@ def test_a_partial_line_left_by_a_failed_rollback_is_skipped_then_trimmed(
     assert len(store.load().snapshots) == 2
 
 
+def test_a_failed_fsync_is_rolled_back_or_reported(client, history_dir, monkeypatch):
+    store, later = stored_and_next(client, history_dir)
+    path = history_dir / SNAPSHOT_FILE
+    stored = path.read_bytes()
+
+    def failing(*args):
+        raise OSError("io error")
+
+    monkeypatch.setattr(history_module.os, "fsync", failing)
+    with pytest.raises(ServiceError, match="history_unwritable"):
+        store.append(later)
+    assert path.read_bytes() == stored  # rolled back
+    monkeypatch.setattr(history_module.os, "ftruncate", failing)
+    with pytest.raises(ServiceError, match="history_durability_unconfirmed"):
+        store.append(later)
+    monkeypatch.undo()
+    # The whole line is in place: loads show it, and retrying it is a no-op.
+    assert len(store.load().snapshots) == 2
+    assert store.append(later)[1] is False
+
+
+def test_a_whole_record_without_its_newline_is_never_trimmed(client, history_dir):
+    store, later = stored_and_next(client, history_dir)
+    path = history_dir / SNAPSHOT_FILE
+    stored = path.read_bytes()
+    path.write_bytes(stored[:-1])  # the stored record loses its line ending
+    with pytest.raises(ServiceError, match="history_unterminated_record"):
+        store.load()
+    with pytest.raises(ServiceError, match="history_unterminated_record"):
+        store.append(later)
+    assert path.read_bytes() == stored[:-1]
+
+
 # --- refresh policy --------------------------------------------------------------------
 
 

@@ -25,6 +25,8 @@
         history_conflict: 'This snapshot conflicts with the stored history (creation order or schedule slot).',
         history_full: 'The snapshot history reached its size limit; archive history/snapshots.jsonl.',
         history_unwritable: 'The history folder cannot be written.',
+        history_durability_unconfirmed: 'The snapshot was written but could not be confirmed on disk, and the write could not be undone. It is shown in the history; check the disk before relying on it.',
+        history_unterminated_record: 'The last line of history/snapshots.jsonl is a whole record without its line ending. It is never trimmed automatically; check the file and restore it from a backup if needed.',
         history_partial_write: 'A snapshot write failed part way and could not be undone. Stored snapshots are intact; the next refresh trims the incomplete line.',
         invalid_monitoring_input: 'monitoring.json failed validation.',
         refresh_no_schedule: 'No refresh schedule is configured for this event.',

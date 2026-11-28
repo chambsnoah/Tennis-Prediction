@@ -560,11 +560,15 @@ group or world writable), the service appends it to `history/snapshots.jsonl`:
 one line per snapshot with its ID and the chain digest, written with
 `O_APPEND | O_NOFOLLOW` and mode 0600, at most 32 MiB. Reads hold a shared
 and appends an exclusive `flock` on `history/.snapshots.lock`, so app
-instances sharing a pool directory keep one chain. A write that fails part
-way is truncated back to the last complete line; if that truncation fails as
-well the request reports `history_partial_write`, loads skip the
-unterminated tail (accepted lines always end in a newline and are fsynced)
-and the next append trims it. Lines are never rewritten; a
+instances sharing a pool directory keep one chain. A failed write or fsync
+is truncated back to the last complete line. If that truncation fails too, a
+partly written line is reported as `history_partial_write`: loads skip the
+unterminated fragment (accepted lines always end in a newline and are
+fsynced) and the next append trims it. A fully written line whose fsync
+failed is reported as `history_durability_unconfirmed` and stays visible. An
+unterminated tail that is a whole JSON record, such as a stored line that
+lost its newline, is never trimmed: the file is refused with
+`history_unterminated_record`. Lines are never rewritten; a
 file whose chain does not verify is refused with `history_tampered` and is
 not repaired. Without the folder nothing is stored.
 The response's `history.change` explains the refresh against the last stored

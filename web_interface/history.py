@@ -106,9 +106,12 @@ class HistoryStore:
         """The verified history and the byte length of its complete lines.
 
         Every accepted line ends in a newline and is fsynced before the append
-        returns, so an unterminated tail is a write that failed part way (and
-        whose rollback failed too). It was never accepted: it is left out here
-        and trimmed by the next append; earlier lines are untouched.
+        returns. An unterminated tail that is not a whole JSON value is the
+        fragment of a write that failed part way (and whose rollback failed
+        too): it was never accepted, so it is left out here and trimmed by the
+        next append. An unterminated tail that is a whole JSON value could be a
+        stored record that lost its newline, so the file is refused
+        (``history_unterminated_record``) and nothing is trimmed.
         """
         try:
             raw = read_bounded(self.root, [HISTORY_DIR, SNAPSHOT_FILE], HISTORY_BYTES,
@@ -118,6 +121,13 @@ class HistoryStore:
                 return RecommendationHistory(), 0
             raise
         complete = raw.rfind(b"\n") + 1
+        if complete < len(raw):
+            try:
+                json.loads(raw[complete:])
+            except ValueError:
+                pass  # a fragment of a failed append
+            else:
+                raise ServiceError("history_unterminated_record", 503)
         snapshots = []
         previous = GENESIS
         try:
@@ -183,12 +193,16 @@ class HistoryStore:
                     written += os.write(fds[-1], line[written:])
                 os.fsync(fds[-1])
             except OSError:
-                # Drop the partial line. If that fails too, say so: loads skip the
-                # unterminated tail and the next append trims it.
+                # Undo the append so the request's failure matches the file.
                 try:
                     os.ftruncate(fds[-1], complete)
                 except OSError:
-                    raise ServiceError("history_partial_write", 503) from None
+                    if written < len(line):
+                        # Loads skip the unterminated fragment; the next append trims it.
+                        raise ServiceError("history_partial_write", 503) from None
+                    # The whole line is in place and loads will show it, but fsync
+                    # failed, so it may not survive a crash.
+                    raise ServiceError("history_durability_unconfirmed", 503) from None
                 raise ServiceError("history_unwritable", 503) from None
         finally:
             for fd in reversed(fds):
