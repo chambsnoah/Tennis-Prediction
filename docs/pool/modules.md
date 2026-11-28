@@ -421,8 +421,9 @@ result = import_results(ledger=ledger, log=log, history=history, at=now,
 **Snapshots.** A `RecommendationSnapshot` holds the event, creation time,
 information cutoff, trigger, the inputs as of the cutoff (draw digest and
 source version, ranking digest, withdrawal probabilities, the ledger history
-digest replayed at the cutoff, the information snapshot digest and each cited
-observation used, scenario digest, count, seed and objectives), the artifact,
+digest replayed at the cutoff, a digest of the entries, known rival picks,
+appeal snapshot and later-event prospects the rival model and planner read,
+the information snapshot digest and each cited observation used, scenario digest, count, seed and objectives), the artifact,
 model, calibration and rule versions, and the sheet with its expected points,
 standard error, P(top-3), expected payout and tie count. Its `snapshot_id` is
 the SHA-256 of all of that, so editing a stored snapshot changes its identity.
@@ -438,7 +439,8 @@ produce a new snapshot; they never rewrite an old one.
 
 **Explaining changes.** `explain_change(before, after)` names each changed
 input (cutoff, draw, rankings, news added or no longer used, withdrawal
-probabilities, season ledger, model, calibration, rules, settings), the
+probabilities, season ledger, rival and planning inputs, model, calibration,
+rules, settings), the
 primaries in and out, primaries whose substitute changed, and the change in
 expected points and P(top-3). Each refresh draws its own scenarios, so the
 two estimates are independent: a move within two combined standard errors,
@@ -458,7 +460,9 @@ ledger records (season state) and match outcomes (the prediction log, see
 [drift monitoring](../architecture.md#recommendation-history-and-drift)). It
 refuses evidence not yet available at the import time and raises
 `RetroactiveImportError`, changing nothing, when a backdated record would
-change what a stored snapshot saw before its cutoff. Recorded pre-match
+change what a stored snapshot saw before its cutoff, comparing each
+snapshot's view before and after the import (so a snapshot already flagged by
+`retroactive_changes` is still protected). Recorded pre-match
 predictions stay byte-identical.
 
 Tests use synthetic snapshots, ledgers and outcomes only.

@@ -15,12 +15,13 @@ has no NumPy dependency.
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import stat
-import threading
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -41,6 +42,7 @@ from web_interface.files import read_bounded
 
 HISTORY_DIR = "history"
 SNAPSHOT_FILE = "snapshots.jsonl"
+LOCK_FILE = ".snapshots.lock"
 MONITORING_FILE = "monitoring.json"
 HISTORY_BYTES = 32 * 1024 * 1024
 MONITORING_BYTES = 16 * 1024 * 1024
@@ -48,6 +50,7 @@ MAX_LIST = 50_000
 _DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_CLOEXEC", 0)
 _APPEND = (os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW
            | getattr(os, "O_CLOEXEC", 0))
+_LOCK = os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
 
 
 def _trusted(info: os.stat_result) -> None:
@@ -57,19 +60,49 @@ def _trusted(info: os.stat_result) -> None:
 
 
 class HistoryStore:
-    """Append-only, hash-chained snapshot file below ``<pool root>/history``."""
+    """Append-only, hash-chained snapshot file below ``<pool root>/history``.
+
+    Reads take a shared ``flock`` and appends an exclusive one on
+    ``history/.snapshots.lock``, so app instances sharing a pool directory keep
+    one chain and a reader never sees a half-written line.
+    """
 
     def __init__(self, root: Path) -> None:
         self.root = root
-        self._lock = threading.Lock()
 
     def configured(self) -> bool:
         path = self.root / HISTORY_DIR
         return not path.is_symlink() and path.is_dir()
 
+    @contextmanager
+    def _locked(self, operation: int) -> Iterator[None]:
+        fds: list[int] = []
+        try:
+            try:
+                fds.append(os.open(self.root, _DIRECTORY))
+                _trusted(os.fstat(fds[-1]))
+                fds.append(os.open(HISTORY_DIR, _DIRECTORY | os.O_NOFOLLOW, dir_fd=fds[-1]))
+                _trusted(os.fstat(fds[-1]))
+                fds.append(os.open(LOCK_FILE, _LOCK, 0o600, dir_fd=fds[-1]))
+            except OSError:
+                raise ServiceError("history_unwritable", 503) from None
+            info = os.fstat(fds[-1])
+            if not stat.S_ISREG(info.st_mode):
+                raise ServiceError("unsafe_path", 400)
+            _trusted(info)
+            fcntl.flock(fds[-1], operation)
+            yield
+        finally:
+            for fd in reversed(fds):
+                os.close(fd)  # closing the lock file releases the lock
+
     def load(self) -> RecommendationHistory:
         if not self.configured():
             return RecommendationHistory()
+        with self._locked(fcntl.LOCK_SH):
+            return self._load()
+
+    def _load(self) -> RecommendationHistory:
         try:
             raw = read_bounded(self.root, [HISTORY_DIR, SNAPSHOT_FILE], HISTORY_BYTES,
                                trusted=True, missing="history_missing", too_large="history_full")
@@ -96,10 +129,10 @@ class HistoryStore:
 
     def append(self, snapshot: RecommendationSnapshot) -> tuple[RecommendationHistory, bool]:
         """Add one snapshot line; returns the new history and whether a line was written."""
-        with self._lock:
-            history = self.load()
-            if not self.configured():
-                return history.append(snapshot), False
+        if not self.configured():
+            return RecommendationHistory().append(snapshot), False
+        with self._locked(fcntl.LOCK_EX):
+            history = self._load()
             try:
                 updated = history.append(snapshot)
             except ValueError:
@@ -135,6 +168,11 @@ class HistoryStore:
                     written += os.write(fds[-1], line[written:])
                 os.fsync(fds[-1])
             except OSError:
+                # Drop a partial line so the stored chain still verifies afterwards.
+                try:
+                    os.ftruncate(fds[-1], info.st_size)
+                except OSError:
+                    pass
                 raise ServiceError("history_unwritable", 503) from None
         finally:
             for fd in reversed(fds):
@@ -255,7 +293,7 @@ def _monitored_version(job: HistoryJob) -> tuple[str | None, float | None, list[
     notes: list[str] = []
     active = job.monitoring.registry.active(job.now)
     if active is not None:
-        reference = job.monitoring.registry.reference(active)
+        reference = job.monitoring.registry.reference(active, job.now)
         return active, reference.log_loss if reference else None, notes
     recorded = [p for p in job.monitoring.log.predictions if p.recorded_at < job.now]
     if not recorded:
@@ -281,7 +319,10 @@ def history_job(job: HistoryJob) -> dict[str, object]:
             decision = authorize_refresh(
                 RefreshTrigger.SCHEDULE, event_id=job.event_id, now=job.now,
                 deadline=terms.deadline, history=event_history, schedule=schedule)
-            refresh = {**decision.to_dict(),
+            outcome = decision.to_dict()
+            if decision.allowed and not job.store_configured:
+                outcome.update(allowed=False, reason="history_not_configured")
+            refresh = {**outcome,
                        "schedule": [t.isoformat() for t in schedule.times] if schedule else []}
     model, reference, notes = _monitored_version(job)
     report = monitor(job.monitoring.log, now=job.now, model_version=model,

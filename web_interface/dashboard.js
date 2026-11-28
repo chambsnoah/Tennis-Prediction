@@ -29,6 +29,7 @@
         refresh_no_schedule: 'No refresh schedule is configured for this event.',
         refresh_not_due: 'No scheduled refresh slot is due yet.',
         refresh_slot_already_refreshed: 'The due schedule slot was already refreshed.',
+        refresh_history_not_configured: 'Scheduled refreshes need a history folder in the pool directory, which records the slots already used.',
     };
     const BANDS = ['1-4', '5-8', '9-16', '17-32'];
 
@@ -624,7 +625,16 @@
             renderDecision(result);
             const kept = result.history && result.history.stored ? ' Snapshot stored.' : '';
             setStatus(`Recommendation refreshed.${kept} Review it, then send your sheet yourself.`);
-            await loadHistory().catch(() => {});
+            try {
+                await loadHistory();
+            } catch (failure) {
+                if (!latest()) return;
+                // Keep the new recommendation, but never leave an older history on screen.
+                show('dash-history-panel', false);
+                setStatus(`Recommendation refreshed.${kept} The history view could not be `
+                    + `reloaded: ${explain(failure.code || failure.message)} Review the sheet, then send it yourself.`,
+                    'warn');
+            }
         } catch (error) {
             if (!latest()) return;
             if (error.code === 'deadline_passed') await loadSeason().catch(() => {});

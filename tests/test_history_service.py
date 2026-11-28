@@ -6,7 +6,11 @@ No real entries, picks, results or model artifacts are involved.
 
 from __future__ import annotations
 
+import fcntl
 import json
+import threading
+import time
+from dataclasses import replace
 from datetime import timedelta
 
 import pytest
@@ -15,13 +19,15 @@ from tennis_api.models.canonical import (
     Coverage, EventId, MatchId, MatchProbability, MatchStatus, PlayerId,
 )
 from tennis_api.monitoring import MatchOutcome, PredictionLog, PredictionRecord
-from tennis_pool.history import RefreshSchedule
+from tennis_pool.history import RecommendationSnapshot, RefreshSchedule
 from test_dashboard import (  # noqa: F401 - fixtures are used by name
     NOW, OWN, at, clock, client, decision_payload, evidence, season_document,
     season_root, services,
 )
 from test_local_services import legacy_root, pool_root  # noqa: F401
-from web_interface.history import HISTORY_DIR, SNAPSHOT_FILE
+from web_interface import history as history_module
+from web_interface.errors import ServiceError
+from web_interface.history import HISTORY_DIR, LOCK_FILE, SNAPSHOT_FILE, HistoryStore
 
 
 @pytest.fixture
@@ -105,6 +111,61 @@ def test_a_symlinked_history_file_is_never_written(client, history_dir, tmp_path
     assert outside.read_text() == ""
 
 
+def test_planning_inputs_are_recorded(client, clock, season_root, history_dir):
+    first = decide(client)
+    document = season_document()
+    document["known_picks"] = []
+    (season_root / "season.json").write_text(json.dumps(document))
+    clock.now = NOW + timedelta(minutes=5)
+    second = decide(client, cutoff=NOW.isoformat())
+    before, after = first["snapshot"]["inputs"], second["snapshot"]["inputs"]
+    assert before["ledger_history_digest"] == after["ledger_history_digest"]
+    assert before["planning_digest"] != after["planning_digest"]
+    assert "planning" in {c["kind"] for c in second["history"]["change"]["causes"]}
+
+
+def stored_and_next(client, history_dir):
+    """The store, its one stored snapshot, and a later snapshot to append."""
+    first = RecommendationSnapshot.from_dict(decide(client)["snapshot"])
+    later = replace(first, created_at=first.created_at + timedelta(minutes=1))
+    return HistoryStore(history_dir.parent), later
+
+
+def test_appends_wait_for_another_process_holding_the_lock(client, history_dir):
+    store, later = stored_and_next(client, history_dir)
+    path = history_dir / SNAPSHOT_FILE
+    size = path.stat().st_size
+    results = []
+    with open(history_dir / LOCK_FILE, "a") as held:
+        fcntl.flock(held.fileno(), fcntl.LOCK_EX)
+        worker = threading.Thread(target=lambda: results.append(store.append(later)))
+        worker.start()
+        time.sleep(0.5)
+        assert worker.is_alive() and path.stat().st_size == size
+        fcntl.flock(held.fileno(), fcntl.LOCK_UN)
+    worker.join(timeout=30)
+    assert results[0][1] is True
+    assert len(store.load().snapshots) == 2
+
+
+def test_a_failed_append_leaves_a_valid_chain(client, history_dir, monkeypatch):
+    store, later = stored_and_next(client, history_dir)
+    path = history_dir / SNAPSHOT_FILE
+    stored = path.read_bytes()
+    real_write = history_module.os.write
+
+    def partial(fd, data):
+        real_write(fd, data[:10])
+        raise OSError("disk full")
+
+    monkeypatch.setattr(history_module.os, "write", partial)
+    with pytest.raises(ServiceError, match="history_unwritable"):
+        store.append(later)
+    monkeypatch.undo()
+    assert path.read_bytes() == stored
+    assert len(history(client)["snapshots"]) == 1
+
+
 # --- refresh policy --------------------------------------------------------------------
 
 
@@ -124,6 +185,16 @@ def test_scheduled_refresh_needs_a_due_configured_slot(client, clock, season_roo
     assert view["refresh"]["next_scheduled"] == (NOW + timedelta(hours=4)).isoformat()
     invalid = client.post("/api/pool/decision", json=decision_payload(trigger="news"))
     assert invalid.get_json() == {"error": "invalid_trigger"}
+
+
+def test_scheduled_refresh_needs_the_history_folder(client, season_root):
+    schedule = RefreshSchedule(event_id="monte_carlo", times=(NOW - timedelta(hours=1),))
+    write_monitoring(season_root, schedules=[schedule.to_dict()])
+    refused = client.post("/api/pool/decision", json=decision_payload(trigger="schedule"))
+    assert (refused.status_code, refused.get_json()) == (
+        409, {"error": "refresh_history_not_configured"})
+    assert history(client)["refresh"]["reason"] == "history_not_configured"
+    decide(client)  # the user may still ask for a refresh without stored history
 
 
 # --- results and monitoring ------------------------------------------------------------
@@ -170,7 +241,7 @@ def test_monitoring_reports_cautions_for_a_small_sample(client, season_root):
     assert view["models"]["active"] is None
 
 
-def test_invalid_monitoring_input_is_refused(client, season_root):
+def test_invalid_monitoring_input_is_refused(client, season_root, history_dir):
     write_monitoring(season_root, thresholds={"unknown": 1})
     response = client.post("/api/pool/history", json={"event_id": "monte_carlo"})
     assert response.get_json() == {"error": "invalid_monitoring_input"}

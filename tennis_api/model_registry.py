@@ -205,9 +205,11 @@ class ModelRegistry(Contract):
         """The active version strictly before ``at`` (all entries when omitted)."""
         return self._replay(at).active
 
-    def reference(self, model_version: str) -> ChronologicalEvidence | None:
-        """The evaluation a version was promoted on: the drift monitor's reference."""
-        return self._replay(None).promoted.get(model_version)
+    def reference(self, model_version: str,
+                  at: datetime | None = None) -> ChronologicalEvidence | None:
+        """The evaluation a version was promoted on, strictly before ``at`` (all
+        entries when omitted): the drift monitor's reference."""
+        return self._replay(at).promoted.get(model_version)
 
     def summary(self, at: datetime | None = None) -> dict[str, object]:
         state = self._replay(at)

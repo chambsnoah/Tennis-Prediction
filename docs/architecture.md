@@ -550,28 +550,34 @@ candidate whose training inputs are marked verified, a recorded
 after the training cutoff, that passed the registered thresholds and was not
 contaminated, and an approver and reason. Rollback re-activates an earlier
 promoted version, again with an approver and reason. `active(at)` gives the
-version in use at any time and `reference(version)` the evaluation it was
-promoted on, which the monitor uses as its reference log loss.
+version in use at any time and `reference(version, at)` the evaluation it was
+promoted on as of that time, which the monitor uses as its reference log loss.
 
 **In the local app.** The decision job builds a `RecommendationSnapshot` for
 every refresh and returns it with the result. If the operator has created a
 `history` folder in the trusted pool directory (owned by the running user, not
 group or world writable), the service appends it to `history/snapshots.jsonl`:
 one line per snapshot with its ID and the chain digest, written with
-`O_APPEND | O_NOFOLLOW` and mode 0600, at most 32 MiB. Lines are never
-rewritten; a file whose chain does not verify is refused with
-`history_tampered` and is not repaired. Without the folder nothing is stored.
+`O_APPEND | O_NOFOLLOW` and mode 0600, at most 32 MiB. Reads hold a shared
+and appends an exclusive `flock` on `history/.snapshots.lock`, so app
+instances sharing a pool directory keep one chain. A write that fails part
+way is truncated back to the last complete line. Lines are never rewritten; a
+file whose chain does not verify is refused with `history_tampered` and is
+not repaired. Without the folder nothing is stored.
 The response's `history.change` explains the refresh against the last stored
 snapshot.
 
 A refresh is either the user's request (the default) or
 `"trigger": "schedule"`, which is accepted only at a due, unused slot of the
 event's configured schedule (`refresh_not_due`, `refresh_no_schedule` or
-`refresh_slot_already_refreshed` otherwise). The app never starts a refresh
+`refresh_slot_already_refreshed` otherwise). It also needs the `history`
+folder, whose stored snapshots record the slots already used
+(`refresh_history_not_configured`). The app never starts a refresh
 by itself; an operator-run scheduler may post the scheduled request.
 
 The optional, operator-maintained `monitoring.json` in the pool directory is
-read on every request and never written:
+read for scheduled refreshes and the history view, never for a refresh the
+user asked for, and never written:
 
 ```json
 {"schema_version": 1, "predictions": <PredictionLog>, "registry": <ModelRegistry>,
@@ -587,7 +593,9 @@ ledger inputs would now differ, reports the schedule's next slot, and runs the
 monitor for the registry's active model at the server clock. Without a
 promoted model it monitors the most recently recorded version, without a
 reference, and says so. The dashboard's seventh panel shows all of this,
-loaded after each refresh or with "History and monitoring".
+loaded after each refresh or with "History and monitoring"; if that reload
+fails, the panel is hidden and the status says why, so an older history is
+never shown beside a new recommendation.
 
 Calibrated artifacts and real historical data are still blocked by the data
 gates, so the monitor has nothing real to score yet: tests generate synthetic

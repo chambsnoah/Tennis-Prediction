@@ -24,6 +24,7 @@ import hashlib
 import json
 import math
 from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from enum import Enum
@@ -386,12 +387,27 @@ def _summarize(scored: list[ScoredPrediction], policy: MonitoringPolicy,
 
 
 def _baseline_probabilities(log: PredictionLog, baseline: NamedBaseline | None,
-                            ) -> dict[str, float]:
-    """The baseline's P(player1) per match, oriented like the monitored prediction."""
+                            monitored: Sequence[ScoredPrediction]) -> dict[str, float]:
+    """The baseline's P(player1) per match, oriented like the monitored prediction.
+
+    A baseline that lists the players the other way round is complemented; one
+    naming different players is left out, so that cohort gets no comparison.
+    """
     if baseline is None:
         return {}
-    return {s.record.match_id: s.record.prediction.player1_win_probability
-            for s in log.scored(baseline.model_version)}
+    predictions = {s.record.match_id: s.record.prediction
+                   for s in log.scored(baseline.model_version)}
+    oriented: dict[str, float] = {}
+    for item in monitored:
+        other = predictions.get(item.record.match_id)
+        if other is None:
+            continue
+        own = item.record.prediction
+        if (other.player1_id, other.player2_id) == (own.player1_id, own.player2_id):
+            oriented[item.record.match_id] = other.player1_win_probability
+        elif (other.player1_id, other.player2_id) == (own.player2_id, own.player1_id):
+            oriented[item.record.match_id] = 1.0 - other.player1_win_probability
+    return oriented
 
 
 def _cohort_findings(cohort: tuple[str, str], scored: list[ScoredPrediction],
@@ -544,7 +560,7 @@ def monitor(log: PredictionLog, *, now: datetime, model_version: str | None,
                                 "to monitor."))
     else:
         scored = visible.scored(model_version)
-        baseline_p = _baseline_probabilities(visible, baseline)
+        baseline_p = _baseline_probabilities(visible, baseline, scored)
         groups: dict[tuple[str, str], list[ScoredPrediction]] = {ALL: list(scored)}
         for item in scored:
             for cohort in item.record.cohorts:

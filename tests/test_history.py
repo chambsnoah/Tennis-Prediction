@@ -64,6 +64,7 @@ def inputs(**changes: object) -> SnapshotInputs:
     base = SnapshotInputs(
         draw_digest="d" * 64, draw_source_version="draw-r1", rankings_digest="r" * 64,
         withdrawal_probabilities=((pid(1), 0.05),), ledger_history_digest="l" * 64,
+        planning_digest="p" * 64,
         information_digest=None, observations=(), scenario_digest="s" * 64,
         simulations=2000, seed=2026, objective="expected_points",
         season_objective="expected_season_points", season_plan=False)
@@ -144,6 +145,12 @@ def test_explain_change_names_inputs_and_sheet_effects():
     assert any("draw" in line.lower() for line in change.summary)
     with pytest.raises(ValueError, match="earlier snapshot"):
         explain_change(after, before)
+
+
+def test_rival_and_planning_inputs_are_a_named_cause():
+    change = explain_change(snapshot(10, cutoff=9),
+                            snapshot(11, cutoff=9, planning_digest="q" * 64))
+    assert [c.kind for c in change.causes] == [CauseKind.PLANNING]
 
 
 def test_small_metric_moves_are_called_noise():
@@ -277,6 +284,20 @@ def test_backdated_result_is_refused():
                        records=(points(ledger, 21),))
     assert refused.value.changes[0].snapshot_id == made.snapshot_id
     assert refused.value.changes[0].reason == "ledger_history_changed_before_cutoff"
+
+
+def test_backdated_result_is_refused_even_for_an_already_flagged_snapshot():
+    ledger = season_ledger()
+    flagged = snapshot(25, cutoff=25, ledger_history_digest="0" * 64)
+    history = RecommendationHistory().append(flagged)
+    assert retroactive_changes(history, ledger)  # already differs from the ledger
+    with pytest.raises(RetroactiveImportError) as refused:
+        import_results(ledger=ledger, log=PredictionLog(), history=history, at=at(40),
+                       records=(points(ledger, 21),))
+    assert refused.value.changes[0].snapshot_id == flagged.snapshot_id
+    # A result after the cutoff leaves its view unchanged and is still accepted.
+    import_results(ledger=ledger, log=PredictionLog(), history=history, at=at(40),
+                   records=(points(ledger, 30),))
 
 
 def test_import_refuses_evidence_from_the_future():

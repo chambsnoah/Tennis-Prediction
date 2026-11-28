@@ -43,6 +43,11 @@ def _sha256(data: object) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def json_digest(data: object) -> str:
+    """SHA-256 of canonical JSON, for raw inputs a decision consumed."""
+    return _sha256(data)
+
+
 def rankings_digest(rankings: tuple[Contract, ...]) -> str:
     """Order-independent digest of the ranking snapshots a decision used."""
     return _sha256(sorted(_sha256(r.to_dict()) for r in rankings))
@@ -92,6 +97,9 @@ class SnapshotInputs(Contract):
     rankings_digest: str
     withdrawal_probabilities: tuple[tuple[PlayerId, float], ...]
     ledger_history_digest: str
+    # Entries, known rival picks, appeal snapshot and later-event prospects the
+    # rival model and season planner read (the ledger digest does not cover them).
+    planning_digest: str
     information_digest: str | None
     observations: tuple[UsedObservation, ...]
     scenario_digest: str
@@ -235,6 +243,7 @@ class CauseKind(str, Enum):
     NEWS = "news"
     WITHDRAWALS = "withdrawals"
     LEDGER = "ledger"
+    PLANNING = "planning"
     MODEL = "model"
     CALIBRATION = "calibration"
     RULES = "rules"
@@ -302,6 +311,9 @@ def explain_change(before: RecommendationSnapshot,
     if a.ledger_history_digest != b.ledger_history_digest:
         cause(CauseKind.LEDGER, "The season ledger changed (results, acceptances or "
                                 "corrections became available).")
+    if a.planning_digest != b.planning_digest:
+        cause(CauseKind.PLANNING, "Rival or planning inputs changed (entries, known picks, "
+                                  "appeal snapshot or later-event prospects).")
     va, vb = before.versions, after.versions
     if (va.artifact_sha256, va.model_versions) != (vb.artifact_sha256, vb.model_versions):
         cause(CauseKind.MODEL, f"Model {va.artifact} [{_versions(va.model_versions)}] -> "
@@ -443,6 +455,14 @@ def retroactive_changes(history: RecommendationHistory,
     return tuple(found)
 
 
+def _cutoff_view(ledger: SeasonLedger, cutoff: datetime) -> str | None:
+    """The ledger history digest a snapshot at ``cutoff`` sees (None if it no longer replays)."""
+    try:
+        return ledger.replay(cutoff).history_digest
+    except ValueError:
+        return None
+
+
 class RetroactiveImportError(ValueError):
     """A result import would change what a past snapshot saw before its cutoff."""
 
@@ -470,18 +490,25 @@ def import_results(*, ledger: SeasonLedger, log: PredictionLog,
     state. Outcomes are attached to the prediction log, whose pre-match records
     stay byte-identical. Evidence must already be available at ``at``. The
     import is refused if any stored snapshot would replay different ledger
-    inputs at its own cutoff (a backdated record), so past recommendations
-    keep exactly the inputs they were made from.
+    inputs at its own cutoff than before the import (a backdated record), even
+    one already flagged as retroactively changed, so past recommendations keep
+    exactly the inputs they were made from.
     """
     if at.tzinfo is None or at.utcoffset() is None:
         raise ValueError("Import time requires a timezone")
     if any(r.evidence.available_at > at for r in records):
         raise ValueError("Ledger evidence is not yet available at the import time")
-    before = {c.snapshot_id for c in retroactive_changes(history, ledger)}
     updated = ledger.append(*records)
-    new = tuple(c for c in retroactive_changes(history, updated)
-                if c.snapshot_id not in before)
+    new = []
+    for snapshot in history.snapshots:
+        after = _cutoff_view(updated, snapshot.cutoff)
+        if after != _cutoff_view(ledger, snapshot.cutoff):
+            new.append(RetroactiveChange(
+                snapshot_id=snapshot.snapshot_id, event_id=snapshot.event_id,
+                cutoff=snapshot.cutoff,
+                reason=("ledger_no_longer_replays" if after is None
+                        else "ledger_history_changed_before_cutoff")))
     if new:
-        raise RetroactiveImportError(new)
+        raise RetroactiveImportError(tuple(new))
     result = log.import_outcomes(outcomes, at=at)
     return ResultImport(ledger=updated, log=result.log, outcomes=result)

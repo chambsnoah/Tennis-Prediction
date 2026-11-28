@@ -7,6 +7,7 @@ fixed seed; no real match data is read.
 from __future__ import annotations
 
 import random
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -153,6 +154,24 @@ def test_well_calibrated_model_raises_nothing():
     assert data["baseline_option"] is None
 
 
+def test_a_baseline_listing_players_the_other_way_round_is_reoriented():
+    log = season(400, model_p=lambda p: 1 - p, baseline=True)
+    flipped = tuple(
+        replace(r, prediction=replace(
+            r.prediction, player1_id=r.prediction.player2_id,
+            player2_id=r.prediction.player1_id,
+            player1_win_probability=1 - r.prediction.player1_win_probability))
+        if r.prediction.model_version == BASE else r for r in log.predictions)
+    reversed_log = PredictionLog().record(*flipped).import_outcomes(log.outcomes, at=at(300)).log
+    baseline = NamedBaseline(name="fixture ranking baseline", model_version=BASE,
+                             description="Synthetic fixed baseline.")
+    same, other = (monitor(item, now=NOW, model_version=MODEL, thresholds=THRESHOLDS,
+                           policy=POLICY, baseline=baseline).cohorts[0].baseline
+                   for item in (log, reversed_log))
+    assert same is not None and other is not None
+    assert other.log_loss == pytest.approx(same.log_loss)
+
+
 def test_degraded_model_warns_and_offers_the_named_baseline():
     log = season(600, model_p=lambda p: 1 - p, baseline=True)  # inverted model
     baseline = NamedBaseline(name="fixture ranking baseline", model_version=BASE,
@@ -273,6 +292,21 @@ def test_promotion_and_rollback_are_versioned():
     assert restored.digest == registry.digest
     summary = registry.summary()
     assert summary["active"] == "v1" and [e["action"] for e in summary["entries"]][-1] == "rollback"
+
+
+def test_the_promotion_reference_is_read_as_of_the_monitoring_time():
+    registry = promoted_registry()
+    registry = registry.register(candidate("v2", 40), at=at(41), actor="fixture-trainer")
+    registry = registry.record_evaluation("v2", proof(50, 60), at=at(61), actor="harness")
+    registry = registry.promote("v2", at=at(62), approved_by="fixture-operator",
+                                reason="Better holdout log loss.")
+    later = replace(proof(70, 80), log_loss=0.7)
+    registry = registry.record_evaluation("v1", later, at=at(81), actor="harness")
+    registry = registry.promote("v1", at=at(82), approved_by="fixture-operator",
+                                reason="Re-promoted on a newer holdout.")
+    assert registry.reference("v1").log_loss == 0.7
+    assert registry.reference("v1", at(70)).log_loss == 0.62
+    assert registry.reference("v1", at(20)) is None
 
 
 @pytest.mark.parametrize("evidence, message", [
