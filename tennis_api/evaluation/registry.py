@@ -220,7 +220,7 @@ class EvaluationLedger:
         """
         self.require_registration(registration, at)
         prior = len(self.holdout_claims(registration.dataset_digest))
-        reason = override_reason.strip() if override_reason else None
+        reason = (override_reason or "").strip() or None
         if prior and reason is None:
             raise HoldoutRefused(
                 "the holdout was already evaluated; repeated selection or tuning on it "

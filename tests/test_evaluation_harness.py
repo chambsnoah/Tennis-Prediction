@@ -578,8 +578,9 @@ def test_holdout_runs_once_and_reruns_are_recorded_as_contaminated(tmp_path, pol
     assert not report.holdout_contaminated
     assert [fold.fold.eval_season for fold in report.folds] == [2025]
     assert report.lineage["registration_digest"] == reg.digest
-    with pytest.raises(HoldoutRefused):
-        holdout(dataset, policy, ledger, reg)
+    for blank in (None, "", "   "):
+        with pytest.raises(HoldoutRefused):
+            holdout(dataset, policy, ledger, reg, override_reason=blank)
     with pytest.raises(HoldoutRefused):
         ledger.register(registration(dataset, policy, registration_id="reg-2"))
     rerun = holdout(dataset, policy, ledger, reg, override_reason="audit replay")
