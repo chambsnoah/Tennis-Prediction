@@ -949,7 +949,11 @@ def test_statistics_order_never_changes_contexts(policy):
         spy = Spy()
         run(tiny([early, target], [earlier, make_match("m-target", target, A, C, A)], (), order),
             policy, (spy,))
-        digests.append(spy.contexts[0].digest)
+        context = next(
+            c for c in spy.contexts if c.target_match_id == MatchId("synthetic:m-target")
+        )
+        assert [s.player_id for s in context.statistics] == [A, C]
+        digests.append(context.digest)
     assert digests[0] == digests[1]
 
 
