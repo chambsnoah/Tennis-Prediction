@@ -222,6 +222,92 @@ the declared `allowed_actions` flags are ignored as evidence;
 back. It validates declarations and performs no network access.
 Tests use synthetic records only and never read the separate `/tennis` project.
 
+## Chronological Evaluation
+
+`tennis_api.evaluation` evaluates `MatchProbabilityProvider` candidates
+independently of pool outcomes. It is pure Python and runs on every supported
+interpreter. It replaces the retired synthetic accuracy framework
+(`scripts/accuracy_validation_framework.py`).
+
+**Data and the gate.** An `EvaluationDataset` holds canonical events, matches,
+rankings and statistics plus a declared origin. Every record's provenance must
+name the dataset's source, and only a `synthetic*` source may declare the
+synthetic origin. `require_data_permission` refuses any other dataset unless it
+names the policy's selected source at its recorded revision and
+`evaluate_gates` allows both `automated_ingestion` and `paid_prize_pool_use`.
+With the policy as recorded, every real dataset is refused (`DataGateBlocked`).
+Real-data evaluation therefore waits on historical ingestion and its source and
+permission gates; until then the harness has run only on invented data.
+
+**Splits and folds.** `SeasonSplits.from_policy` accepts only the frozen
+partitions: 2000-2022 train, 2023-2024 validation, 2025 holdout, 2026 shadow,
+keyed by event start season. It also requires the prior-event cutoff rule and
+`holdout_used_for_selection: false`; any other value is refused until a
+revision is predeclared. Development folds expand from 2000 and evaluate each
+validation season by default (earlier training seasons on request). They can
+never evaluate the holdout or shadow season. The shadow season is never
+evaluated retrospectively.
+
+**Leakage rules.** An event is predicted at its UTC start date. A result is
+known only once its whole event has ended and its provenance is available
+strictly before that instant, so overlapping events and late publications stay
+out. Rankings are the latest ranking date among snapshots available before the
+cutoff, and statistics only accompany included history. Each fold fits its
+candidates on a `TrainingWindow`: training-season records known before the
+fold's first evaluation cutoff. Imputation values, coefficients and any other
+preprocessing come from that window only. A training-season event that runs
+past the cutoff is not fitted. A fitted provider that defines
+`observe(matches, cutoff)` receives later results, in order, before each later
+event. Contexts carry the `max_history_matches` most recent known results of
+the two players. Player1 is the smaller canonical ID, so orientation never
+reveals the winner.
+
+Ambiguous records are quarantined with a reason and counted in the report:
+duplicate event or match IDs (every copy), non-ATP events, seasons outside the
+plan, unknown events, unknown match times, and matches dated outside their
+event. Walkovers, withdrawals and unplayed matches are excluded rather than
+scored, and retirements are excluded unless `include_retirements` is set.
+
+**Provider contract.** Every response must be a `MatchProbability` bound to its
+context (`require_context`). With `check_symmetry` (the default), the swapped
+context must return the complement under the same model version; otherwise
+`ProviderContractError` stops the run. A provider declines one prediction by
+raising `PredictionUnavailable(reason)`, which is counted as a coverage gap.
+`RankingBaselineFactory` fits a single-slope logistic model on the log-rank gap
+and reports missing rankings in coverage; it is uncalibrated. `ProviderSlots`
+keeps the `elo` and `surface_elo` slots reserved: resolving an unfilled slot
+fails rather than substituting another model.
+
+**Metrics.** Each fold and provider reports log loss, Brier score, accuracy
+(half credit at 0.5), expected calibration error, calibration-in-the-large and
+a reliability curve. Intervals are 95% bootstrap intervals that resample whole
+events. The same summary is computed per surface, format, level, round, and the
+favourite's and underdog's as-of ranking tier. Cohorts smaller than
+`min_cohort_matches` are listed in `low_sample_cohorts`.
+
+**Thresholds and the holdout.** `EvaluationThresholds` sets minimum coverage,
+fold size and cohort size, the maximum ECE and calibration-in-the-large, and
+the allowed log-loss and Brier regression against the named baseline.
+`check_thresholds` applies them to each provider and fold. A holdout run needs
+a `Registration` already in the `EvaluationLedger`, dated no later than the
+run. The registration must name this dataset digest, policy version, candidate
+set, configuration digest and thresholds. The ledger is an append-only,
+hash-chained JSON Lines file, kept outside the repository; an edited or removed
+entry fails verification. `evaluate_holdout` writes a claim before reading any
+holdout outcome. The first claim for a dataset is clean. A later claim is
+refused unless `override_reason` is given; that rerun is recorded and the
+report is marked `holdout_contaminated`. No new thresholds can be registered for
+a dataset whose holdout was claimed.
+
+**Lineage.** Every report records the dataset digest, origin and source
+version, the caller's code version, the configuration and its digest, the seed,
+the splits and policy version, the candidates and their model versions, and the
+registration digest. The report digest is deterministic for equal inputs.
+Development runs are appended to the ledger when one is given. The CI smoke
+step `python -m tennis_api.evaluation` runs the ranking baseline twice over the
+seeded synthetic generator (`tennis_api.evaluation.synthetic`) and fails if the
+two reports differ.
+
 ## Local App and Services
 
 `web_interface` is the single-user local app. One command starts it:
