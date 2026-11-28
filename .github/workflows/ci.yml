@@ -26,7 +26,8 @@ jobs:
           python-version: ${{ matrix.python }}
       - run: uv sync --locked --all-extras --group dev
       - run: uv run --locked python -m pytest
-      # Add deterministic chronological smoke evaluation here when issue #12 lands.
+      # Deterministic chronological smoke evaluation on synthetic data only.
+      - run: uv run --locked python -m tennis_api.evaluation
 
   static-checks:
     runs-on: ubuntu-latest
