@@ -132,9 +132,13 @@ class Registration:
 
 @dataclass(frozen=True)
 class HoldoutAccess:
+    """``ledger_tip`` is the claim's entry hash: keep it outside the ledger and
+    pass it as ``anchor`` later, so truncating the claim away is detected."""
+
     contaminated: bool
     prior_accesses: int
     override_reason: str | None
+    ledger_tip: str
 
 
 @dataclass
@@ -272,10 +276,7 @@ class EvaluationLedger:
                     "the holdout was already evaluated; repeated selection or tuning on it "
                     "is forbidden (pass an override reason to record a contaminated rerun)"
                 )
-            access = HoldoutAccess(
-                contaminated=bool(prior), prior_accesses=prior, override_reason=reason
-            )
-            self._append(
+            entry = self._append(
                 entries,
                 "holdout_claim",
                 {
@@ -283,12 +284,17 @@ class EvaluationLedger:
                     "dataset_digest": registration.dataset_digest,
                     "registration_digest": registration.digest,
                     "claimed_at": at.isoformat(),
-                    "contaminated": access.contaminated,
+                    "contaminated": bool(prior),
                     "prior_accesses": prior,
                     "override_reason": reason,
                 },
             )
-        return access
+        return HoldoutAccess(
+            contaminated=bool(prior),
+            prior_accesses=prior,
+            override_reason=reason,
+            ledger_tip=entry["entry_hash"],
+        )
 
     def record_run(self, kind: str, lineage: Mapping[str, Any], details: Mapping[str, Any]) -> None:
         """Append a run's lineage; ``details`` is stored under its own key."""

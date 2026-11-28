@@ -305,9 +305,13 @@ run. The registration must name this dataset digest, holdout key
 configuration digest and thresholds. The ledger is an append-only,
 hash-chained JSON Lines file, kept outside the repository. An edited entry, or a
 removed entry that later entries follow, fails verification. Removing trailing
-entries leaves a valid prefix, so record `ledger.tip()` somewhere else after a
-holdout claim and open the ledger with `EvaluationLedger(path, anchor=tip)`;
-a ledger that no longer contains the anchor fails. Every read-check-append runs
+entries leaves a valid prefix, so truncation is detected only against an anchor
+kept outside the ledger. Each holdout report carries `ledger_tip_after_claim`
+(a failed holdout run adds it to the exception's notes); publish it with the
+result, for example on the issue, and open the ledger later with
+`EvaluationLedger(path, anchor=tip)`. A ledger that no longer contains the
+anchor fails. Without an anchor, a deliberately truncated ledger can hide a
+claim; the harness cannot prevent tampering with local files. Every read-check-append runs
 under an exclusive `flock` on a sibling `.lock` file, so concurrent writers keep
 one chain and at most one clean claim. `evaluate_holdout` writes a claim before
 reading any holdout outcome. Claims are counted per holdout key, not per dataset

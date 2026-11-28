@@ -606,6 +606,19 @@ def test_failed_holdout_runs_still_consume_the_holdout(tmp_path, policy, dataset
         holdout(dataset, policy, ledger, reg)
 
 
+def test_a_failed_holdout_run_reports_its_claim_anchor(tmp_path, policy, dataset):
+    ledger = EvaluationLedger(tmp_path / "ledger.jsonl")
+    reg = registration(dataset, policy)
+    ledger.register(reg)
+    with pytest.raises(ProviderContractError) as failed:
+        evaluate_holdout(
+            dataset, (RankingBaselineFactory(), Spy(probability=0.7, asymmetric=True)),
+            policy=policy, as_of=RUN_AT.date(), code_version="test", run_at=RUN_AT,
+            config=FAST, ledger=ledger, registration=reg,
+        )
+    assert f"ledger tip after claim: {ledger.tip()}" in failed.value.__notes__[0]
+
+
 def test_ledger_detects_edits(tmp_path, policy, dataset):
     path = tmp_path / "ledger.jsonl"
     ledger = EvaluationLedger(path)
@@ -717,9 +730,13 @@ def test_conflicting_rankings_and_statistics_are_quarantined_in_any_order(policy
         match_id=played.match_id, player_id=A, provenance=provenance(utc(date(2023, 3, 9))), aces=3
     )
     splits = SeasonSplits.from_policy(policy)
-    for order in ((snapshot, rival), (rival, snapshot)):
+    other = replace(stats, aces=4)
+    for order, stats_order in (
+        ((snapshot, rival), (stats, other)),
+        ((rival, snapshot), (other, stats)),
+    ):
         data = prepare(
-            tiny([event], [played], [*order, correction, snapshot], [stats, replace(stats, aces=4)]),
+            tiny([event], [played], [*order, correction, snapshot], list(stats_order)),
             splits,
         )
         assert data.quarantined == {"conflicting_rankings": 3, "conflicting_statistics": 2}
@@ -864,8 +881,9 @@ def test_ledger_anchor_detects_trailing_truncation(tmp_path, policy, dataset):
     ledger = EvaluationLedger(path)
     reg = registration(dataset, policy)
     ledger.register(reg)
-    holdout(dataset, policy, ledger, reg)
-    anchor = ledger.tip()
+    report = holdout(dataset, policy, ledger, reg)
+    anchor = report.ledger_tip_after_claim
+    assert anchor in {e["entry_hash"] for e in ledger.entries() if e["kind"] == "holdout_claim"}
     lines = path.read_text().splitlines()
     path.write_text("\n".join(lines[:1]) + "\n")  # drop the claim and the run
     assert EvaluationLedger(path).entries()  # a bare prefix still verifies...

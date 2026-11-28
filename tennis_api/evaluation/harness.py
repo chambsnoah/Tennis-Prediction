@@ -365,6 +365,9 @@ class EvaluationReport:
     folds: tuple[FoldResult, ...]
     thresholds: tuple[ThresholdResult, ...]
     holdout_contaminated: bool = False
+    ledger_tip_after_claim: str | None = None
+    """Publish this outside the ledger (issue or PR) and reopen the ledger
+    with it as ``anchor``; a ledger truncated before it then fails."""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -374,6 +377,7 @@ class EvaluationReport:
             "folds": [fold.to_dict() for fold in self.folds],
             "thresholds": [item.to_dict() for item in self.thresholds],
             "holdout_contaminated": self.holdout_contaminated,
+            "ledger_tip_after_claim": self.ledger_tip_after_claim,
         }
 
     @property
@@ -919,7 +923,12 @@ def evaluate_holdout(
     access = ledger.claim_holdout(registration, run_at, override_reason)
     data = prepare(dataset, splits)
     folds = (holdout_fold(splits),)
-    results = _run("holdout", dataset, factories, folds, data, config, registration.thresholds)
+    try:
+        results = _run("holdout", dataset, factories, folds, data, config, registration.thresholds)
+    except Exception as exc:
+        # The claim stands even though the run failed; surface its anchor.
+        exc.add_note(f"holdout claim recorded; ledger tip after claim: {access.ledger_tip}")
+        raise
     lineage = _lineage(
         "holdout", dataset, dataset_digest, splits, config, code_version, run_at,
         results, names, registration.thresholds, registration,
@@ -931,6 +940,7 @@ def evaluate_holdout(
         folds=results,
         thresholds=check_thresholds(results, registration.thresholds, names),
         holdout_contaminated=access.contaminated,
+        ledger_tip_after_claim=access.ledger_tip,
     )
     ledger.record_run(
         "holdout_run",
