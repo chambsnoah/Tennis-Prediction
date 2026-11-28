@@ -41,6 +41,7 @@ from tennis_api.evaluation.metrics import MetricSummary, brier_score, log_loss, 
 from tennis_api.evaluation.registry import (
     EvaluationLedger,
     EvaluationThresholds,
+    HoldoutAccess,
     HoldoutRefused,
     Registration,
 )
@@ -921,14 +922,33 @@ def evaluate_holdout(
     if registration.config_digest != config.digest:
         raise HoldoutRefused("configuration differs from the registration")
     access = ledger.claim_holdout(registration, run_at, override_reason)
-    data = prepare(dataset, splits)
-    folds = (holdout_fold(splits),)
     try:
-        results = _run("holdout", dataset, factories, folds, data, config, registration.thresholds)
+        return _finish_holdout(
+            dataset, factories, splits, config, code_version, run_at, ledger,
+            registration, names, dataset_digest, access,
+        )
     except Exception as exc:
-        # The claim stands even though the run failed; surface its anchor.
+        # The claim stands whatever failed after it; surface its anchor.
         exc.add_note(f"holdout claim recorded; ledger tip after claim: {access.ledger_tip}")
         raise
+
+
+def _finish_holdout(
+    dataset: EvaluationDataset,
+    factories: Sequence[ProviderFactory],
+    splits: SeasonSplits,
+    config: EvaluationConfig,
+    code_version: str,
+    run_at: datetime,
+    ledger: EvaluationLedger,
+    registration: Registration,
+    names: Sequence[str],
+    dataset_digest: str,
+    access: HoldoutAccess,
+) -> EvaluationReport:
+    data = prepare(dataset, splits)
+    folds = (holdout_fold(splits),)
+    results = _run("holdout", dataset, factories, folds, data, config, registration.thresholds)
     lineage = _lineage(
         "holdout", dataset, dataset_digest, splits, config, code_version, run_at,
         results, names, registration.thresholds, registration,

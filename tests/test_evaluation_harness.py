@@ -606,17 +606,27 @@ def test_failed_holdout_runs_still_consume_the_holdout(tmp_path, policy, dataset
         holdout(dataset, policy, ledger, reg)
 
 
-def test_a_failed_holdout_run_reports_its_claim_anchor(tmp_path, policy, dataset):
+@pytest.mark.parametrize("stage", ["prepare", "run", "record"])
+def test_a_failed_holdout_run_reports_its_claim_anchor(tmp_path, policy, dataset, monkeypatch, stage):
+    import tennis_api.evaluation.harness as harness
+
     ledger = EvaluationLedger(tmp_path / "ledger.jsonl")
     reg = registration(dataset, policy)
     ledger.register(reg)
-    with pytest.raises(ProviderContractError) as failed:
-        evaluate_holdout(
-            dataset, (RankingBaselineFactory(), Spy(probability=0.7, asymmetric=True)),
-            policy=policy, as_of=RUN_AT.date(), code_version="test", run_at=RUN_AT,
-            config=FAST, ledger=ledger, registration=reg,
-        )
-    assert f"ledger tip after claim: {ledger.tip()}" in failed.value.__notes__[0]
+
+    def boom(*args, **kwargs):
+        raise RuntimeError(stage)
+
+    if stage == "prepare":
+        monkeypatch.setattr(harness, "prepare", boom)
+    elif stage == "run":
+        monkeypatch.setattr(harness, "_run", boom)
+    else:
+        monkeypatch.setattr(EvaluationLedger, "record_run", boom)
+    with pytest.raises(RuntimeError) as failed:
+        holdout(dataset, policy, ledger, reg)
+    claim = ledger.holdout_claims(reg.holdout_key)[-1]["entry_hash"]
+    assert f"ledger tip after claim: {claim}" in failed.value.__notes__[0]
 
 
 def test_ledger_detects_edits(tmp_path, policy, dataset):
