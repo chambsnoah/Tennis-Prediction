@@ -105,13 +105,9 @@ class HistoryStore:
     def _load(self) -> tuple[RecommendationHistory, int]:
         """The verified history and the byte length of its complete lines.
 
-        Every accepted line ends in a newline and is fsynced before the append
-        returns. An unterminated tail that is not a whole JSON value is the
-        fragment of a write that failed part way (and whose rollback failed
-        too): it was never accepted, so it is left out here and trimmed by the
-        next append. An unterminated tail that is a whole JSON value could be a
-        stored record that lost its newline, so the file is refused
-        (``history_unterminated_record``) and nothing is trimmed.
+        Every accepted line ends in a newline. An unterminated tail cannot be
+        told apart from a stored record that lost its end, so the file is
+        refused (``history_unterminated_record``) and never trimmed here.
         """
         try:
             raw = read_bounded(self.root, [HISTORY_DIR, SNAPSHOT_FILE], HISTORY_BYTES,
@@ -122,12 +118,7 @@ class HistoryStore:
             raise
         complete = raw.rfind(b"\n") + 1
         if complete < len(raw):
-            try:
-                json.loads(raw[complete:])
-            except ValueError:
-                pass  # a fragment of a failed append
-            else:
-                raise ServiceError("history_unterminated_record", 503)
+            raise ServiceError("history_unterminated_record", 503)
         snapshots = []
         previous = GENESIS
         try:
@@ -156,6 +147,9 @@ class HistoryStore:
             except ValueError:
                 raise ServiceError("history_conflict", 409) from None
             if updated is history:
+                # An identical retry: confirm the stored line is on disk, since an
+                # earlier attempt may have failed after writing it.
+                self._write(b"", complete)
                 return history, False
             line = (json.dumps({"snapshot_id": snapshot.snapshot_id, "chain": updated.head,
                                 "snapshot": snapshot.to_dict()}, sort_keys=True,
@@ -178,27 +172,24 @@ class HistoryStore:
             if not stat.S_ISREG(info.st_mode):
                 raise ServiceError("unsafe_path", 400)
             _trusted(info)
-            if info.st_size < complete:
+            if info.st_size != complete:
                 raise ServiceError("history_tampered", 503)
             if complete + len(line) > HISTORY_BYTES:
                 raise ServiceError("history_full", 507)
-            if info.st_size > complete:  # the tail of an earlier failed append
-                try:
-                    os.ftruncate(fds[-1], complete)
-                except OSError:
-                    raise ServiceError("history_unwritable", 503) from None
+            written = 0
             try:
-                written = 0
                 while written < len(line):
                     written += os.write(fds[-1], line[written:])
                 os.fsync(fds[-1])
             except OSError:
+                if not line:
+                    raise ServiceError("history_durability_unconfirmed", 503) from None
                 # Undo the append so the request's failure matches the file.
                 try:
                     os.ftruncate(fds[-1], complete)
                 except OSError:
                     if written < len(line):
-                        # Loads skip the unterminated fragment; the next append trims it.
+                        # Loads refuse the unterminated line until it is removed by hand.
                         raise ServiceError("history_partial_write", 503) from None
                     # The whole line is in place and loads will show it, but fsync
                     # failed, so it may not survive a crash.

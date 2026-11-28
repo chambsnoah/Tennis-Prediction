@@ -166,7 +166,7 @@ def test_a_failed_append_leaves_a_valid_chain(client, history_dir, monkeypatch):
     assert len(history(client)["snapshots"]) == 1
 
 
-def test_a_partial_line_left_by_a_failed_rollback_is_skipped_then_trimmed(
+def test_a_partial_line_left_by_a_failed_rollback_is_refused_not_trimmed(
         client, history_dir, monkeypatch):
     store, later = stored_and_next(client, history_dir)
     path = history_dir / SNAPSHOT_FILE
@@ -185,11 +185,14 @@ def test_a_partial_line_left_by_a_failed_rollback_is_skipped_then_trimmed(
     with pytest.raises(ServiceError, match="history_partial_write"):
         store.append(later)
     monkeypatch.undo()
-    assert path.read_bytes().startswith(stored) and path.stat().st_size == len(stored) + 10
-    assert len(store.load().snapshots) == 1  # earlier snapshots still load
-    assert store.append(later)[1] is True     # the next append trims the tail first
-    assert path.read_bytes().startswith(stored)
-    assert len(store.load().snapshots) == 2
+    damaged = path.read_bytes()
+    assert damaged.startswith(stored) and len(damaged) == len(stored) + 10
+    for attempt in (store.load, lambda: store.append(later)):
+        with pytest.raises(ServiceError, match="history_unterminated_record"):
+            attempt()
+    assert path.read_bytes() == damaged  # never trimmed automatically
+    path.write_bytes(stored)  # the operator removes the incomplete line
+    assert store.append(later)[1] is True and len(store.load().snapshots) == 2
 
 
 def test_a_failed_fsync_is_rolled_back_or_reported(client, history_dir, monkeypatch):
@@ -207,22 +210,24 @@ def test_a_failed_fsync_is_rolled_back_or_reported(client, history_dir, monkeypa
     monkeypatch.setattr(history_module.os, "ftruncate", failing)
     with pytest.raises(ServiceError, match="history_durability_unconfirmed"):
         store.append(later)
-    monkeypatch.undo()
-    # The whole line is in place: loads show it, and retrying it is a no-op.
+    # The whole line is in place and loads show it; a retry must confirm it on disk.
     assert len(store.load().snapshots) == 2
+    with pytest.raises(ServiceError, match="history_durability_unconfirmed"):
+        store.append(later)
+    monkeypatch.undo()
     assert store.append(later)[1] is False
 
 
-def test_a_whole_record_without_its_newline_is_never_trimmed(client, history_dir):
+@pytest.mark.parametrize("cut", [1, 2])  # the newline, or the closing brace too
+def test_a_damaged_last_record_is_refused_not_trimmed(client, history_dir, cut):
     store, later = stored_and_next(client, history_dir)
     path = history_dir / SNAPSHOT_FILE
-    stored = path.read_bytes()
-    path.write_bytes(stored[:-1])  # the stored record loses its line ending
-    with pytest.raises(ServiceError, match="history_unterminated_record"):
-        store.load()
-    with pytest.raises(ServiceError, match="history_unterminated_record"):
-        store.append(later)
-    assert path.read_bytes() == stored[:-1]
+    damaged = path.read_bytes()[:-cut]
+    path.write_bytes(damaged)
+    for attempt in (store.load, lambda: store.append(later)):
+        with pytest.raises(ServiceError, match="history_unterminated_record"):
+            attempt()
+    assert path.read_bytes() == damaged
 
 
 # --- refresh policy --------------------------------------------------------------------

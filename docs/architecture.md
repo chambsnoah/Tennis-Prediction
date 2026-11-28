@@ -562,13 +562,12 @@ one line per snapshot with its ID and the chain digest, written with
 and appends an exclusive `flock` on `history/.snapshots.lock`, so app
 instances sharing a pool directory keep one chain. A failed write or fsync
 is truncated back to the last complete line. If that truncation fails too, a
-partly written line is reported as `history_partial_write`: loads skip the
-unterminated fragment (accepted lines always end in a newline and are
-fsynced) and the next append trims it. A fully written line whose fsync
-failed is reported as `history_durability_unconfirmed` and stays visible. An
-unterminated tail that is a whole JSON record, such as a stored line that
-lost its newline, is never trimmed: the file is refused with
-`history_unterminated_record`. Lines are never rewritten; a
+partly written line is reported as `history_partial_write`, and a fully
+written line whose fsync failed as `history_durability_unconfirmed`: it stays
+visible, and an identical retry fsyncs the file again before it succeeds. A
+file whose last line has no newline (an interrupted write or a damaged
+record, which cannot be told apart) is refused with
+`history_unterminated_record` and is never trimmed automatically. Lines are never rewritten; a
 file whose chain does not verify is refused with `history_tampered` and is
 not repaired. Without the folder nothing is stored.
 The response's `history.change` explains the refresh against the last stored
