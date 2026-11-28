@@ -561,7 +561,10 @@ one line per snapshot with its ID and the chain digest, written with
 `O_APPEND | O_NOFOLLOW` and mode 0600, at most 32 MiB. Reads hold a shared
 and appends an exclusive `flock` on `history/.snapshots.lock`, so app
 instances sharing a pool directory keep one chain. A write that fails part
-way is truncated back to the last complete line. Lines are never rewritten; a
+way is truncated back to the last complete line; if that truncation fails as
+well the request reports `history_partial_write`, loads skip the
+unterminated tail (accepted lines always end in a newline and are fsynced)
+and the next append trims it. Lines are never rewritten; a
 file whose chain does not verify is refused with `history_tampered` and is
 not repaired. Without the folder nothing is stored.
 The response's `history.change` explains the refresh against the last stored

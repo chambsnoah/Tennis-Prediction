@@ -166,6 +166,32 @@ def test_a_failed_append_leaves_a_valid_chain(client, history_dir, monkeypatch):
     assert len(history(client)["snapshots"]) == 1
 
 
+def test_a_partial_line_left_by_a_failed_rollback_is_skipped_then_trimmed(
+        client, history_dir, monkeypatch):
+    store, later = stored_and_next(client, history_dir)
+    path = history_dir / SNAPSHOT_FILE
+    stored = path.read_bytes()
+    real_write = history_module.os.write
+
+    def partial(fd, data):
+        real_write(fd, data[:10])
+        raise OSError("disk full")
+
+    def no_truncate(fd, length):
+        raise OSError("read-only")
+
+    monkeypatch.setattr(history_module.os, "write", partial)
+    monkeypatch.setattr(history_module.os, "ftruncate", no_truncate)
+    with pytest.raises(ServiceError, match="history_partial_write"):
+        store.append(later)
+    monkeypatch.undo()
+    assert path.read_bytes().startswith(stored) and path.stat().st_size == len(stored) + 10
+    assert len(store.load().snapshots) == 1  # earlier snapshots still load
+    assert store.append(later)[1] is True     # the next append trims the tail first
+    assert path.read_bytes().startswith(stored)
+    assert len(store.load().snapshots) == 2
+
+
 # --- refresh policy --------------------------------------------------------------------
 
 

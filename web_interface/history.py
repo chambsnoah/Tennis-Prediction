@@ -100,20 +100,28 @@ class HistoryStore:
         if not self.configured():
             return RecommendationHistory()
         with self._locked(fcntl.LOCK_SH):
-            return self._load()
+            return self._load()[0]
 
-    def _load(self) -> RecommendationHistory:
+    def _load(self) -> tuple[RecommendationHistory, int]:
+        """The verified history and the byte length of its complete lines.
+
+        Every accepted line ends in a newline and is fsynced before the append
+        returns, so an unterminated tail is a write that failed part way (and
+        whose rollback failed too). It was never accepted: it is left out here
+        and trimmed by the next append; earlier lines are untouched.
+        """
         try:
             raw = read_bounded(self.root, [HISTORY_DIR, SNAPSHOT_FILE], HISTORY_BYTES,
                                trusted=True, missing="history_missing", too_large="history_full")
         except ServiceError as error:
             if error.code == "history_missing":
-                return RecommendationHistory()
+                return RecommendationHistory(), 0
             raise
+        complete = raw.rfind(b"\n") + 1
         snapshots = []
         previous = GENESIS
         try:
-            for line in raw.decode("utf-8").splitlines():
+            for line in raw[:complete].decode("utf-8").splitlines():
                 entry = json.loads(line)
                 if not isinstance(entry, dict) or set(entry) != {"snapshot_id", "chain",
                                                                  "snapshot"}:
@@ -123,7 +131,7 @@ class HistoryStore:
                 if entry["snapshot_id"] != snapshot.snapshot_id or entry["chain"] != previous:
                     raise ValueError
                 snapshots.append(snapshot)
-            return RecommendationHistory(snapshots=tuple(snapshots))
+            return RecommendationHistory(snapshots=tuple(snapshots)), complete
         except (ValueError, TypeError, KeyError, AttributeError, UnicodeDecodeError):
             raise ServiceError("history_tampered", 503) from None
 
@@ -132,7 +140,7 @@ class HistoryStore:
         if not self.configured():
             return RecommendationHistory().append(snapshot), False
         with self._locked(fcntl.LOCK_EX):
-            history = self._load()
+            history, complete = self._load()
             try:
                 updated = history.append(snapshot)
             except ValueError:
@@ -142,10 +150,10 @@ class HistoryStore:
             line = (json.dumps({"snapshot_id": snapshot.snapshot_id, "chain": updated.head,
                                 "snapshot": snapshot.to_dict()}, sort_keys=True,
                                separators=(",", ":")) + "\n").encode("utf-8")
-            self._write(line)
+            self._write(line, complete)
             return updated, True
 
-    def _write(self, line: bytes) -> None:
+    def _write(self, line: bytes, complete: int) -> None:
         fds: list[int] = []
         try:
             try:
@@ -160,19 +168,27 @@ class HistoryStore:
             if not stat.S_ISREG(info.st_mode):
                 raise ServiceError("unsafe_path", 400)
             _trusted(info)
-            if info.st_size + len(line) > HISTORY_BYTES:
+            if info.st_size < complete:
+                raise ServiceError("history_tampered", 503)
+            if complete + len(line) > HISTORY_BYTES:
                 raise ServiceError("history_full", 507)
+            if info.st_size > complete:  # the tail of an earlier failed append
+                try:
+                    os.ftruncate(fds[-1], complete)
+                except OSError:
+                    raise ServiceError("history_unwritable", 503) from None
             try:
                 written = 0
                 while written < len(line):
                     written += os.write(fds[-1], line[written:])
                 os.fsync(fds[-1])
             except OSError:
-                # Drop a partial line so the stored chain still verifies afterwards.
+                # Drop the partial line. If that fails too, say so: loads skip the
+                # unterminated tail and the next append trims it.
                 try:
-                    os.ftruncate(fds[-1], info.st_size)
+                    os.ftruncate(fds[-1], complete)
                 except OSError:
-                    pass
+                    raise ServiceError("history_partial_write", 503) from None
                 raise ServiceError("history_unwritable", 503) from None
         finally:
             for fd in reversed(fds):
