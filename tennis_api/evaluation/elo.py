@@ -53,7 +53,8 @@ model) wins, ties going to the earlier grid entry. Fewer than
 seasons beyond what the harness hands the fit.
 
 **Priors for new and sparse players.** A player with no rated match is rated
-at ``prior_rating`` (1500, the population mean of a zero-sum Elo pool) and
+at ``prior_rating`` (1500, the conventional Elo start; with per-player K the
+updates are not zero-sum, so this is a fixed prior, not the pool mean) and
 reported as missing ``elo_history`` with warning ``new_player_prior``. A
 player with fewer than ``sparse_matches`` rated matches gets warning
 ``sparse_player_prior``; their boosted K moves them quickly away from the

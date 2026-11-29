@@ -395,7 +395,10 @@ Each factory's `config_digest` covers every `EloConfig` setting (grids, priors,
 thresholds); the harness records it under `candidate_configs` in the lineage.
 
 **Priors for new and sparse players.** A player without a rated match is rated
-at the prior, 1500, the mean of a zero-sum pool. Such a player is reported as
+at the prior, 1500, the conventional Elo starting rating. Because K depends on
+each player's match count, updates are not zero-sum and the pool mean can
+drift from 1500; the prior is a fixed starting point, not a measured mean, and
+fitting it waits on real data. Such a player is reported as
 missing `elo_history` with the warning `new_player_prior`. A player with fewer
 than `sparse_matches` (10) rated matches gets `sparse_player_prior`; the
 boosted K moves them away from the prior quickly. Both flags depend only on
