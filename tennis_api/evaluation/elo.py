@@ -43,9 +43,9 @@ these slopes.
 
 **Tuning.** ``fit`` sees only the fold's ``TrainingWindow``. It replays the
 window chronologically for every ``K`` and half-life in the grid and scores
-each tuning-season match with the ratings known at its event's start
-(results of other matches dated before that instant included; the harness
-itself is stricter and waits for each event to end). The configuration with
+each tuning-season match with the ratings known at its event's start: only
+results whose event had ended and whose record was published before then,
+the harness's own release rule. The configuration with
 the lowest tuning log loss (shrinkage chosen the same way for the surface
 model) wins, ties going to the earlier grid entry. Fewer than
 ``min_tuning_rows`` tuning rows fall back to documented defaults and warn
@@ -59,6 +59,11 @@ player with fewer than ``sparse_matches`` rated matches gets warning
 ``sparse_player_prior``; their boosted K moves them quickly away from the
 prior. Both flags are orientation-independent.
 
+**Delivery order.** Accepted results are retained. A result dated on or
+before the latest applied day rewinds to a checkpoint and replays, so ratings
+never depend on the order or batching of deliveries. A repeated copy counts
+once; a differing copy under a known match ID is refused.
+
 **Leakage guards.** ``observe(matches, cutoff)`` refuses a result that was not
 published, or not played, strictly before ``cutoff`` and refuses to move the
 clock backwards; ``predict`` refuses a context whose cutoff precedes the
@@ -68,10 +73,11 @@ latest information in the ratings. The context's own history is never read.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date, datetime, time, timezone
+from datetime import date, datetime, time, timedelta, timezone
 import math
 from typing import Any, Iterable, Mapping, Sequence
 
+from tennis_api.evaluation.data import digest_json
 from tennis_api.evaluation.harness import PredictionUnavailable, TrainingWindow
 from tennis_api.models.canonical import (
     Coverage,
@@ -148,7 +154,8 @@ class EloConfig:
             or self.tuning_seasons < 1
             or self.min_tuning_rows < 1
             or self.min_format_rows < 1
-            or not self.format_min_z >= 0
+            or math.isnan(self.format_min_z)
+            or self.format_min_z < 0
             or self.newton_iterations < 1
         ):
             raise ValueError("invalid Elo configuration")
@@ -263,6 +270,13 @@ class _Rating:
 
 
 @dataclass(frozen=True)
+class _Checkpoint:
+    instant: datetime
+    overall: dict[PlayerId, _Rating]
+    surface: dict[tuple[PlayerId, Surface], _Rating]
+
+
+@dataclass(frozen=True)
 class PlayerRating:
     overall: float
     matches: int
@@ -271,7 +285,16 @@ class PlayerRating:
 
 
 class EloState:
-    """Mutable rating tables for one fold; updated only through ``apply``."""
+    """Rating tables for one fold, always equal to a chronological replay.
+
+    Every accepted result is retained. A batch whose results all fall on later
+    UTC days than anything applied extends the ratings directly; any other
+    batch rewinds to the latest checkpoint before its first day and replays
+    the accepted results from there. The ratings therefore never depend on
+    the order or the batches in which results are delivered.
+    """
+
+    MAX_CHECKPOINTS = 32
 
     def __init__(
         self,
@@ -286,7 +309,9 @@ class EloState:
         self.surface_aware = surface_aware
         self._overall: dict[PlayerId, _Rating] = {}
         self._surface: dict[tuple[PlayerId, Surface], _Rating] = {}
-        self._applied: set[MatchId] = set()
+        self._accepted: dict[MatchId, Match] = {}
+        self._latest: datetime | None = None
+        self._checkpoints: list[_Checkpoint] = []
 
     def _decay(self, last: datetime, at: datetime) -> float:
         if self.half_life_days is None:
@@ -324,20 +349,59 @@ class EloState:
     def _expected(self, winner: float, loser: float) -> float:
         return 1 / (1 + 10 ** ((loser - winner) / self.config.update_scale))
 
-    def apply(self, matches: Iterable[Match]) -> int:
-        """Apply rated results group by group; returns how many were applied.
+    def apply(self, matches: Iterable[Match], *, checkpoint: bool = True) -> int:
+        """Accept results and update the ratings; returns how many rated ones
+        were new.
 
-        A match ID already applied is skipped, so a repeated delivery cannot
-        count a result twice.
+        A match ID seen before (in this batch or an earlier one) counts once;
+        a differing copy under the same ID is refused.
         """
-        fresh = [match for match in matches if match.match_id not in self._applied]
-        applied = 0
-        for instant, group in rating_groups(fresh):
-            self.apply_group(instant, group)
-            applied += len(group)
-        return applied
+        fresh: dict[MatchId, Match] = {}
+        for match in matches:
+            known = self._accepted.get(match.match_id) or fresh.get(match.match_id)
+            if known is not None:
+                if known != match:
+                    raise ValueError(f"conflicting copies of match {match.match_id}")
+                continue
+            fresh[match.match_id] = match
+        groups = rating_groups(fresh.values())
+        self._accepted.update(fresh)
+        if not groups:
+            return 0
+        first_day = datetime.combine(groups[0][0].date(), time.min, tzinfo=timezone.utc)
+        if self._latest is None or first_day > self._latest:
+            for instant, group in groups:
+                self._apply_group(instant, group)
+        else:
+            self._rewind(first_day)
+        if checkpoint:
+            self.checkpoint()
+        return sum(len(group) for _, group in groups)
 
-    def apply_group(self, instant: datetime, group: Sequence[Match]) -> None:
+    def checkpoint(self) -> None:
+        """Remember the current ratings so a late result replays from here."""
+        if self._latest is None:
+            return
+        if self._checkpoints and self._checkpoints[-1].instant == self._latest:
+            self._checkpoints.pop()
+        self._checkpoints.append(
+            _Checkpoint(self._latest, dict(self._overall), dict(self._surface))
+        )
+        del self._checkpoints[: -self.MAX_CHECKPOINTS]
+
+    def _rewind(self, first_day: datetime) -> None:
+        # A checkpoint covers whole days before first_day, so regrouping the
+        # affected days (a date-only arrival merges its whole date) is exact.
+        self._checkpoints = [item for item in self._checkpoints if item.instant < first_day]
+        restored = self._checkpoints[-1] if self._checkpoints else None
+        self._overall = {} if restored is None else dict(restored.overall)
+        self._surface = {} if restored is None else dict(restored.surface)
+        self._latest = None if restored is None else restored.instant
+        for instant, group in rating_groups(self._accepted.values()):
+            if restored is None or instant > restored.instant:
+                self._apply_group(instant, group)
+
+    def _apply_group(self, instant: datetime, group: Sequence[Match]) -> None:
         players = {player for match in group for player in (match.player1_id, match.player2_id)}
         pre = {player: self.overall_at(player, instant) for player in players}
         deltas = {player: 0.0 for player in players}
@@ -380,7 +444,14 @@ class EloState:
             self._surface[key] = _Rating(
                 value + surface_deltas[key], matches + surface_counts[key], instant
             )
-        self._applied.update(match.match_id for match in group)
+        self._latest = instant if self._latest is None else max(self._latest, instant)
+
+
+def result_release(match: Match, event: Event) -> datetime:
+    """When a training result counts as known: its event has ended and its
+    record was published strictly before (the harness's release rule)."""
+    ended = datetime.combine(event.end_date + timedelta(days=1), time.min, tzinfo=timezone.utc)
+    return max(ended, match.provenance.available_at + timedelta(microseconds=1))
 
 
 def _effective(rating: PlayerRating, shrinkage: float) -> float:
@@ -429,10 +500,28 @@ def _row(state: EloState, match: Match, event: Event, at: datetime, season: int)
     )
 
 
+def _objective(rows: Sequence[tuple[float, int]], slope: float) -> float:
+    total = _RIDGE * slope * slope / 2
+    for x, outcome in rows:
+        margin = slope * x if outcome else -slope * x
+        # -log(sigmoid(margin)), computed without overflow.
+        total += math.log1p(math.exp(-margin)) if margin > 0 else -margin + math.log1p(
+            math.exp(margin)
+        )
+    return total
+
+
 def _fit_slope(rows: Sequence[tuple[float, int]], iterations: int) -> float:
-    """One-parameter logistic fit with no intercept (Newton, tiny ridge)."""
-    slope = 1.0 if rows else 0.0
-    for _ in range(iterations if rows else 0):
+    """One-parameter logistic fit with no intercept.
+
+    Newton steps with step halving: a step is taken only if it lowers the
+    ridge-penalised log loss, so the fit cannot oscillate or diverge.
+    """
+    if not rows:
+        return 0.0
+    slope = 1.0
+    current = _objective(rows, slope)
+    for _ in range(iterations):
         gradient = _RIDGE * slope
         curvature = _RIDGE
         for x, outcome in rows:
@@ -440,8 +529,17 @@ def _fit_slope(rows: Sequence[tuple[float, int]], iterations: int) -> float:
             gradient += (probability - outcome) * x
             curvature += probability * (1 - probability) * x * x
         step = gradient / curvature
+        for _ in range(60):
+            candidate = _objective(rows, slope - step)
+            if candidate <= current:
+                break
+            step /= 2
+        else:
+            break
         slope -= step
-        if abs(step) < 1e-10:
+        improvement = current - candidate
+        current = candidate
+        if abs(step) < 1e-10 or improvement <= 0:
             break
     return slope
 
@@ -556,6 +654,11 @@ class EloFactory:
     def model(self) -> str:
         return SURFACE_MODEL if self.surface_aware else OVERALL_MODEL
 
+    @property
+    def config_digest(self) -> str:
+        """Binds every ``EloConfig`` setting into lineage and registrations."""
+        return digest_json({"model": self.model, "config": self.config.to_dict()})
+
     def fit(self, window: TrainingWindow) -> EloProvider:
         config = self.config
         events = {event.event_id: event for event in window.events}
@@ -564,7 +667,8 @@ class EloFactory:
             for match in window.matches
             if match.status in RATED_STATUSES and match.event_id in events
         ]
-        groups = rating_groups(rated)
+        release = {match.match_id: result_release(match, events[match.event_id]) for match in rated}
+        by_release = sorted(rated, key=lambda match: (release[match.match_id], match.match_id))
         seasons = sorted({events[match.event_id].start_date.year for match in rated})
         tuning_count = min(config.tuning_seasons, max(1, len(seasons) - 1))
         tuning_seasons = set(seasons[-tuning_count:])
@@ -581,8 +685,7 @@ class EloFactory:
         shrinkages = config.shrinkage_grid if self.surface_aware else (math.inf,)
         if tuning_rows < config.min_tuning_rows:
             state = EloState(config, config.default_k, config.default_half_life, self.surface_aware)
-            for instant, group in groups:
-                state.apply_group(instant, group)
+            state.apply(rated)
             parameters = EloParameters(
                 k=config.default_k,
                 half_life_days=config.default_half_life,
@@ -602,7 +705,7 @@ class EloFactory:
         best: tuple[_Candidate, EloState, list[_Row]] | None = None
         for k in config.k_grid:
             for half_life in config.half_life_grid:
-                state, rows = self._replay(groups, target_events, targets, k, half_life)
+                state, rows = self._replay(by_release, release, target_events, targets, k, half_life)
                 for shrinkage in shrinkages:
                     xs = [
                         (row.gap(shrinkage) * _LN10 / config.update_scale, row.outcome)
@@ -634,33 +737,28 @@ class EloFactory:
 
     def _replay(
         self,
-        groups: Sequence[tuple[datetime, tuple[Match, ...]]],
+        by_release: Sequence[Match],
+        release: Mapping[MatchId, datetime],
         target_events: Sequence[Event],
         targets: Mapping[EventId, list[Match]],
         k: float,
         half_life: float | None,
     ) -> tuple[EloState, list[_Row]]:
-        """Rate the window once, scoring each tuning event at its start."""
+        """Rate the window as the harness would, scoring each tuning event at
+        its start with only the results released by then (the same rule as
+        ``PreparedMatch.release``: event ended and record published)."""
         state = EloState(self.config, k, half_life, self.surface_aware)
         rows: list[_Row] = []
-        pending = list(target_events)
         position = 0
-
-        def score_until(instant: datetime | None) -> None:
-            nonlocal position
-            while position < len(pending):
-                event = pending[position]
-                start = datetime.combine(event.start_date, time.min, tzinfo=timezone.utc)
-                if instant is not None and instant < start:
-                    return
-                for match in sorted(targets[event.event_id], key=lambda item: item.match_id):
-                    rows.append(_row(state, match, event, start, event.start_date.year))
+        for event in target_events:
+            start = datetime.combine(event.start_date, time.min, tzinfo=timezone.utc)
+            batch_start = position
+            while position < len(by_release) and release[by_release[position].match_id] <= start:
                 position += 1
-
-        for instant, group in groups:
-            score_until(instant)
-            state.apply_group(instant, group)
-        score_until(None)
+            state.apply(by_release[batch_start:position])
+            for match in sorted(targets[event.event_id], key=lambda item: item.match_id):
+                rows.append(_row(state, match, event, start, event.start_date.year))
+        state.apply(by_release[position:])
         return state, rows
 
     def _format_effect(self, rows: Sequence[_Row], chosen: _Candidate) -> tuple[float, float, str]:

@@ -27,7 +27,13 @@ from tennis_api.evaluation import (
     evaluate_baselines,
     evaluate_development,
 )
-from tennis_api.evaluation.elo import EloProvider, EloState, rating_groups
+from tennis_api.evaluation.elo import (
+    EloProvider,
+    EloState,
+    _fit_slope,
+    rating_groups,
+    result_release,
+)
 from tennis_api.evaluation.synthetic import SOURCE, synthetic_dataset
 from tennis_api.models.canonical import (
     Event,
@@ -281,6 +287,76 @@ def test_repeated_delivery_counts_once():
     assert state.rating(A, None, utc(date(2020, 4, 1))).matches == 1
 
 
+def test_duplicates_in_one_batch_count_once_and_conflicts_are_refused():
+    event = make_event("e", date(2020, 3, 1))
+    match = make_match("m", event, A, B, A)
+    state = EloState(CONFIG, 32.0, None, False)
+    assert state.apply([match, match]) == 1
+    assert state.rating(A, None, utc(date(2020, 4, 1))).matches == 1
+    with pytest.raises(ValueError, match="conflicting copies"):
+        state.apply([flipped(match)])
+    with pytest.raises(ValueError, match="conflicting copies"):
+        EloState(CONFIG, 32.0, None, False).apply([match, flipped(match)])
+
+
+def test_ratings_do_not_depend_on_delivery_order_or_batches(dataset):
+    matches = [match for match in dataset.matches if match.occurred_at is not None][:400]
+    players = {player for match in matches for player in (match.player1_id, match.player2_id)}
+    at = utc(date(2027, 1, 1))
+    reference = EloState(CONFIG, 32.0, 365.0, True)
+    reference.apply(matches)
+    expected = [ratings(reference, players, at, surface) for surface in (None, Surface.CLAY)]
+    shuffled = list(matches)
+    random.Random(2).shuffle(shuffled)
+    for size in (1, 7, 60):
+        state = EloState(CONFIG, 32.0, 365.0, True)
+        for start in range(0, len(shuffled), size):
+            state.apply(shuffled[start:start + size])
+        assert [ratings(state, players, at, surface) for surface in (None, Surface.CLAY)] == expected
+
+
+def test_same_instant_results_in_separate_calls_form_one_group():
+    event = make_event("e", date(2020, 3, 1))
+    noon = datetime.combine(date(2020, 3, 2), time(12), tzinfo=timezone.utc)
+    first = make_match("m1", event, A, B, A, played=noon)
+    second = make_match("m2", event, C, A, A, played=noon)
+    together = EloState(CONFIG, 32.0, None, False)
+    together.apply([first, second])
+    apart = EloState(CONFIG, 32.0, None, False)
+    apart.apply([first])
+    apart.apply([second])
+    at = utc(date(2020, 4, 1))
+    assert ratings(apart, (A, B, C), at) == ratings(together, (A, B, C), at)
+
+
+def test_slope_fit_converges_on_balanced_outcomes():
+    rows = [(math.log(10), outcome) for outcome in (0, 1) * 50]
+    assert _fit_slope(rows, 50) == pytest.approx(0, abs=1e-6)
+    separable = [(0.5, 1), (-0.5, 0), (1.0, 1), (0.2, 0)]
+    slope = _fit_slope(separable, 50)
+    assert math.isfinite(slope) and slope > 0
+
+
+def test_tuning_rows_ignore_results_published_after_the_event_start():
+    early = make_event("early", date(2020, 1, 6))
+    target = make_event("target", date(2020, 2, 1))
+    on_time = make_match("on-time", early, A, C, A)
+    late = replace(make_match("late", early, A, B, A), provenance=provenance(utc(date(2020, 2, 20))))
+    assert result_release(late, early) > utc(target.start_date) >= result_release(on_time, early)
+    scored = make_match("scored", target, A, B, A)
+    factory = EloFactory()
+
+    def tuning_row(late_result):
+        rated = [on_time, late_result, scored]
+        events = {early.event_id: early, target.event_id: target}
+        release = {match.match_id: result_release(match, events[match.event_id]) for match in rated}
+        order = sorted(rated, key=lambda match: (release[match.match_id], match.match_id))
+        _, rows = factory._replay(order, release, [target], {target.event_id: [scored]}, 32.0, None)
+        return rows
+
+    assert tuning_row(late) == tuning_row(flipped(late))
+
+
 @pytest.mark.parametrize(
     "changes",
     [
@@ -292,6 +368,7 @@ def test_repeated_delivery_counts_once():
         {"sparse_matches": 0},
         {"update_scale": 0.0},
         {"format_min_z": -1.0},
+        {"format_min_z": math.nan},
     ],
 )
 def test_invalid_configuration_is_refused(changes):
@@ -543,6 +620,24 @@ def test_format_effect_is_kept_only_when_validated(policy):
         eval_seasons=[2023],
     )
     assert ":format=dropped_insufficient_rows:" in few.folds[0].providers[0].model_versions[0]
+
+
+def test_every_elo_setting_is_bound_into_lineage(dataset, policy):
+    def lineage(elo_config):
+        return evaluate_baselines(
+            dataset, policy=policy, as_of=RUN_AT.date(), code_version="test", run_at=RUN_AT,
+            config=FAST, eval_seasons=[2023], elo_config=elo_config,
+        ).lineage
+
+    default = lineage(EloConfig())
+    assert set(default["candidate_configs"]) == set(BASELINE_NAMES)
+    sparse = lineage(EloConfig(sparse_matches=1))
+    assert sparse["config_digest"] == default["config_digest"]
+    for name in ("elo", "surface_elo"):
+        assert sparse["candidate_configs"][name] != default["candidate_configs"][name]
+    assert sparse["candidate_configs"]["ranking_baseline"] == default["candidate_configs"][
+        "ranking_baseline"
+    ]
 
 
 def test_provider_is_an_elo_provider_with_documented_state(dataset, policy):

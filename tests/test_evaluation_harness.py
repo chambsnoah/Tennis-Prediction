@@ -30,6 +30,7 @@ from tennis_api.evaluation import (
     RankingBaselineFactory,
     Registration,
     SeasonSplits,
+    candidate_configs,
     development_folds,
     evaluate_development,
     evaluate_holdout,
@@ -530,6 +531,7 @@ def registration(dataset, policy, **overrides):
         config_digest=FAST.digest,
         thresholds=EvaluationThresholds(min_fold_matches=10),
         registered_at=RUN_AT - timedelta(days=1),
+        candidate_configs=candidate_configs((RankingBaselineFactory(), Spy())),
     )
     values.update(overrides)
     return Registration(**values)
@@ -560,6 +562,8 @@ def test_holdout_requires_a_prior_registration(tmp_path, policy, dataset):
         {"config_digest": EvaluationConfig(seed=1).digest},
         {"dataset_digest": "f" * 64},
         {"policy_version": "2099-01-01.1"},
+        {"candidate_configs": {}},
+        {"candidate_configs": {"ranking_baseline": "0" * 64}},
     ],
 )
 def test_holdout_must_match_the_registration(tmp_path, policy, dataset, overrides):

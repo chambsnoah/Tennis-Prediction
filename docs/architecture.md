@@ -303,7 +303,7 @@ fails with `no_eligible_matches`. A holdout run needs
 a `Registration` already in the `EvaluationLedger`, dated no later than the
 run. The registration must name this dataset digest, holdout key
 (`holdout_key`: source and holdout seasons), policy version, candidate set,
-configuration digest and thresholds. The ledger is an append-only,
+configuration digest, candidate configuration digests and thresholds. The ledger is an append-only,
 hash-chained JSON Lines file, kept outside the repository. An edited entry, or a
 removed entry that later entries follow, fails verification. Removing trailing
 entries leaves a valid prefix, so truncation is detected only against an anchor
@@ -324,7 +324,8 @@ thresholds can be registered once that holdout was claimed.
 **Lineage.** Every report records the dataset digest, origin and source
 version, the caller's code version, the configuration and its digest, the seed,
 the splits and policy version, the candidates and their model versions, the
-applied thresholds, and the registration digest. The report digest is deterministic for equal inputs.
+applied thresholds, each candidate's `config_digest` (`candidate_configs`, for
+factories that declare one), and the registration digest. The report digest is deterministic for equal inputs.
 Development runs are appended to the ledger when one is given. The CI smoke
 step `python -m tennis_api.evaluation` runs the ranking, overall-Elo and
 surface-Elo baselines twice over the seeded synthetic generator
@@ -352,7 +353,11 @@ identical timestamp. Every update in a group is computed from the ratings
 before the group and the deltas are summed in match-ID order. No result in a
 group can move a rating used for another match in it, and record order never
 changes a rating. A source that dates every match at its event start therefore
-rates a whole event from pre-event ratings.
+rates a whole event from pre-event ratings. Accepted results are retained: a
+result dated on or before the latest applied day rewinds the ratings to a
+checkpoint and replays, so delivery order and batching never matter either. A
+repeated copy counts once and a differing copy under a known match ID is
+refused.
 
 **Surface shrinkage.** A surface rating starts at the player's overall rating
 the first time they play on that surface. It is updated from surface-only
@@ -376,14 +381,15 @@ Probabilities are uncalibrated beyond these slopes and carry the warning
 **Tuning.** `fit` reads only its `TrainingWindow`. It replays the window for
 each `K` and half-life in `EloConfig`'s grids and scores the last
 `tuning_seasons` (3) training seasons. Each tuning match is scored with the
-ratings known at its event's start. That includes earlier matches of
-overlapping events, which the harness would hold back until their event ended,
-so tuning is slightly optimistic but never sees an evaluation season. The
+ratings known at its event's start under the harness's own release rule: only
+results whose event had ended and whose record was published before then. The
 lowest tuning log loss wins (shrinkage is chosen the same way), ties going to
 the earlier grid entry. With fewer than `min_tuning_rows` tuning rows the fit
 uses the documented defaults (K 32, no decay, shrinkage 16, slope 1) and warns
 `untuned_defaults`. The chosen values appear in the model version, for example
 `elo_baseline/1:validation-2023:k=32:half_life=none:shrinkage=inf:...:tuned`.
+Each factory's `config_digest` covers every `EloConfig` setting (grids, priors,
+thresholds); the harness records it under `candidate_configs` in the lineage.
 
 **Priors for new and sparse players.** A player without a rated match is rated
 at the prior, 1500, the mean of a zero-sum pool. Such a player is reported as

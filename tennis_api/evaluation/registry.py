@@ -17,13 +17,14 @@ sequence holds an exclusive lock on a sibling ``.lock`` file (POSIX ``flock``).
 from __future__ import annotations
 
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 import fcntl
 import json
 import math
 import os
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, Iterator, Mapping
 
 from tennis_api.evaluation.data import digest_json
@@ -100,8 +101,13 @@ class Registration:
     config_digest: str
     thresholds: EvaluationThresholds
     registered_at: datetime
+    candidate_configs: Mapping[str, str] = field(default_factory=dict)
+    """``config_digest`` of each candidate factory that declares one."""
 
     def __post_init__(self) -> None:
+        object.__setattr__(
+            self, "candidate_configs", MappingProxyType(dict(sorted(self.candidate_configs.items())))
+        )
         if not self.registration_id.strip() or not self.holdout_key.strip():
             raise ValueError("registration_id and holdout_key are required")
         if any(not name.strip() for name in self.candidates):
@@ -112,6 +118,8 @@ class Registration:
             raise ValueError("candidates must be unique and non-empty")
         if self.thresholds.baseline not in self.candidates:
             raise ValueError("the threshold baseline must be a registered candidate")
+        if not set(self.candidate_configs) <= set(self.candidates):
+            raise ValueError("candidate configurations must name registered candidates")
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -121,6 +129,7 @@ class Registration:
             "policy_version": self.policy_version,
             "candidates": sorted(self.candidates),
             "config_digest": self.config_digest,
+            "candidate_configs": dict(self.candidate_configs),
             "thresholds": self.thresholds.to_dict(),
             "registered_at": self.registered_at.isoformat(),
         }
