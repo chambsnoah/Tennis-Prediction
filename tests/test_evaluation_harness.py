@@ -30,6 +30,7 @@ from tennis_api.evaluation import (
     RankingBaselineFactory,
     Registration,
     SeasonSplits,
+    candidate_configs,
     development_folds,
     evaluate_development,
     evaluate_holdout,
@@ -530,6 +531,7 @@ def registration(dataset, policy, **overrides):
         config_digest=FAST.digest,
         thresholds=EvaluationThresholds(min_fold_matches=10),
         registered_at=RUN_AT - timedelta(days=1),
+        candidate_configs=candidate_configs((RankingBaselineFactory(), Spy())),
     )
     values.update(overrides)
     return Registration(**values)
@@ -560,6 +562,7 @@ def test_holdout_requires_a_prior_registration(tmp_path, policy, dataset):
         {"config_digest": EvaluationConfig(seed=1).digest},
         {"dataset_digest": "f" * 64},
         {"policy_version": "2099-01-01.1"},
+        {"candidate_configs": {"ranking_baseline": "0" * 64}},
     ],
 )
 def test_holdout_must_match_the_registration(tmp_path, policy, dataset, overrides):
@@ -590,6 +593,23 @@ def test_holdout_runs_once_and_reruns_are_recorded_as_contaminated(tmp_path, pol
     claims = ledger.holdout_claims(holdout_key(dataset, SeasonSplits.from_policy(policy)))
     assert [c["contaminated"] for c in claims] == [False, True]
     assert claims[1]["override_reason"] == "audit replay"
+
+
+def test_unbound_registrations_keep_their_digest_and_are_marked(tmp_path, policy, dataset):
+    """A registration made before candidate configurations keeps its digest."""
+    legacy = registration(dataset, policy, candidate_configs={})
+    assert "candidate_configs" not in legacy.to_dict()
+    bound = registration(dataset, policy)
+    assert bound.to_dict()["candidate_configs"] == candidate_configs(
+        (RankingBaselineFactory(), Spy())
+    )
+    ledger = EvaluationLedger(tmp_path / "ledger.jsonl")
+    ledger.register(legacy)
+    report = holdout(dataset, policy, ledger, legacy)
+    assert report.lineage["candidate_configs_bound"] is False
+    rerun = holdout(dataset, policy, ledger, legacy, override_reason="audit replay")
+    assert rerun.holdout_contaminated
+    assert ledger.entries()[-1]["details"]["candidate_configs_bound"] is False
 
 
 def test_failed_holdout_runs_still_consume_the_holdout(tmp_path, policy, dataset):

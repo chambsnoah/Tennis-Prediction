@@ -281,8 +281,9 @@ raising `PredictionUnavailable(reason)`, which is counted as a coverage gap.
 `RankingBaselineFactory` fits a single-slope logistic model on the log-rank gap
 and reports missing rankings in coverage (`rankings`, orientation-independent);
 it is uncalibrated. Provider names must be unique and non-blank. `ProviderSlots`
-keeps the `elo` and `surface_elo` slots reserved: resolving an unfilled slot
-fails rather than substituting another model.
+reserves the `elo` and `surface_elo` slots: resolving an unfilled slot fails
+rather than substituting another model. `baseline_slots()` fills both with the
+Elo baselines described under "Elo Baselines".
 
 **Metrics.** Each fold and provider reports log loss, Brier score, accuracy
 (half credit at 0.5), expected calibration error, calibration-in-the-large and
@@ -302,7 +303,10 @@ fails with `no_eligible_matches`. A holdout run needs
 a `Registration` already in the `EvaluationLedger`, dated no later than the
 run. The registration must name this dataset digest, holdout key
 (`holdout_key`: source and holdout seasons), policy version, candidate set,
-configuration digest and thresholds. The ledger is an append-only,
+configuration digest, candidate configuration digests and thresholds. A
+registration without candidate configuration digests (one made before they
+existed) keeps its original digest and can still run, but its lineage and
+ledger record say `candidate_configs_bound: false`. The ledger is an append-only,
 hash-chained JSON Lines file, kept outside the repository. An edited entry, or a
 removed entry that later entries follow, fails verification. Removing trailing
 entries leaves a valid prefix, so truncation is detected only against an anchor
@@ -323,11 +327,92 @@ thresholds can be registered once that holdout was claimed.
 **Lineage.** Every report records the dataset digest, origin and source
 version, the caller's code version, the configuration and its digest, the seed,
 the splits and policy version, the candidates and their model versions, the
-applied thresholds, and the registration digest. The report digest is deterministic for equal inputs.
+applied thresholds, each candidate's `config_digest` (`candidate_configs`, for
+factories that declare one), and the registration digest. The report digest is deterministic for equal inputs.
 Development runs are appended to the ledger when one is given. The CI smoke
-step `python -m tennis_api.evaluation` runs the ranking baseline twice over the
-seeded synthetic generator (`tennis_api.evaluation.synthetic`) and fails if the
-two reports differ.
+step `python -m tennis_api.evaluation` runs the ranking, overall-Elo and
+surface-Elo baselines twice over the seeded synthetic generator
+(`tennis_api.evaluation.synthetic`) and fails if the two reports differ.
+
+### Elo Baselines
+
+`tennis_api.evaluation.elo` provides two `ProviderFactory` candidates:
+`EloFactory()` (slot `elo`) and `EloFactory(surface_aware=True)` (slot
+`surface_elo`). `evaluate_baselines` (in `tennis_api.evaluation.reports`) runs
+them with the ranking baseline through `evaluate_development`, so every harness
+rule above applies and the report has one entry per baseline and fold.
+
+**Updates.** Ratings are keyed by canonical `PlayerId`. Completed and retired
+matches update them; walkovers, withdrawals and unplayed matches do not. The
+update uses the 400-point logistic expectation and
+`K_eff = K * (1 + boost * offset / (n + offset))`, where `n` is the player's
+earlier rated matches (boost 1 and offset 5 by default). Each match updates the
+surface it was played on (`Match.surface`), never an assumed one. An overall
+rating decays towards the prior with a tuned half-life, or not at all.
+
+**Same-time results.** Matches are grouped by UTC date. If any match on a date
+carries only a date, the whole date is one group; otherwise matches group by
+identical timestamp. Every update in a group is computed from the ratings
+before the group and the deltas are summed in match-ID order. No result in a
+group can move a rating used for another match in it, and record order never
+changes a rating. A source that dates every match at its event start therefore
+rates a whole event from pre-event ratings. Accepted results are retained: a
+result dated on or before the latest applied day rewinds the ratings to a
+checkpoint and replays, so delivery order and batching never matter either. A
+repeated copy counts once and a differing copy under a known match ID is
+refused.
+
+**Surface shrinkage.** A surface rating starts at the player's overall rating
+the first time they play on that surface. It is updated from surface-only
+expectations and decays towards the current overall rating. The effective
+rating is `R + n_s / (n_s + m) * (S - R)`, with `n_s` earlier matches on the
+surface and a tuned shrinkage `m`; `m = inf` reduces to the overall model. An
+unknown surface uses the overall rating and reports `surface_history` missing.
+
+**Prediction and format.** `P(player1) = sigmoid(slope * ln(10) * gap / 400)`,
+with no intercept, so swapped contexts complement exactly. The slope is fitted
+on training rows. A separate best-of-5 slope is kept only when both formats
+have at least `min_format_rows` tuning rows and season-blocked
+cross-validation over the tuning seasons shows a held-out log-loss gain at
+least `format_min_z` standard errors above zero (one by default). Otherwise it
+is dropped and the model version records why: `dropped_insufficient_rows`,
+`dropped_unvalidated` (one tuning season) or `dropped_not_validated`. The format
+is the event's `best_of`, which is what a prediction context carries.
+Probabilities are uncalibrated beyond these slopes and carry the warning
+`uncalibrated_elo_baseline`.
+
+**Tuning.** `fit` reads only its `TrainingWindow`. It replays the window for
+each `K` and half-life in `EloConfig`'s grids and scores the last
+`tuning_seasons` (3) training seasons. Each tuning match is scored with the
+ratings known at its event's start under the harness's own release rule: only
+results whose event had ended and whose record was published before then. The
+lowest tuning log loss wins (shrinkage is chosen the same way), ties going to
+the earlier grid entry. With fewer than `min_tuning_rows` tuning rows the fit
+uses the documented defaults (K 32, no decay, shrinkage 16, slope 1) and warns
+`untuned_defaults`. The chosen values appear in the model version, for example
+`elo_baseline/1:validation-2023:k=32:half_life=none:shrinkage=inf:...:tuned`.
+Each factory's `config_digest` covers every `EloConfig` setting (grids, priors,
+thresholds); the harness records it under `candidate_configs` in the lineage.
+
+**Priors for new and sparse players.** A player without a rated match is rated
+at the prior, 1500, the conventional Elo starting rating. Because K depends on
+each player's match count, updates are not zero-sum and the pool mean can
+drift from 1500; the prior is a fixed starting point, not a measured mean, and
+fitting it waits on real data. Such a player is reported as
+missing `elo_history` with the warning `new_player_prior`. A player with fewer
+than `sparse_matches` (10) rated matches gets `sparse_player_prior`; the
+boosted K moves them away from the prior quickly. Both flags depend only on
+the pair, not on orientation.
+
+**Leakage guards.** `observe(matches, cutoff)` refuses a result not published,
+or not played, strictly before `cutoff`, and refuses to move the clock back.
+`predict` refuses (`PredictionUnavailable("context_precedes_rating_state")`) a
+context whose cutoff precedes the latest information in the ratings, and never
+reads the context's own history. Tests on synthetic data cover these cases:
+flipping a target event's results and every later result leaves the earlier
+predictions and the tuned parameters unchanged, holdout and shadow results
+never change a development fold, and shuffled records give identical reports.
+Real-data runs wait on historical ingestion and its gates.
 
 ## Local App and Services
 

@@ -207,6 +207,10 @@ class ProviderFactory(Protocol):
     receives results that became known after the training cutoff, in order,
     before each later event is predicted. It never sees evaluation outcomes
     earlier than the prior-event rule allows.
+
+    A factory whose own settings change its predictions should also expose a
+    ``config_digest`` string; it is recorded in the lineage
+    (``candidate_configs``) and must match a holdout registration.
     """
 
     @property
@@ -766,6 +770,7 @@ def _lineage(
     run_at: datetime,
     folds: Sequence[FoldResult],
     candidates: Sequence[str],
+    configs: Mapping[str, str],
     thresholds: EvaluationThresholds,
     registration: Registration | None,
 ) -> dict[str, Any]:
@@ -782,6 +787,7 @@ def _lineage(
         "seed": config.seed,
         "splits": splits.to_dict(),
         "candidates": sorted(candidates),
+        "candidate_configs": dict(configs),
         "model_versions": {
             name: sorted(
                 {
@@ -796,6 +802,9 @@ def _lineage(
         },
         "thresholds": thresholds.to_dict(),
         "registration_digest": None if registration is None else registration.digest,
+        "candidate_configs_bound": None
+        if registration is None
+        else bool(registration.candidate_configs),
     }
 
 
@@ -835,6 +844,18 @@ def _run(
     return tuple(results)
 
 
+def candidate_configs(factories: Sequence[ProviderFactory]) -> dict[str, str]:
+    """``config_digest`` of each factory that declares one, by provider name."""
+    configs = {}
+    for factory in factories:
+        digest = getattr(factory, "config_digest", None)
+        if digest is not None:
+            if not isinstance(digest, str) or not digest.strip():
+                raise ValueError(f"provider {factory.name!r} has an invalid config_digest")
+            configs[factory.name] = digest
+    return dict(sorted(configs.items()))
+
+
 def _provider_names(factories: Sequence[ProviderFactory]) -> list[str]:
     names = [factory.name for factory in factories]
     if not names or len(set(names)) != len(names) or any(not name.strip() for name in names):
@@ -871,7 +892,7 @@ def evaluate_development(
     results = _run("development", dataset, factories, folds, data, config, thresholds)
     lineage = _lineage(
         "development", dataset, dataset_digest, splits, config, code_version, run_at,
-        results, names, thresholds, None,
+        results, names, candidate_configs(factories), thresholds, None,
     )
     report = EvaluationReport(
         kind="development",
@@ -902,7 +923,9 @@ def evaluate_holdout(
 
     The registration must already be in the ledger and must match this
     dataset, holdout identity, policy version, candidate set and configuration
-    exactly. A repeated run on the same holdout (even with a changed dataset
+    exactly, including each candidate's ``config_digest`` when the registration
+    binds them; an unbound (older) registration runs but is marked
+    ``candidate_configs_bound: false``. A repeated run on the same holdout (even with a changed dataset
     digest) is refused unless ``override_reason`` is given; it is then recorded
     and the report is marked contaminated, unfit for selection.
     """
@@ -921,6 +944,10 @@ def evaluate_holdout(
         raise HoldoutRefused("candidates differ from the registration")
     if registration.config_digest != config.digest:
         raise HoldoutRefused("configuration differs from the registration")
+    if registration.candidate_configs and dict(
+        registration.candidate_configs
+    ) != candidate_configs(factories):
+        raise HoldoutRefused("candidate configurations differ from the registration")
     access = ledger.claim_holdout(registration, run_at, override_reason)
     try:
         return _finish_holdout(
@@ -951,7 +978,7 @@ def _finish_holdout(
     results = _run("holdout", dataset, factories, folds, data, config, registration.thresholds)
     lineage = _lineage(
         "holdout", dataset, dataset_digest, splits, config, code_version, run_at,
-        results, names, registration.thresholds, registration,
+        results, names, candidate_configs(factories), registration.thresholds, registration,
     )
     report = EvaluationReport(
         kind="holdout",
@@ -970,6 +997,7 @@ def _finish_holdout(
             "contaminated": access.contaminated,
             "prior_accesses": access.prior_accesses,
             "override_reason": access.override_reason,
+            "candidate_configs_bound": bool(registration.candidate_configs),
         },
     )
     return report

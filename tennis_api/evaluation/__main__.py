@@ -1,7 +1,7 @@
 """Deterministic synthetic smoke evaluation (``python -m tennis_api.evaluation``).
 
-Runs the ranking baseline through the development folds on invented data
-twice, checks that both reports are identical and prints a short JSON summary.
+Runs the ranking, overall-Elo and surface-Elo baselines through the
+development folds on invented data twice, checks that both reports are identical and prints a short JSON summary.
 It reads only the committed source policy and touches no real data, network
 or holdout.
 """
@@ -13,8 +13,8 @@ import json
 from pathlib import Path
 import sys
 
-from tennis_api.evaluation.baselines import RankingBaselineFactory
-from tennis_api.evaluation.harness import EvaluationConfig, evaluate_development
+from tennis_api.evaluation.harness import EvaluationConfig
+from tennis_api.evaluation.reports import evaluate_baselines
 from tennis_api.evaluation.synthetic import synthetic_dataset
 from tennis_api.source_policy import load_policy
 
@@ -27,9 +27,8 @@ def main() -> int:
     dataset = synthetic_dataset()
     config = EvaluationConfig(bootstrap_replicates=100)
     reports = [
-        evaluate_development(
+        evaluate_baselines(
             dataset,
-            (RankingBaselineFactory(),),
             policy=policy,
             as_of=RUN_AT.date(),
             code_version="smoke",
@@ -52,6 +51,7 @@ def main() -> int:
                     "log_loss": item.overall.log_loss,
                     "brier": item.overall.brier,
                     "accuracy": item.overall.accuracy,
+                    "model_versions": list(item.model_versions),
                 }
                 for item in fold.providers
             }

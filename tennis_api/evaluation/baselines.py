@@ -12,6 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import math
 
+from tennis_api.evaluation.data import digest_json
 from tennis_api.evaluation.harness import TrainingWindow
 from tennis_api.models.canonical import (
     Coverage,
@@ -84,6 +85,10 @@ class RankingBaseline:
 class RankingBaselineFactory:
     name: str = "ranking_baseline"
     iterations: int = 50
+
+    @property
+    def config_digest(self) -> str:
+        return digest_json({"model": MODEL, "iterations": self.iterations})
 
     def fit(self, window: TrainingWindow) -> RankingBaseline:
         observed = [
