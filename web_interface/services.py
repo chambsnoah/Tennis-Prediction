@@ -652,10 +652,19 @@ class LocalServices:
         snapshot = _contract(RecommendationSnapshot, data, "invalid_snapshot")
         if snapshot.event_id != event_id:
             raise ServiceError("invalid_snapshot", 502)
-        previous = history.latest(event_id)
         stored = False
+        current = history
         if store is not None and store.configured():
-            _, stored = store.append(snapshot)
+            # The store reloads under its lock, so another refresh stored meanwhile
+            # is seen here and becomes the predecessor.
+            current, stored = store.append(snapshot)
+        found = current.for_event(event_id)
+        ids = [s.snapshot_id for s in found]
+        if snapshot.snapshot_id in ids:  # stored now, or an identical retry
+            index = ids.index(snapshot.snapshot_id)
+            previous = found[index - 1] if index else None
+        else:
+            previous = found[-1] if found else None
         change = (explain_change(previous, snapshot).to_dict()
                   if previous is not None and previous.created_at <= snapshot.created_at
                   else None)

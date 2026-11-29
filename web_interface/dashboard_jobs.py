@@ -185,6 +185,7 @@ def _planning_digest(job: DecisionJob, later: tuple[str, ...]) -> str:
 
     return json_digest({
         "entry_id": season.entry_id, "entries": list(season.entries),
+        "later": list(later),
         "known_picks": rows(season.known_picks, {job.event_id}),
         "appeal": rows(season.appeal, {job.event_id}),
         "future": rows(season.future, set(later)),

@@ -19,7 +19,7 @@ from tennis_api.models.canonical import (
     Coverage, EventId, MatchId, MatchProbability, MatchStatus, PlayerId,
 )
 from tennis_api.monitoring import MatchOutcome, PredictionLog, PredictionRecord
-from tennis_pool.history import RecommendationSnapshot, RefreshSchedule
+from tennis_pool.history import RecommendationHistory, RecommendationSnapshot, RefreshSchedule
 from test_dashboard import (  # noqa: F401 - fixtures are used by name
     NOW, OWN, at, clock, client, decision_payload, evidence, season_document,
     season_root, services,
@@ -146,6 +146,19 @@ def test_appends_wait_for_another_process_holding_the_lock(client, history_dir):
     worker.join(timeout=30)
     assert results[0][1] is True
     assert len(store.load().snapshots) == 2
+
+
+def test_a_change_is_explained_against_the_actual_stored_predecessor(
+        client, services, history_dir):
+    store, later = stored_and_next(client, history_dir)
+    stored = store.load().latest("monte_carlo")
+    # Loaded before ``stored`` was appended, as a concurrent refresh would have.
+    stale = RecommendationHistory()
+    result = services._record(store, stale, "monte_carlo", later.to_dict())
+    assert result["stored"] is True
+    assert result["change"]["before_id"] == stored.snapshot_id
+    retry = services._record(store, stale, "monte_carlo", later.to_dict())
+    assert retry["stored"] is False and retry["change"]["before_id"] == stored.snapshot_id
 
 
 def test_a_failed_append_leaves_a_valid_chain(client, history_dir, monkeypatch):
