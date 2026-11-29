@@ -26,6 +26,10 @@ from tennis_api.models.canonical import (
     Draw, Event, MatchProbability, PlayerId, PredictionContext, Provenance, RankingSnapshot,
 )
 from tennis_api.models.identity import IdentityRegistry
+from tennis_pool.history import (
+    RecommendationHistory, RecommendationSnapshot, RefreshTrigger, authorize_refresh,
+    explain_change,
+)
 from tennis_pool.ledger import EntryState, Pair
 from tennis_pool.workbooks import WorkbookImportError, WorkbookLimits, WorkbookPreview, preview_workbook
 from web_interface.artifacts import ArtifactRef, ArtifactStore, load_provider
@@ -33,6 +37,7 @@ from web_interface.config import LocalAppConfig
 from web_interface.dashboard import SeasonInputs, SeasonJob, load_season, mode
 from web_interface.errors import ServiceError, safe_code
 from web_interface.files import read_bounded
+from web_interface.history import HistoryJob, HistoryStore, MonitoringInputs, load_monitoring
 from web_interface.jobs import JobRunner
 from web_interface.legacy_data import Gender, LegacyCatalog, PlayerRecord, gender
 from web_interface.match_simulator import SURFACE_ADJUSTMENTS, simulate_matches
@@ -47,12 +52,14 @@ TARGETS = frozenset({
     "web_interface.pool_jobs:recommendation_job",
     "web_interface.dashboard:season_job",
     "web_interface.dashboard_jobs:decision_job",
+    "web_interface.history:history_job",
 })
 POOL_INPUT_BYTES = 8 * 1024 * 1024
 WORKBOOK_FORMATS = ("GS128", "M7", "M6")
 POOL_KINDS = ("gs", "m7", "m6")
 EVENT_OBJECTIVES = ("expected_points", "robust", "p_top3", "expected_payout")
 SEASON_OBJECTIVES = ("expected_season_points", "expected_season_payout", "p_season_top3")
+TRIGGERS = tuple(t.value for t in RefreshTrigger)
 MAX_WITHDRAWALS = 128
 MAX_RANKINGS = 256
 _POOL_EVENT = re.compile(r"[a-z0-9_]{1,64}")
@@ -189,6 +196,8 @@ class DecisionJob:
     objective: str
     season_objective: str
     compare: tuple[Pair, ...] | None = field(default=None, repr=False)
+    trigger: RefreshTrigger = RefreshTrigger.USER_REQUEST
+    scheduled_for: datetime | None = None
 
 
 # --- job functions (run inside a bounded worker) ---------------------------------
@@ -342,6 +351,7 @@ class LocalServices:
         self.catalog = LegacyCatalog(config.data_root)
         self.runner = runner or JobRunner(config.jobs, TARGETS)
         self.pool: PoolInputs | None = None
+        self._store = HistoryStore(config.pool_root) if config.pool_root is not None else None
         self.artifacts = ArtifactStore.empty(dict(config.provider_loaders))
         if config.pool_root is not None:
             self.pool = load_pool_inputs(config.pool_root)
@@ -364,6 +374,7 @@ class LocalServices:
             "provider_kinds": sorted(k for k, _ in self.config.provider_loaders),
             "season_configured": self.config.pool_root is not None
             and (self.config.pool_root / "season.json").is_file(),
+            "history_configured": self._store is not None and self._store.configured(),
         }
 
     # Legacy tournament data -------------------------------------------------
@@ -563,7 +574,7 @@ class LocalServices:
         return result
 
     _DECISION_FIELDS = (_SCENARIO_FIELDS | {"event_id", "objective", "season_objective",
-                                            "compare"})
+                                            "compare", "trigger"})
 
     def decision(self, data: object) -> dict[str, object]:
         """One event decision in season context; refused at or after the deadline."""
@@ -595,16 +606,90 @@ class LocalServices:
             if not isinstance(compare, list) or len(compare) != 5:
                 raise ServiceError("invalid_compare", 422)
             pairs = tuple(_contract(Pair, item, "invalid_compare") for item in compare)
+        # Refresh only at the user's request or at a due, unused configured slot.
+        trigger = RefreshTrigger(_choice(request, "trigger", "user_request", TRIGGERS))
+        store = self._history_store()
+        history = store.load() if store else RecommendationHistory()
+        # monitoring.json is read only for a scheduled refresh, so a broken file never
+        # blocks a refresh the user asked for. A scheduled refresh also needs the
+        # history folder: the stored snapshot is what marks its slot as used.
+        schedule = None
+        if trigger is RefreshTrigger.SCHEDULE:
+            if store is None or not store.configured():
+                raise ServiceError("refresh_history_not_configured", 409)
+            schedule = self._monitoring().schedule(event_id)
+        refresh = authorize_refresh(trigger, event_id=event_id, now=now,
+                                    deadline=terms.deadline, history=history,
+                                    schedule=schedule)
+        if not refresh.allowed:
+            raise ServiceError("refresh_" + refresh.reason, 409)
         job = DecisionJob(
             scenarios=scenarios, event_id=event_id, season=season, now=now,
             objective=_choice(request, "objective", "expected_points", EVENT_OBJECTIVES),
             season_objective=_choice(request, "season_objective", "expected_season_points",
                                      SEASON_OBJECTIVES),
-            compare=pairs)
+            compare=pairs, trigger=trigger, scheduled_for=refresh.scheduled_for)
         result: dict[str, object] = self.runner.run(
             "web_interface.dashboard_jobs:decision_job", job)
+        result["history"] = self._record(store, history, event_id, result.get("snapshot"))
         draw_ids = {str(s.player_id) for s in scenarios.draw.slots if s.player_id is not None}
         result["names"] = self._names(draw_ids | _player_ids(result))
+        return result
+
+    # History and monitoring -----------------------------------------------------------
+
+    def _history_store(self) -> HistoryStore | None:
+        return self._store
+
+    def _monitoring(self) -> MonitoringInputs:
+        if self.config.pool_root is None:
+            return MonitoringInputs()
+        return load_monitoring(self.config.pool_root)
+
+    def _record(self, store: HistoryStore | None, history: RecommendationHistory,
+                event_id: str, data: object) -> dict[str, object]:
+        """Validate the worker's snapshot and append it; never rewrite a stored one."""
+        snapshot = _contract(RecommendationSnapshot, data, "invalid_snapshot")
+        if snapshot.event_id != event_id:
+            raise ServiceError("invalid_snapshot", 502)
+        stored = False
+        current = history
+        if store is not None and store.configured():
+            # The store reloads under its lock, so another refresh stored meanwhile
+            # is seen here and becomes the predecessor.
+            current, stored = store.append(snapshot)
+        found = current.for_event(event_id)
+        ids = [s.snapshot_id for s in found]
+        if snapshot.snapshot_id in ids:  # stored now, or an identical retry
+            index = ids.index(snapshot.snapshot_id)
+            previous = found[index - 1] if index else None
+        else:
+            previous = found[-1] if found else None
+        change = (explain_change(previous, snapshot).to_dict()
+                  if previous is not None and previous.created_at <= snapshot.created_at
+                  else None)
+        return {"snapshot_id": snapshot.snapshot_id, "stored": stored,
+                "store_configured": store is not None and store.configured(),
+                "change": change}
+
+    def history(self, data: object) -> dict[str, object]:
+        """Stored snapshots, what changed between them, refresh slots and drift warnings."""
+        request = _object(data, {"event_id", "allow_provisional"})
+        event_id, _ = self._pool_event(request)
+        try:
+            season: SeasonInputs | None = self._season()
+        except ServiceError as error:
+            if error.code != "season_input_missing":
+                raise
+            season = None
+        store = self._history_store()
+        job = HistoryJob(
+            history=store.load() if store else RecommendationHistory(),
+            monitoring=self._monitoring(), season=season, event_id=event_id,
+            now=self._now(), allow_provisional=_bool(request, "allow_provisional"),
+            store_configured=store is not None and store.configured())
+        result: dict[str, object] = self.runner.run("web_interface.history:history_job", job)
+        result["names"] = self._names(_player_ids(result))
         return result
 
     def _names(self, player_ids: set[str]) -> dict[str, str]:

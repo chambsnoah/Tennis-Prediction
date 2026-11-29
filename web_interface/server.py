@@ -158,6 +158,10 @@ def create_app(config: LocalAppConfig, services: LocalServices | None = None) ->
     def pool_decision() -> Response:
         return jsonify(services.decision(body()))
 
+    @app.post("/api/pool/history")
+    def pool_history() -> Response:
+        return jsonify(services.history(body()))
+
     return app
 
 

@@ -22,6 +22,10 @@ from typing import Any
 import numpy as np
 
 from tennis_api.models.canonical import MatchProbability, MatchProbabilityProvider
+from tennis_pool.history import (
+    RecommendationSnapshot, SheetOutput, SnapshotInputs, SnapshotVersions, json_digest,
+    rankings_digest,
+)
 from tennis_pool.ledger import EntryState, EventTerms
 from tennis_pool.optimizer import (
     Objective, Recommendation, build_scenarios, evaluate, optimize,
@@ -172,6 +176,62 @@ def _coverage(job: DecisionJob, rivals: RivalModel | None, plan_note: str | None
     return notes
 
 
+def _planning_digest(job: DecisionJob, later: tuple[str, ...]) -> str:
+    """Digest of the raw rival and planning rows this decision read."""
+    season = job.season
+
+    def rows(items: tuple[Any, ...], events: set[str]) -> list[Any]:
+        return [dict(i) for i in items if i.get("event_id") in events]
+
+    return json_digest({
+        "entry_id": season.entry_id, "entries": list(season.entries),
+        "later": list(later),
+        "known_picks": rows(season.known_picks, {job.event_id}),
+        "appeal": rows(season.appeal, {job.event_id}),
+        "future": rows(season.future, set(later)),
+    })
+
+
+def _snapshot(job: DecisionJob, *, cutoff: datetime, recommendation: Recommendation,
+              scenarios: Any, provider: RecordingProvider, ledger_digest: str,
+              planning_digest: str, plan: SeasonPlan | None, rules: dict[str, object],
+              warnings: list[str]) -> RecommendationSnapshot:
+    """The immutable record of this refresh: as-of inputs, versions and the sheet."""
+    draw_digest = scenarios.assumptions.draw_digest
+    if not isinstance(draw_digest, str):
+        raise ServiceError("invalid_scenarios", 500)
+    best = recommendation.best
+    return RecommendationSnapshot(
+        event_id=job.event_id, created_at=job.now, cutoff=cutoff, trigger=job.trigger,
+        scheduled_for=job.scheduled_for,
+        inputs=SnapshotInputs(
+            draw_digest=draw_digest,
+            draw_source_version=job.scenarios.draw.provenance.source_version,
+            rankings_digest=rankings_digest(job.scenarios.rankings),
+            withdrawal_probabilities=job.scenarios.withdrawal_probabilities,
+            ledger_history_digest=ledger_digest, planning_digest=planning_digest,
+            # The decision reads no information observations yet (see coverage warnings).
+            information_digest=None, observations=(),
+            scenario_digest=scenarios.digest, simulations=job.scenarios.simulations,
+            seed=job.scenarios.seed, objective=job.objective,
+            season_objective=job.season_objective if plan else None,
+            season_plan=plan is not None),
+        versions=SnapshotVersions(
+            artifact=job.scenarios.artifact.name,
+            artifact_sha256=job.scenarios.artifact.sha256,
+            model_versions=tuple(sorted(provider.models)),
+            calibration_versions=tuple(sorted(provider.calibrations)),
+            rule_register_version=str(rules["register_version"])),
+        output=SheetOutput(
+            pairs=best.pairs, expected_points=best.metrics.expected_points,
+            points_se=best.metrics.points_se, p_top3=best.metrics.p_top3,
+            p_top3_se=best.metrics.p_top3_se,
+            expected_payout_cents=best.metrics.expected_payout_cents,
+            alternatives=len(recommendation.alternatives),
+            near_ties=len(recommendation.near_ties)),
+        warnings=tuple(warnings))
+
+
 def decision_job(job: DecisionJob) -> dict[str, object]:
     allow = job.scenarios.allow_provisional
     ledger = build_ledger(job.season, allow)
@@ -247,6 +307,12 @@ def decision_job(job: DecisionJob) -> dict[str, object]:
                 payout=payout if rivals else None, allow_provisional=allow)
         compare = _compare(job, recommendation, own, scenarios, rivals, payout)
         rules = _rules(allow)
+    coverage = _coverage(job, rivals, plan_note, payout, participants)
+    record = _snapshot(job, cutoff=cutoff, recommendation=recommendation,
+                       scenarios=scenarios, provider=provider,
+                       ledger_digest=snapshot.history_digest,
+                       planning_digest=_planning_digest(job, later),
+                       plan=plan, rules=rules, warnings=coverage)
     return {
         "mode": "decision",
         "event_id": job.event_id,
@@ -266,7 +332,8 @@ def decision_job(job: DecisionJob) -> dict[str, object]:
             "ranking_snapshots": len(job.scenarios.rankings),
         },
         "provider": provider.summary(),
-        "coverage_warnings": _coverage(job, rivals, plan_note, payout, participants),
+        "coverage_warnings": coverage,
+        "snapshot": record.to_dict(),
         "season": summary,
         "rivals": rivals.report.to_dict() if rivals else None,
         "recommendation": recommendation.to_dict(),
