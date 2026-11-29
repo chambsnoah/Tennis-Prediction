@@ -73,11 +73,26 @@ def synthetic_dataset(
     events_per_season: int = 6,
     draw_rounds: int = 4,
     walkover_rate: float = 0.02,
+    surface_spread: float = 0.0,
+    best_of_5_sharpness: float = 1.0,
 ) -> EvaluationDataset:
-    """Build a reproducible dataset; same arguments give the same digest."""
+    """Build a reproducible dataset; same arguments give the same digest.
+
+    ``surface_spread`` gives each player a fixed per-surface strength offset
+    (standard deviation in latent units) and ``best_of_5_sharpness``
+    multiplies the win logit in best-of-5 events. Their defaults add neither
+    effect and leave the generated records unchanged.
+    """
     rng = random.Random(seed)
     ids = [PlayerId(f"synthetic:p{index:03d}") for index in range(players)]
     strength = {player: rng.gauss(0, 1) for player in ids}
+    # A separate stream, so the default records do not depend on these knobs.
+    effects = random.Random(seed * 7919 + 1)
+    offsets = {
+        (player, surface): effects.gauss(0, surface_spread) if surface_spread else 0.0
+        for player in ids
+        for surface in (Surface.HARD, Surface.CLAY, Surface.GRASS)
+    }
     events: list[Event] = []
     matches: list[Match] = []
     rankings: list[RankingSnapshot] = []
@@ -120,7 +135,14 @@ def synthetic_dataset(
                 winners = []
                 for slot in range(0, len(field), 2):
                     first, second = field[slot], field[slot + 1]
-                    p_first = 1 / (1 + math.exp(-1.2 * (strength[first] - strength[second])))
+                    gap = (
+                        strength[first]
+                        + offsets[first, surface]
+                        - strength[second]
+                        - offsets[second, surface]
+                    )
+                    sharpness = best_of_5_sharpness if best_of == 5 else 1.0
+                    p_first = 1 / (1 + math.exp(-1.2 * sharpness * gap))
                     first_wins = rng.random() < p_first
                     winner, loser = (first, second) if first_wins else (second, first)
                     walkover = rng.random() < walkover_rate

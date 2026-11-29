@@ -1,0 +1,700 @@
+"""Chronological overall and surface-aware Elo baselines.
+
+Two ``ProviderFactory`` candidates fill the harness's reserved slots:
+``EloFactory()`` (``elo``) rates players on every surface together, and
+``EloFactory(surface_aware=True)`` (``surface_elo``) adds a per-surface rating
+shrunk towards the overall one.
+
+**Ratings.** Players are keyed by canonical ``PlayerId``, never by name.
+Completed and retired matches update ratings; walkovers, withdrawals and
+unplayed matches do not. The update uses the conventional 400-point logistic
+expectation, ``K_eff = K * (1 + boost * offset / (n + offset))`` for a player
+with ``n`` earlier rated matches, and the surface the match was played on
+(``Match.surface``, the event's actual surface). Between matches an overall
+rating decays towards the prior with half-life ``half_life_days`` (no decay
+when ``None``), and a surface rating decays towards the player's current
+overall rating with the same half-life.
+
+**Same-time results.** Matches are grouped by UTC date; on a date where any
+match carries only a date, the whole date is one group, otherwise matches
+group by identical timestamp. Every update in a group is computed from the
+ratings before the group and the deltas are summed in match-ID order, so no
+result in a group moves a rating used for another match of the same group,
+and the input order of matches (within a round or anywhere else) never
+changes a rating.
+
+**Surface shrinkage.** A player's surface rating ``S`` starts at their overall
+rating ``R`` the first time they play on that surface and is then updated
+from surface-only expectations. The effective rating is
+``R + n_s / (n_s + m) * (S - R)`` with ``n_s`` earlier matches on the surface
+and shrinkage ``m`` (``inf`` gives the overall model). An unknown surface
+uses the overall rating alone and is reported as missing ``surface_history``.
+
+**Prediction.** ``P(player1) = sigmoid(slope * ln(10) * (E1 - E2) / 400)``
+with no intercept, so swapping players complements it exactly. The slope is
+fitted on training rows; a separate best-of-5 slope (the format effect) is
+kept only when each format has ``min_format_rows`` tuning rows and
+season-blocked cross-validation on the tuning seasons shows a held-out log-loss
+gain over the pooled slope at least ``format_min_z`` standard errors above
+zero (one by default: the one-standard-error rule). Otherwise it is dropped
+and the model version says why. The format is the event's ``best_of`` because that is
+what a prediction context carries. Probabilities are not calibrated beyond
+these slopes.
+
+**Tuning.** ``fit`` sees only the fold's ``TrainingWindow``. It replays the
+window chronologically for every ``K`` and half-life in the grid and scores
+each tuning-season match with the ratings known at its event's start
+(results of other matches dated before that instant included; the harness
+itself is stricter and waits for each event to end). The configuration with
+the lowest tuning log loss (shrinkage chosen the same way for the surface
+model) wins, ties going to the earlier grid entry. Fewer than
+``min_tuning_rows`` tuning rows fall back to documented defaults and warn
+``untuned_defaults``. Nothing is read from validation, holdout or shadow
+seasons beyond what the harness hands the fit.
+
+**Priors for new and sparse players.** A player with no rated match is rated
+at ``prior_rating`` (1500, the population mean of a zero-sum Elo pool) and
+reported as missing ``elo_history`` with warning ``new_player_prior``. A
+player with fewer than ``sparse_matches`` rated matches gets warning
+``sparse_player_prior``; their boosted K moves them quickly away from the
+prior. Both flags are orientation-independent.
+
+**Leakage guards.** ``observe(matches, cutoff)`` refuses a result that was not
+published, or not played, strictly before ``cutoff`` and refuses to move the
+clock backwards; ``predict`` refuses a context whose cutoff precedes the
+latest information in the ratings. The context's own history is never read.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date, datetime, time, timezone
+import math
+from typing import Any, Iterable, Mapping, Sequence
+
+from tennis_api.evaluation.harness import PredictionUnavailable, TrainingWindow
+from tennis_api.models.canonical import (
+    Coverage,
+    Event,
+    EventId,
+    Match,
+    MatchId,
+    MatchProbability,
+    MatchStatus,
+    PlayerId,
+    PredictionContext,
+    Surface,
+)
+
+OVERALL_MODEL = "elo_baseline/1"
+SURFACE_MODEL = "surface_elo_baseline/1"
+RATED_STATUSES = frozenset({MatchStatus.COMPLETED, MatchStatus.RETIRED})
+_LN10 = math.log(10)
+_RIDGE = 1e-6
+_EPSILON = 1e-15
+
+
+def _sigmoid(value: float) -> float:
+    if value >= 0:
+        return 1 / (1 + math.exp(-value))
+    exp = math.exp(value)
+    return exp / (1 + exp)
+
+
+@dataclass(frozen=True)
+class EloConfig:
+    """Search grids, priors and fallbacks; the grids are searched per fold."""
+
+    prior_rating: float = 1500.0
+    update_scale: float = 400.0
+    k_grid: tuple[float, ...] = (16.0, 24.0, 32.0, 48.0, 64.0)
+    half_life_grid: tuple[float | None, ...] = (None, 365.0, 730.0)
+    shrinkage_grid: tuple[float, ...] = (0.0, 4.0, 16.0, 64.0, math.inf)
+    new_player_boost: float = 1.0
+    new_player_offset: float = 5.0
+    sparse_matches: int = 10
+    tuning_seasons: int = 3
+    min_tuning_rows: int = 100
+    min_format_rows: int = 50
+    format_min_z: float = 1.0
+    default_k: float = 32.0
+    default_half_life: float | None = None
+    default_shrinkage: float = 16.0
+    newton_iterations: int = 50
+
+    def __post_init__(self) -> None:
+        grids: tuple[tuple[Any, ...], ...] = (
+            self.k_grid,
+            self.half_life_grid,
+            self.shrinkage_grid,
+        )
+        if any(not grid or len(set(grid)) != len(grid) for grid in grids):
+            raise ValueError("Elo grids must be non-empty and unique")
+        if any(k <= 0 or not math.isfinite(k) for k in (*self.k_grid, self.default_k)):
+            raise ValueError("K values must be positive and finite")
+        if any(
+            half_life is not None and (half_life <= 0 or not math.isfinite(half_life))
+            for half_life in (*self.half_life_grid, self.default_half_life)
+        ):
+            raise ValueError("half-lives must be positive and finite, or None")
+        if any(m < 0 or math.isnan(m) for m in (*self.shrinkage_grid, self.default_shrinkage)):
+            raise ValueError("surface shrinkage must be non-negative")
+        if (
+            not math.isfinite(self.prior_rating)
+            or self.update_scale <= 0
+            or self.new_player_boost < 0
+            or self.new_player_offset <= 0
+            or self.sparse_matches < 1
+            or self.tuning_seasons < 1
+            or self.min_tuning_rows < 1
+            or self.min_format_rows < 1
+            or not self.format_min_z >= 0
+            or self.newton_iterations < 1
+        ):
+            raise ValueError("invalid Elo configuration")
+
+    def to_dict(self) -> dict[str, Any]:
+        def number(value: float | None) -> float | str | None:
+            return "inf" if value is not None and math.isinf(value) else value
+
+        return {
+            "prior_rating": self.prior_rating,
+            "update_scale": self.update_scale,
+            "k_grid": list(self.k_grid),
+            "half_life_grid": list(self.half_life_grid),
+            "shrinkage_grid": [number(m) for m in self.shrinkage_grid],
+            "new_player_boost": self.new_player_boost,
+            "new_player_offset": self.new_player_offset,
+            "sparse_matches": self.sparse_matches,
+            "tuning_seasons": self.tuning_seasons,
+            "min_tuning_rows": self.min_tuning_rows,
+            "min_format_rows": self.min_format_rows,
+            "format_min_z": self.format_min_z,
+            "default_k": self.default_k,
+            "default_half_life": self.default_half_life,
+            "default_shrinkage": number(self.default_shrinkage),
+            "newton_iterations": self.newton_iterations,
+        }
+
+
+@dataclass(frozen=True)
+class EloParameters:
+    """What one fold's tuning chose; ``slope_bo5 == slope_bo3`` when the format
+    effect was dropped."""
+
+    k: float
+    half_life_days: float | None
+    shrinkage: float
+    slope_bo3: float
+    slope_bo5: float
+    format_effect: bool
+    format_decision: str
+    tuned: bool
+    tuning_rows: int
+    tuning_log_loss: float | None
+
+    def slope(self, best_of: int) -> float:
+        return self.slope_bo5 if best_of == 5 else self.slope_bo3
+
+    def label(self) -> str:
+        half_life = "none" if self.half_life_days is None else f"{self.half_life_days:g}"
+        shrinkage = "inf" if math.isinf(self.shrinkage) else f"{self.shrinkage:g}"
+        return (
+            f"k={self.k:g}:half_life={half_life}:shrinkage={shrinkage}"
+            f":slope_bo3={self.slope_bo3:.6f}:slope_bo5={self.slope_bo5:.6f}"
+            f":format={self.format_decision}:{'tuned' if self.tuned else 'untuned_defaults'}"
+        )
+
+
+def match_instant(value: datetime | date) -> datetime:
+    """A date-only value counts as the end of its UTC day (known only after it)."""
+    if isinstance(value, datetime):
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("match timestamps must be timezone-aware")
+        return value.astimezone(timezone.utc)
+    return datetime.combine(value, time.max, tzinfo=timezone.utc)
+
+
+def _utc_day(value: datetime | date) -> date:
+    return match_instant(value).date() if isinstance(value, datetime) else value
+
+
+def rating_groups(matches: Iterable[Match]) -> list[tuple[datetime, tuple[Match, ...]]]:
+    """Rated matches split into simultaneous groups, in chronological order.
+
+    Matches on one UTC date form a single group when any of them carries only a
+    date; otherwise they group by identical timestamp. Each group is sorted by
+    match ID, so the input order never matters.
+    """
+    by_day: dict[date, list[Match]] = {}
+    for match in matches:
+        if match.status not in RATED_STATUSES or match.winner_id is None:
+            continue
+        if match.occurred_at is None:
+            raise ValueError(f"match {match.match_id} has no time and cannot be rated")
+        by_day.setdefault(_utc_day(match.occurred_at), []).append(match)
+    groups: list[tuple[datetime, tuple[Match, ...]]] = []
+    for day in sorted(by_day):
+        items = by_day[day]
+        if any(type(match.occurred_at) is date for match in items):
+            groups.append(
+                (
+                    datetime.combine(day, time.max, tzinfo=timezone.utc),
+                    tuple(sorted(items, key=lambda match: match.match_id)),
+                )
+            )
+            continue
+        by_instant: dict[datetime, list[Match]] = {}
+        for match in items:
+            assert match.occurred_at is not None
+            by_instant.setdefault(match_instant(match.occurred_at), []).append(match)
+        groups.extend(
+            (instant, tuple(sorted(by_instant[instant], key=lambda match: match.match_id)))
+            for instant in sorted(by_instant)
+        )
+    return groups
+
+
+@dataclass
+class _Rating:
+    value: float
+    matches: int
+    last: datetime
+
+
+@dataclass(frozen=True)
+class PlayerRating:
+    overall: float
+    matches: int
+    surface: float | None
+    surface_matches: int
+
+
+class EloState:
+    """Mutable rating tables for one fold; updated only through ``apply``."""
+
+    def __init__(
+        self,
+        config: EloConfig,
+        k: float,
+        half_life_days: float | None,
+        surface_aware: bool,
+    ) -> None:
+        self.config = config
+        self.k = k
+        self.half_life_days = half_life_days
+        self.surface_aware = surface_aware
+        self._overall: dict[PlayerId, _Rating] = {}
+        self._surface: dict[tuple[PlayerId, Surface], _Rating] = {}
+        self._applied: set[MatchId] = set()
+
+    def _decay(self, last: datetime, at: datetime) -> float:
+        if self.half_life_days is None:
+            return 1.0
+        days = max(0.0, (at - last).total_seconds() / 86400)
+        return float(0.5 ** (days / self.half_life_days))
+
+    def overall_at(self, player: PlayerId, at: datetime) -> tuple[float, int]:
+        rating = self._overall.get(player)
+        if rating is None:
+            return self.config.prior_rating, 0
+        prior = self.config.prior_rating
+        return prior + (rating.value - prior) * self._decay(rating.last, at), rating.matches
+
+    def surface_at(
+        self, player: PlayerId, surface: Surface, overall: float, at: datetime
+    ) -> tuple[float, int]:
+        """A surface rating decays towards the player's current overall rating."""
+        rating = self._surface.get((player, surface))
+        if rating is None:
+            return overall, 0
+        return overall + (rating.value - overall) * self._decay(rating.last, at), rating.matches
+
+    def rating(self, player: PlayerId, surface: Surface | None, at: datetime) -> PlayerRating:
+        overall, matches = self.overall_at(player, at)
+        if surface is None or surface is Surface.UNKNOWN or not self.surface_aware:
+            return PlayerRating(overall, matches, None, 0)
+        value, surface_matches = self.surface_at(player, surface, overall, at)
+        return PlayerRating(overall, matches, value, surface_matches)
+
+    def _k(self, matches: int) -> float:
+        offset = self.config.new_player_offset
+        return self.k * (1 + self.config.new_player_boost * offset / (matches + offset))
+
+    def _expected(self, winner: float, loser: float) -> float:
+        return 1 / (1 + 10 ** ((loser - winner) / self.config.update_scale))
+
+    def apply(self, matches: Iterable[Match]) -> int:
+        """Apply rated results group by group; returns how many were applied.
+
+        A match ID already applied is skipped, so a repeated delivery cannot
+        count a result twice.
+        """
+        fresh = [match for match in matches if match.match_id not in self._applied]
+        applied = 0
+        for instant, group in rating_groups(fresh):
+            self.apply_group(instant, group)
+            applied += len(group)
+        return applied
+
+    def apply_group(self, instant: datetime, group: Sequence[Match]) -> None:
+        players = {player for match in group for player in (match.player1_id, match.player2_id)}
+        pre = {player: self.overall_at(player, instant) for player in players}
+        deltas = {player: 0.0 for player in players}
+        counts = {player: 0 for player in players}
+        surface_pre: dict[tuple[PlayerId, Surface], tuple[float, int]] = {}
+        surface_deltas: dict[tuple[PlayerId, Surface], float] = {}
+        surface_counts: dict[tuple[PlayerId, Surface], int] = {}
+        for match in sorted(group, key=lambda item: item.match_id):
+            winner = match.winner_id
+            assert winner is not None
+            if winner not in (match.player1_id, match.player2_id):
+                raise ValueError(f"match {match.match_id} names a winner who did not play")
+            loser = match.player2_id if winner == match.player1_id else match.player1_id
+            expected = self._expected(pre[winner][0], pre[loser][0])
+            deltas[winner] += self._k(pre[winner][1]) * (1 - expected)
+            deltas[loser] -= self._k(pre[loser][1]) * (1 - expected)
+            counts[winner] += 1
+            counts[loser] += 1
+            if not self.surface_aware or match.surface is Surface.UNKNOWN:
+                continue
+            keys: tuple[tuple[PlayerId, Surface], tuple[PlayerId, Surface]] = (
+                (winner, match.surface),
+                (loser, match.surface),
+            )
+            for key in keys:
+                if key not in surface_pre:
+                    surface_pre[key] = self.surface_at(key[0], key[1], pre[key[0]][0], instant)
+                    surface_deltas[key] = 0.0
+                    surface_counts[key] = 0
+            win_key, lose_key = keys
+            expected = self._expected(surface_pre[win_key][0], surface_pre[lose_key][0])
+            surface_deltas[win_key] += self._k(surface_pre[win_key][1]) * (1 - expected)
+            surface_deltas[lose_key] -= self._k(surface_pre[lose_key][1]) * (1 - expected)
+            surface_counts[win_key] += 1
+            surface_counts[lose_key] += 1
+        for player in players:
+            value, matches = pre[player]
+            self._overall[player] = _Rating(value + deltas[player], matches + counts[player], instant)
+        for key, (value, matches) in surface_pre.items():
+            self._surface[key] = _Rating(
+                value + surface_deltas[key], matches + surface_counts[key], instant
+            )
+        self._applied.update(match.match_id for match in group)
+
+
+def _effective(rating: PlayerRating, shrinkage: float) -> float:
+    if rating.surface is None or rating.surface_matches == 0 or math.isinf(shrinkage):
+        return rating.overall
+    weight = rating.surface_matches / (rating.surface_matches + shrinkage)
+    return rating.overall + weight * (rating.surface - rating.overall)
+
+
+@dataclass(frozen=True)
+class _Row:
+    season: int
+    best_of: int
+    outcome: int
+    overall_gap: float
+    deviation1: float
+    surface_matches1: int
+    deviation2: float
+    surface_matches2: int
+
+    def gap(self, shrinkage: float) -> float:
+        if math.isinf(shrinkage):
+            return self.overall_gap
+        gap = self.overall_gap
+        if self.surface_matches1:
+            gap += self.surface_matches1 / (self.surface_matches1 + shrinkage) * self.deviation1
+        if self.surface_matches2:
+            gap -= self.surface_matches2 / (self.surface_matches2 + shrinkage) * self.deviation2
+        return gap
+
+
+def _row(state: EloState, match: Match, event: Event, at: datetime, season: int) -> _Row:
+    player1, player2 = sorted((match.player1_id, match.player2_id))
+    surface = None if event.surface is Surface.UNKNOWN else event.surface
+    first = state.rating(player1, surface, at)
+    second = state.rating(player2, surface, at)
+    return _Row(
+        season=season,
+        best_of=event.best_of,
+        outcome=int(match.winner_id == player1),
+        overall_gap=first.overall - second.overall,
+        deviation1=0.0 if first.surface is None else first.surface - first.overall,
+        surface_matches1=first.surface_matches,
+        deviation2=0.0 if second.surface is None else second.surface - second.overall,
+        surface_matches2=second.surface_matches,
+    )
+
+
+def _fit_slope(rows: Sequence[tuple[float, int]], iterations: int) -> float:
+    """One-parameter logistic fit with no intercept (Newton, tiny ridge)."""
+    slope = 1.0 if rows else 0.0
+    for _ in range(iterations if rows else 0):
+        gradient = _RIDGE * slope
+        curvature = _RIDGE
+        for x, outcome in rows:
+            probability = _sigmoid(slope * x)
+            gradient += (probability - outcome) * x
+            curvature += probability * (1 - probability) * x * x
+        step = gradient / curvature
+        slope -= step
+        if abs(step) < 1e-10:
+            break
+    return slope
+
+
+def _loss(rows: Sequence[tuple[float, int]], slope: float) -> float:
+    total = 0.0
+    for x, outcome in rows:
+        probability = min(max(_sigmoid(slope * x), _EPSILON), 1 - _EPSILON)
+        total -= math.log(probability if outcome else 1 - probability)
+    return total
+
+
+@dataclass(frozen=True)
+class _Candidate:
+    loss: float
+    k: float
+    half_life_days: float | None
+    shrinkage: float
+    slope: float
+
+
+class EloProvider:
+    """A fitted Elo candidate; ``observe`` extends it with later known results."""
+
+    def __init__(
+        self,
+        state: EloState,
+        parameters: EloParameters,
+        *,
+        model: str,
+        fold: str,
+        as_of: datetime,
+        training_rows: int,
+    ) -> None:
+        self.state = state
+        self.parameters = parameters
+        self.model_version = f"{model}:{fold}:{parameters.label()}"
+        self._as_of = as_of
+        self._training_rows = training_rows
+
+    @property
+    def as_of(self) -> datetime:
+        return self._as_of
+
+    def observe(self, matches: Sequence[Match], cutoff: datetime) -> None:
+        if cutoff < self._as_of:
+            raise ValueError("observe() cannot move the rating clock backwards")
+        for match in matches:
+            if not match.provenance.available_at < cutoff:
+                raise ValueError(f"result {match.match_id} was not published before {cutoff}")
+            if match.occurred_at is not None and not match_instant(match.occurred_at) < cutoff:
+                raise ValueError(f"result {match.match_id} was not played before {cutoff}")
+        self.state.apply(matches)
+        self._as_of = cutoff
+
+    def predict(self, context: PredictionContext) -> MatchProbability:
+        if context.cutoff < self._as_of:
+            raise PredictionUnavailable("context_precedes_rating_state")
+        config = self.state.config
+        event = context.event
+        surface = None if event.surface is Surface.UNKNOWN else event.surface
+        first = self.state.rating(context.player1_id, surface, context.cutoff)
+        second = self.state.rating(context.player2_id, surface, context.cutoff)
+        gap = _effective(first, self.parameters.shrinkage) - _effective(
+            second, self.parameters.shrinkage
+        )
+        probability = _sigmoid(
+            self.parameters.slope(event.best_of) * _LN10 * gap / config.update_scale
+        )
+        observed: list[str] = []
+        missing: list[str] = []
+        (observed if first.matches and second.matches else missing).append("elo_history")
+        if self.state.surface_aware:
+            known = surface is not None and first.surface_matches and second.surface_matches
+            (observed if known else missing).append("surface_history")
+        warnings = ["uncalibrated_elo_baseline"]
+        counts = (first.matches, second.matches)
+        if 0 in counts:
+            warnings.append("new_player_prior")
+        if any(0 < count < config.sparse_matches for count in counts):
+            warnings.append("sparse_player_prior")
+        if not self.parameters.tuned:
+            warnings.append("untuned_defaults")
+        if not self._training_rows:
+            warnings.append("no_training_rows")
+        return MatchProbability(
+            player1_id=context.player1_id,
+            player2_id=context.player2_id,
+            player1_win_probability=probability,
+            model_version=self.model_version,
+            calibration_version=None,
+            cutoff=context.cutoff,
+            context_digest=context.digest,
+            coverage=Coverage(observed=tuple(observed), missing=tuple(missing)),
+            warnings=tuple(warnings),
+            includes_availability_risk=False,
+        )
+
+
+@dataclass(frozen=True)
+class EloFactory:
+    """``elo`` (overall) or, with ``surface_aware``, ``surface_elo``."""
+
+    surface_aware: bool = False
+    config: EloConfig = EloConfig()
+
+    @property
+    def name(self) -> str:
+        return "surface_elo" if self.surface_aware else "elo"
+
+    @property
+    def model(self) -> str:
+        return SURFACE_MODEL if self.surface_aware else OVERALL_MODEL
+
+    def fit(self, window: TrainingWindow) -> EloProvider:
+        config = self.config
+        events = {event.event_id: event for event in window.events}
+        rated = [
+            match
+            for match in window.matches
+            if match.status in RATED_STATUSES and match.event_id in events
+        ]
+        groups = rating_groups(rated)
+        seasons = sorted({events[match.event_id].start_date.year for match in rated})
+        tuning_count = min(config.tuning_seasons, max(1, len(seasons) - 1))
+        tuning_seasons = set(seasons[-tuning_count:])
+        targets: dict[EventId, list[Match]] = {}
+        for match in rated:
+            event = events[match.event_id]
+            if match.status is MatchStatus.COMPLETED and event.start_date.year in tuning_seasons:
+                targets.setdefault(event.event_id, []).append(match)
+        target_events = sorted(
+            (events[event_id] for event_id in targets),
+            key=lambda event: (event.start_date, event.event_id),
+        )
+        tuning_rows = sum(len(items) for items in targets.values())
+        shrinkages = config.shrinkage_grid if self.surface_aware else (math.inf,)
+        if tuning_rows < config.min_tuning_rows:
+            state = EloState(config, config.default_k, config.default_half_life, self.surface_aware)
+            for instant, group in groups:
+                state.apply_group(instant, group)
+            parameters = EloParameters(
+                k=config.default_k,
+                half_life_days=config.default_half_life,
+                shrinkage=config.default_shrinkage if self.surface_aware else math.inf,
+                slope_bo3=1.0,
+                slope_bo5=1.0,
+                format_effect=False,
+                format_decision="dropped_untuned",
+                tuned=False,
+                tuning_rows=tuning_rows,
+                tuning_log_loss=None,
+            )
+            return EloProvider(
+                state, parameters, model=self.model, fold=window.fold.name,
+                as_of=window.cutoff, training_rows=len(rated),
+            )
+        best: tuple[_Candidate, EloState, list[_Row]] | None = None
+        for k in config.k_grid:
+            for half_life in config.half_life_grid:
+                state, rows = self._replay(groups, target_events, targets, k, half_life)
+                for shrinkage in shrinkages:
+                    xs = [
+                        (row.gap(shrinkage) * _LN10 / config.update_scale, row.outcome)
+                        for row in rows
+                    ]
+                    slope = _fit_slope(xs, config.newton_iterations)
+                    candidate = _Candidate(_loss(xs, slope), k, half_life, shrinkage, slope)
+                    if best is None or candidate.loss < best[0].loss:
+                        best = (candidate, state, rows)
+        assert best is not None
+        chosen, state, rows = best
+        slope_bo3, slope_bo5, decision = self._format_effect(rows, chosen)
+        parameters = EloParameters(
+            k=chosen.k,
+            half_life_days=chosen.half_life_days,
+            shrinkage=chosen.shrinkage,
+            slope_bo3=slope_bo3,
+            slope_bo5=slope_bo5,
+            format_effect=decision == "kept",
+            format_decision=decision,
+            tuned=True,
+            tuning_rows=len(rows),
+            tuning_log_loss=chosen.loss / len(rows),
+        )
+        return EloProvider(
+            state, parameters, model=self.model, fold=window.fold.name,
+            as_of=window.cutoff, training_rows=len(rated),
+        )
+
+    def _replay(
+        self,
+        groups: Sequence[tuple[datetime, tuple[Match, ...]]],
+        target_events: Sequence[Event],
+        targets: Mapping[EventId, list[Match]],
+        k: float,
+        half_life: float | None,
+    ) -> tuple[EloState, list[_Row]]:
+        """Rate the window once, scoring each tuning event at its start."""
+        state = EloState(self.config, k, half_life, self.surface_aware)
+        rows: list[_Row] = []
+        pending = list(target_events)
+        position = 0
+
+        def score_until(instant: datetime | None) -> None:
+            nonlocal position
+            while position < len(pending):
+                event = pending[position]
+                start = datetime.combine(event.start_date, time.min, tzinfo=timezone.utc)
+                if instant is not None and instant < start:
+                    return
+                for match in sorted(targets[event.event_id], key=lambda item: item.match_id):
+                    rows.append(_row(state, match, event, start, event.start_date.year))
+                position += 1
+
+        for instant, group in groups:
+            score_until(instant)
+            state.apply_group(instant, group)
+        score_until(None)
+        return state, rows
+
+    def _format_effect(self, rows: Sequence[_Row], chosen: _Candidate) -> tuple[float, float, str]:
+        """Keep a separate best-of-5 slope only if season-blocked CV supports it."""
+        config = self.config
+        scale = _LN10 / config.update_scale
+        xs = [(row.gap(chosen.shrinkage) * scale, row.outcome, row) for row in rows]
+        pooled = chosen.slope
+        formats = {fmt: sum(1 for row in rows if row.best_of == fmt) for fmt in (3, 5)}
+        if min(formats.values()) < config.min_format_rows:
+            return pooled, pooled, "dropped_insufficient_rows"
+        seasons = sorted({row.season for row in rows})
+        if len(seasons) < 2:
+            return pooled, pooled, "dropped_unvalidated"
+        # Per-row held-out gain of the split slopes over the pooled slope.
+        gains: list[float] = []
+        for season in seasons:
+            train = [(x, y, row) for x, y, row in xs if row.season != season]
+            pooled_slope = _fit_slope([(x, y) for x, y, _ in train], config.newton_iterations)
+            split = {}
+            for fmt in (3, 5):
+                part = [(x, y) for x, y, row in train if row.best_of == fmt]
+                split[fmt] = _fit_slope(part, config.newton_iterations) if part else pooled_slope
+            gains.extend(
+                _loss([(x, y)], pooled_slope) - _loss([(x, y)], split[row.best_of])
+                for x, y, row in xs
+                if row.season == season
+            )
+        mean = sum(gains) / len(gains)
+        variance = sum((gain - mean) ** 2 for gain in gains) / max(1, len(gains) - 1)
+        if mean <= config.format_min_z * math.sqrt(variance / len(gains)):
+            return pooled, pooled, "dropped_not_validated"
+        slopes = [
+            _fit_slope([(x, y) for x, y, row in xs if row.best_of == fmt], config.newton_iterations)
+            for fmt in (3, 5)
+        ]
+        return slopes[0], slopes[1], "kept"

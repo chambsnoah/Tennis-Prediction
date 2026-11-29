@@ -16,6 +16,7 @@ from tennis_api.evaluation.data import (
     holdout_key,
     require_data_permission,
 )
+from tennis_api.evaluation.elo import EloConfig, EloFactory, EloParameters, EloProvider
 from tennis_api.evaluation.harness import (
     EvaluationConfig,
     EvaluationReport,
@@ -36,10 +37,16 @@ from tennis_api.evaluation.registry import (
     HoldoutRefused,
     Registration,
 )
+from tennis_api.evaluation.reports import BASELINE_NAMES, baseline_slots, evaluate_baselines
 
 __all__ = [
+    "BASELINE_NAMES",
     "DataGateBlocked",
     "DatasetOrigin",
+    "EloConfig",
+    "EloFactory",
+    "EloParameters",
+    "EloProvider",
     "EvaluationConfig",
     "EvaluationDataset",
     "EvaluationLedger",
@@ -56,7 +63,9 @@ __all__ = [
     "Registration",
     "SeasonSplits",
     "TrainingWindow",
+    "baseline_slots",
     "development_folds",
+    "evaluate_baselines",
     "evaluate_development",
     "evaluate_holdout",
     "holdout_fold",
