@@ -303,7 +303,10 @@ fails with `no_eligible_matches`. A holdout run needs
 a `Registration` already in the `EvaluationLedger`, dated no later than the
 run. The registration must name this dataset digest, holdout key
 (`holdout_key`: source and holdout seasons), policy version, candidate set,
-configuration digest, candidate configuration digests and thresholds. The ledger is an append-only,
+configuration digest, candidate configuration digests and thresholds. A
+registration without candidate configuration digests (one made before they
+existed) keeps its original digest and can still run, but its lineage and
+ledger record say `candidate_configs_bound: false`. The ledger is an append-only,
 hash-chained JSON Lines file, kept outside the repository. An edited entry, or a
 removed entry that later entries follow, fails verification. Removing trailing
 entries leaves a valid prefix, so truncation is detected only against an anchor

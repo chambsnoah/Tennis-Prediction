@@ -802,6 +802,9 @@ def _lineage(
         },
         "thresholds": thresholds.to_dict(),
         "registration_digest": None if registration is None else registration.digest,
+        "candidate_configs_bound": None
+        if registration is None
+        else bool(registration.candidate_configs),
     }
 
 
@@ -920,7 +923,9 @@ def evaluate_holdout(
 
     The registration must already be in the ledger and must match this
     dataset, holdout identity, policy version, candidate set and configuration
-    exactly, including each candidate's ``config_digest``. A repeated run on the same holdout (even with a changed dataset
+    exactly, including each candidate's ``config_digest`` when the registration
+    binds them; an unbound (older) registration runs but is marked
+    ``candidate_configs_bound: false``. A repeated run on the same holdout (even with a changed dataset
     digest) is refused unless ``override_reason`` is given; it is then recorded
     and the report is marked contaminated, unfit for selection.
     """
@@ -939,7 +944,9 @@ def evaluate_holdout(
         raise HoldoutRefused("candidates differ from the registration")
     if registration.config_digest != config.digest:
         raise HoldoutRefused("configuration differs from the registration")
-    if dict(registration.candidate_configs) != candidate_configs(factories):
+    if registration.candidate_configs and dict(
+        registration.candidate_configs
+    ) != candidate_configs(factories):
         raise HoldoutRefused("candidate configurations differ from the registration")
     access = ledger.claim_holdout(registration, run_at, override_reason)
     try:
@@ -990,6 +997,7 @@ def _finish_holdout(
             "contaminated": access.contaminated,
             "prior_accesses": access.prior_accesses,
             "override_reason": access.override_reason,
+            "candidate_configs_bound": bool(registration.candidate_configs),
         },
     )
     return report

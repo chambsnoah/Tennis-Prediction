@@ -102,7 +102,12 @@ class Registration:
     thresholds: EvaluationThresholds
     registered_at: datetime
     candidate_configs: Mapping[str, str] = field(default_factory=dict)
-    """``config_digest`` of each candidate factory that declares one."""
+    """``config_digest`` of each candidate factory that declares one.
+
+    Empty means unbound, as for registrations made before this field existed:
+    the digest then omits the key (so older ledger entries still match), and a
+    holdout run against it is allowed but marked ``candidate_configs_bound:
+    false`` in its lineage and ledger record."""
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -122,17 +127,20 @@ class Registration:
             raise ValueError("candidate configurations must name registered candidates")
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload = {
             "registration_id": self.registration_id,
             "dataset_digest": self.dataset_digest,
             "holdout_key": self.holdout_key,
             "policy_version": self.policy_version,
             "candidates": sorted(self.candidates),
             "config_digest": self.config_digest,
-            "candidate_configs": dict(self.candidate_configs),
             "thresholds": self.thresholds.to_dict(),
             "registered_at": self.registered_at.isoformat(),
         }
+        if self.candidate_configs:
+            # Omitted when empty so pre-existing registrations keep their digest.
+            payload["candidate_configs"] = dict(self.candidate_configs)
+        return payload
 
     @property
     def digest(self) -> str:
