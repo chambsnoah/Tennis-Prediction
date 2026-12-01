@@ -32,8 +32,9 @@ the logistic, explicit antisymmetrisation for the tree, convex logit blends),
 so a swapped context gets the exact complement.
 
 **Artifacts.** ``save_artifact`` writes a checksummed JSON file holding the
-model, the fitted preprocessor and the feature configuration it was trained
-with. ``load_artifact`` raises ``ArtifactMissing``, ``ArtifactCorrupt``,
+model, the fitted preprocessor, the feature configuration, the exact Elo
+settings, the training cutoff and the training match IDs it was trained with;
+a candidate refuses to predict a match it was trained on. ``load_artifact`` raises ``ArtifactMissing``, ``ArtifactCorrupt``,
 ``ArtifactUntrained`` or ``ArtifactMismatch`` (also for a feature state
 before the artifact's training cutoff); it never falls back to a ranking
 or Elo default. A candidate without training rows declines every prediction
@@ -48,7 +49,7 @@ import importlib
 import json
 import math
 from pathlib import Path
-from typing import Any, Callable, Mapping, Protocol, Sequence
+from typing import Any, Callable, Iterable, Mapping, Protocol, Sequence
 
 from tennis_api.evaluation.data import digest_json, event_cutoff
 from tennis_api.evaluation.elo import RATED_STATUSES, EloFactory, EloParameters, result_release
@@ -440,8 +441,9 @@ def chronological_splits(
 
     For each split, Elo is tuned on the records known before the season's
     first event (``window_before``), the rows are rebuilt with those ratings,
-    and the preprocessor is fitted on the earlier rows and on statistics of
-    played matches published before that cutoff. No outcome or statistic of
+    the split trains only on earlier-season rows whose results were released
+    by that cutoff, and the preprocessor is fitted on those rows and on
+    statistics of played matches published before it. No outcome or statistic of
     the scored season, or published after it started, reaches the split's
     features, Elo settings or preprocessing.
     """
@@ -460,7 +462,10 @@ def chronological_splits(
         if key not in replays:
             replays[key] = fit_features(window, config, parameters).training_rows
         rows = replays[key]
-        train = [row for row in rows if row.season < season]
+        # Fit only on results released by the cutoff (a late-December final
+        # published after it is not known yet); score the season in full.
+        released = {match.match_id for match in earlier.matches}
+        train = [row for row in rows if row.season < season and row.match_id in released]
         test = [row for row in rows if row.season == season]
         statistics = [stats for stats in earlier.statistics if stats.match_id in played]
         preprocessor = FeaturePreprocessor.fit(train, statistics, config)
@@ -567,6 +572,7 @@ class CandidateProvider:
         training_design: tuple[DesignRow, ...] = (),
         gate: BlendDecision | None = None,
         training_cutoff: datetime | None = None,
+        training_matches: Iterable[MatchId] | None = None,
     ) -> None:
         if training_cutoff is None:
             training_cutoff = features.as_of
@@ -593,6 +599,11 @@ class CandidateProvider:
         self.training_design = training_design
         self.gate = gate
         self.training_cutoff = training_cutoff
+        self.training_matches = frozenset(
+            (row.match_id for row in training_design)
+            if training_matches is None
+            else training_matches
+        )
 
     @property
     def trained(self) -> bool:
@@ -612,6 +623,8 @@ class CandidateProvider:
             raise PredictionUnavailable(self.refusal or "untrained_candidate")
         if context.cutoff < self.training_cutoff:
             raise PredictionUnavailable("context_precedes_training_cutoff")
+        if context.target_match_id is not None and context.target_match_id in self.training_matches:
+            raise PredictionUnavailable("target_in_training_data")
         features = self.features.features(context)
         x, block = self.encode(features)
         margin = self.model.margin(x, block)
@@ -952,6 +965,27 @@ class BlendFactory:
 # --- artifacts ------------------------------------------------------------------
 
 
+def _exact(value: float | None) -> str | None:
+    return None if value is None else float(value).hex()
+
+
+def elo_record(parameters: EloParameters) -> dict[str, Any]:
+    """Lossless, JSON-safe Elo settings (floats as hex, infinity included);
+    ``EloParameters.label()`` rounds and stays for display only."""
+    return {
+        "k": _exact(parameters.k),
+        "half_life_days": _exact(parameters.half_life_days),
+        "shrinkage": _exact(parameters.shrinkage),
+        "slope_bo3": _exact(parameters.slope_bo3),
+        "slope_bo5": _exact(parameters.slope_bo5),
+        "format_effect": parameters.format_effect,
+        "format_decision": parameters.format_decision,
+        "tuned": parameters.tuned,
+        "tuning_rows": parameters.tuning_rows,
+        "tuning_log_loss": _exact(parameters.tuning_log_loss),
+    }
+
+
 def _payload_digest(payload: Mapping[str, Any]) -> str:
     return digest_json(payload)
 
@@ -975,8 +1009,9 @@ def save_artifact(provider: CandidateProvider, path: Path) -> str:
         "warnings": list(provider.warnings),
         "feature_version": FEATURE_VERSION,
         "feature_config_digest": digest_json(features.config.to_dict()),
-        "elo_parameters": features.elo_parameters.label(),
+        "elo_parameters": elo_record(features.elo_parameters),
         "training_cutoff": provider.training_cutoff.isoformat(),
+        "training_matches": sorted(provider.training_matches),
         "preprocessor": provider.preprocessor.to_dict(),
         "model": provider.model.to_dict(),
     }
@@ -1032,6 +1067,11 @@ def load_artifact(path: Path, features: AsOfFeatures) -> CandidateProvider:
         cutoff = datetime.fromisoformat(payload["training_cutoff"])
         if cutoff.utcoffset() is None:
             raise ValueError("training cutoff must be timezone-aware")
+        matches = payload["training_matches"]
+        if not isinstance(matches, list) or not all(isinstance(item, str) for item in matches):
+            raise ValueError("training matches must be a list of match IDs")
+        if len(matches) != rows or len(set(matches)) != rows:
+            raise ValueError("training matches must name each training row once")
     except (KeyError, TypeError, ValueError, OverflowError) as exc:
         raise ArtifactCorrupt(f"candidate artifact at {path} is malformed: {exc}") from exc
     if features.as_of < cutoff:
@@ -1042,7 +1082,7 @@ def load_artifact(path: Path, features: AsOfFeatures) -> CandidateProvider:
     if (
         payload.get("feature_version") != FEATURE_VERSION
         or payload.get("feature_config_digest") != digest_json(features.config.to_dict())
-        or payload.get("elo_parameters") != features.elo_parameters.label()
+        or payload.get("elo_parameters") != elo_record(features.elo_parameters)
         or preprocessor != features.preprocessor
     ):
         raise ArtifactMismatch(
@@ -1057,4 +1097,5 @@ def load_artifact(path: Path, features: AsOfFeatures) -> CandidateProvider:
         training_rows=rows,
         warnings=tuple(warnings),
         training_cutoff=cutoff,
+        training_matches=(MatchId(item) for item in matches),
     )

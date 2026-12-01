@@ -528,9 +528,11 @@ never enter it.
 For each of the last `TuningConfig.seasons` (3) training seasons, Elo is
 retuned on the records the harness would have known before that season's
 first event (`window_before`), and the rows are rebuilt with those ratings
-(`fit_features(..., elo_parameters=...)`). The preprocessor is refitted on the
-rows of earlier seasons and on statistics of played matches published before
-that cutoff, and every grid setting is fitted on those rows and scores that
+(`fit_features(..., elo_parameters=...)`). The split trains only on
+earlier-season rows whose results were released by that cutoff (a late final
+published after it is not yet known); the scored season is scored in full.
+The preprocessor is refitted on those rows and on statistics of played matches
+published before that cutoff, and every grid setting is fitted on those rows and scores that
 season's rows. No outcome of the scored season, and no statistic published
 after it started, reaches its Elo settings, preprocessing or fit. The lowest pooled log loss wins, ties going to the earlier grid
 entry. The model is then refitted on all training rows with the fold's own
@@ -575,7 +577,9 @@ prediction (`untrained_candidate`) instead of answering 0.5.
 `BoostedTreeFactory.fit` raises `CandidateUnavailable` when NumPy or XGBoost
 is missing. Nothing falls back to a ranking or Elo default.
 `save_artifact` writes a checksummed JSON file with the model, the fitted
-preprocessor, the feature configuration digest and the Elo parameters; it
+preprocessor, the feature configuration digest, the exact Elo settings
+(floats as hex, so infinite shrinkage survives and nothing is rounded), the
+training cutoff and the training match IDs; it
 refuses an untrained or declining candidate (`ArtifactUntrained`).
 `load_artifact(path, features)` raises `ArtifactMissing` for an absent file,
 `ArtifactCorrupt` for an unreadable, malformed or tampered one (checksum,
@@ -584,7 +588,9 @@ schema, widths, non-finite values, unknown model kind, unreadable booster),
 `ArtifactMismatch` when its preprocessor, feature configuration or Elo
 parameters differ from the supplied feature state, or when that state's clock
 precedes the artifact's recorded training cutoff (so a restored model never
-predicts matches it was fitted on). Overflowing numbers are `ArtifactCorrupt`. A boosted artifact needs
+predicts matches it was fitted on). Every candidate, fitted or restored,
+declines a context whose target is one of its training matches
+(`target_in_training_data`). Overflowing numbers are `ArtifactCorrupt`. A boosted artifact needs
 the `ml` extra to load (`CandidateUnavailable`).
 
 **Legacy predictors.** `tennis_api/ml/prediction_models.py` no longer defines
@@ -596,7 +602,9 @@ untrained model, and `load_model` raises `FileNotFoundError` or
 model is untrained, but lists those under `explanation["fallbacks"]` with
 `trained_ml: false` and leaves them out of `models_used`. Its loader fails
 when a trained outcome model's file is missing, and loading a state saved
-without a trained outcome model clears any model already loaded. The legacy
+without a trained outcome model clears any model already loaded. The outcome
+model loads before anything is replaced, so a failed load leaves the ensemble
+unchanged. The legacy
 pipeline is not
 used by evaluation.
 

@@ -567,14 +567,15 @@ class PredictionEnsemble:
         extractor = joblib.load(f"{file_path}_features.joblib")
         if not isinstance(extractor, FeatureExtractor) or (ensemble_data.get('is_trained') and not extractor.is_fitted):
             raise ValueError("Trained ensemble requires fitted feature preprocessing")
-        self.feature_extractor = extractor
         # A trained outcome model must load (missing, corrupt or untrained
         # artifacts raise); an older file without the flag is taken as trained.
+        # Load into a fresh predictor first, so a failure changes nothing here;
+        # a state saved untrained never keeps a previously loaded model.
+        outcome = OutcomePredictor()
         if ensemble_data.get('outcome_trained', ensemble_data.get('is_trained', False)):
-            self.outcome_predictor.load_model(f"{file_path}_outcome.joblib")
-        else:
-            # Never keep a previously loaded model for a state saved untrained.
-            self.outcome_predictor = OutcomePredictor()
+            outcome.load_model(f"{file_path}_outcome.joblib")
+        self.feature_extractor = extractor
+        self.outcome_predictor = outcome
         
         self.model_performances = ensemble_data.get('model_performances', {})
         self.is_trained = ensemble_data.get('is_trained', False)

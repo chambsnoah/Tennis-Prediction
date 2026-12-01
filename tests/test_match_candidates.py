@@ -599,6 +599,16 @@ def _rewrite(path, document, resign=True):
         ),
         lambda path, doc: _rewrite(
             path,
+            {
+                **doc,
+                "payload": {
+                    **doc["payload"],
+                    "training_matches": doc["payload"]["training_matches"][1:],
+                },
+            },
+        ),
+        lambda path, doc: _rewrite(
+            path,
             {**doc, "payload": {**doc["payload"], "preprocessor": {"levels": "x"}}},
         ),
     ],
@@ -613,6 +623,7 @@ def _rewrite(path, document, resign=True):
         "overflowing_weights",
         "overflowing_fill",
         "naive_training_cutoff",
+        "training_matches_short",
         "malformed_preprocessor",
     ],
 )
@@ -1081,3 +1092,88 @@ def test_legacy_ensemble_load_clears_a_previous_outcome_model(tmp_path):
     result = receiving.predict_match({"current_ranking": 3}, {"current_ranking": 30}, {})
     assert result.explanation["trained_ml"] is False
     assert "outcome" not in result.models_used
+
+
+def test_splits_train_only_on_results_released_by_their_cutoff(window):
+    splits = candidates.chronological_splits(fit_features(window), window, TuningConfig())
+    cutoff = _split(splits, 2021).cutoff
+    last_2020 = max(
+        (event for event in window.events if event.start_date.year == 2020),
+        key=lambda event: event.start_date,
+    )
+    late = cutoff + timedelta(days=30)
+    moved = {match.match_id for match in window.matches if match.event_id == last_2020.event_id}
+
+    def published_late(match):
+        provenance = replace(
+            match.provenance, available_at=late, ingested_at=late + timedelta(hours=1)
+        )
+        return replace(match, provenance=provenance)
+
+    delayed = replace(
+        window,
+        matches=tuple(
+            published_late(match) if match.match_id in moved else match
+            for match in window.matches
+        ),
+    )
+    delayed_splits = candidates.chronological_splits(
+        fit_features(delayed), delayed, TuningConfig()
+    )
+    trained = {row.match_id for row in _split(splits, 2021).train}
+    assert moved & trained  # released by the cutoff: eligible
+    assert not moved & {row.match_id for row in _split(delayed_splits, 2021).train}
+    # Known by the next split's cutoff, so that split trains on them again.
+    assert moved & {row.match_id for row in _split(delayed_splits, 2022).train}
+
+
+def test_candidates_refuse_matches_they_were_trained_on(recorded, tmp_path):
+    factories, _ = recorded
+    provider = factories["logistic"].providers["validation-2023"]
+    context = _contexts(recorded)["validation-2023"][0]
+    trained_on = sorted(provider.training_matches)[-1]
+    assert len(provider.training_matches) == provider.training_rows
+    with pytest.raises(PredictionUnavailable, match="target_in_training_data"):
+        provider.predict(replace(context, target_match_id=trained_on))
+    path = tmp_path / "logistic.json"
+    save_artifact(provider, path)
+    loaded = load_artifact(path, provider.features)
+    assert loaded.training_matches == provider.training_matches
+    with pytest.raises(PredictionUnavailable, match="target_in_training_data"):
+        loaded.predict(replace(context, target_match_id=trained_on))
+
+
+def test_artifacts_compare_exact_elo_settings(recorded, tmp_path):
+    provider, path, document = _saved(recorded, tmp_path)
+    parameters = provider.features.elo_parameters
+    nudged = replace(parameters, slope_bo3=parameters.slope_bo3 + 1e-12)
+    assert nudged.label() == parameters.label()  # the rounded label cannot tell them apart
+    _rewrite(
+        path,
+        {
+            **document,
+            "payload": {**document["payload"], "elo_parameters": candidates.elo_record(nudged)},
+        },
+    )
+    with pytest.raises(ArtifactMismatch):
+        load_artifact(path, provider.features)
+    record = candidates.elo_record(replace(parameters, shrinkage=math.inf))
+    assert json.loads(json.dumps(record, allow_nan=False)) == record
+
+
+def test_legacy_ensemble_failed_load_changes_nothing(tmp_path):
+    saved = PredictionEnsemble()
+    saved.feature_extractor.fit_transformers([{"observed": 2.0}, {"observed": 6.0}])
+    saved.is_trained = True
+    base = str(tmp_path / "missing_outcome")
+    saved.save_ensemble(base)
+    metadata = json.loads(Path(f"{base}_ensemble.json").read_text())
+    metadata["outcome_trained"] = True
+    Path(f"{base}_ensemble.json").write_text(json.dumps(metadata))
+    receiving = PredictionEnsemble()
+    extractor, outcome = receiving.feature_extractor, _trained_outcome()
+    receiving.outcome_predictor = outcome
+    with pytest.raises(FileNotFoundError):
+        receiving.load_ensemble(base)
+    assert receiving.feature_extractor is extractor
+    assert receiving.outcome_predictor is outcome
