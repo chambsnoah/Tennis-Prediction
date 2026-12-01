@@ -713,6 +713,44 @@ class FeaturePreprocessor:
             "levels": list(self.levels),
         }
 
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> FeaturePreprocessor:
+        """Inverse of ``to_dict``; refuses anything ``fit`` could not produce."""
+
+        def number(value: object) -> float:
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ValueError("preprocessor values must be numbers")
+            if not math.isfinite(value):
+                raise ValueError("preprocessor values must be finite")
+            return float(value)
+
+        def prior(value: object) -> float | None:
+            return None if value is None else number(value)
+
+        def table(value: object, positive: bool) -> dict[str, float]:
+            if not isinstance(value, Mapping) or set(value) != set(PLAYER_FEATURES):
+                raise ValueError("preprocessor tables must name every player feature")
+            result = {name: number(value[name]) for name in PLAYER_FEATURES}
+            if positive and any(item <= 0 for item in result.values()):
+                raise ValueError("preprocessor scales must be positive")
+            return result
+
+        levels = data["levels"]
+        if (
+            not isinstance(levels, list)
+            or not all(isinstance(level, str) for level in levels)
+            or levels != sorted(set(levels))
+        ):
+            raise ValueError("preprocessor levels must be sorted unique strings")
+        return cls(
+            serve_prior=prior(data["serve_prior"]),
+            return_prior=prior(data["return_prior"]),
+            serve_prior_points=number(data["serve_prior_points"]),
+            fills=table(data["fills"], positive=False),
+            scales=table(data["scales"], positive=True),
+            levels=tuple(levels),
+        )
+
 
 @dataclass
 class AsOfFeatures:

@@ -3,11 +3,30 @@
 The harness evaluates ``MatchProbabilityProvider`` candidates on expanding
 season folds with as-of inputs, scores them with proper scoring rules and
 guards the frozen holdout. ``features`` builds deterministic as-of player and
-match features for candidates. Real datasets are refused while the historical
+match features; ``candidates`` trains the logistic candidate and the gated
+blend on them, and ``boosted`` (needs the ``ml`` extra, imported separately)
+the XGBoost candidate. Real datasets are refused while the historical
 source policy's gates are blocked; tests and the smoke run use synthetic data.
 """
 
 from tennis_api.evaluation.baselines import RankingBaselineFactory
+from tennis_api.evaluation.candidates import (
+    ArtifactCorrupt,
+    ArtifactError,
+    ArtifactMismatch,
+    ArtifactMissing,
+    ArtifactUntrained,
+    BlendConfig,
+    BlendFactory,
+    CandidateUnavailable,
+    LogisticCandidateFactory,
+    LogisticConfig,
+    LogisticLearner,
+    TuningConfig,
+    blend_gate,
+    load_artifact,
+    save_artifact,
+)
 from tennis_api.evaluation.data import (
     DataGateBlocked,
     DatasetOrigin,
@@ -47,11 +66,25 @@ from tennis_api.evaluation.registry import (
     HoldoutRefused,
     Registration,
 )
-from tennis_api.evaluation.reports import BASELINE_NAMES, baseline_slots, evaluate_baselines
+from tennis_api.evaluation.reports import (
+    BASELINE_NAMES,
+    baseline_comparison,
+    baseline_slots,
+    evaluate_baselines,
+    evaluate_candidates,
+)
 
 __all__ = [
+    "ArtifactCorrupt",
+    "ArtifactError",
+    "ArtifactMismatch",
+    "ArtifactMissing",
+    "ArtifactUntrained",
     "AsOfFeatures",
     "BASELINE_NAMES",
+    "BlendConfig",
+    "BlendFactory",
+    "CandidateUnavailable",
     "DataGateBlocked",
     "DatasetOrigin",
     "EloConfig",
@@ -68,6 +101,9 @@ __all__ = [
     "FeatureProbeFactory",
     "Fold",
     "HoldoutRefused",
+    "LogisticCandidateFactory",
+    "LogisticConfig",
+    "LogisticLearner",
     "MatchFeatures",
     "Partition",
     "PredictionUnavailable",
@@ -78,14 +114,20 @@ __all__ = [
     "Registration",
     "SeasonSplits",
     "TrainingWindow",
+    "TuningConfig",
+    "baseline_comparison",
     "baseline_slots",
+    "blend_gate",
     "candidate_configs",
     "development_folds",
     "evaluate_baselines",
+    "evaluate_candidates",
     "evaluate_development",
     "evaluate_holdout",
     "fit_features",
     "holdout_fold",
     "holdout_key",
+    "load_artifact",
     "require_data_permission",
+    "save_artifact",
 ]

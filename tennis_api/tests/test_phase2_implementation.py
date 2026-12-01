@@ -16,7 +16,7 @@ from tennis_api.models.enhanced_player import PlayerEnhanced, PhysicalCondition,
 from tennis_api.models.ai_player import PlayerAI, PerformanceContext, MLModel
 from tennis_api.models.player_stats import PlayerStats, ServeStatistics, ReturnStatistics
 from tennis_api.ml.feature_engineering import FeatureExtractor, FeatureConfig
-from tennis_api.ml.prediction_models import OutcomePredictor, ScorePredictor, UpsetDetector
+from tennis_api.ml.prediction_models import ModelNotTrained, OutcomePredictor, ScorePredictor, UpsetDetector
 from tennis_api.ml.ensemble import PredictionEnsemble
 from tennis_api.simulation.enhanced_match_engine import EnhancedMatchEngine, PointOutcome
 
@@ -216,18 +216,12 @@ class TestMLModels:
         assert not predictor.is_trained
         assert predictor.config.model_type == "random_forest"
         
-    def test_outcome_prediction_fallback(self):
-        """Test outcome prediction without training (fallback)"""
+    def test_untrained_outcome_prediction_is_refused(self):
+        """An untrained outcome model raises instead of returning a fallback."""
         predictor = OutcomePredictor()
-        
-        # Create dummy features
-        features = [0.5] * 20
-        
-        result = predictor.predict(features)
-        
-        assert result.prediction in [0, 1]
-        assert 0.0 <= result.confidence <= 1.0
-        assert result.model_type.value == "outcome"
+
+        with pytest.raises(ModelNotTrained):
+            predictor.predict([0.5] * 20)
         
     @pytest.mark.parametrize("trained", [False, True])
     def test_score_predictor_withholds_unvalidated_forecasts(self, trained):

@@ -490,7 +490,9 @@ round change nothing, and a differing copy of a known record is refused.
 logistic regression without intercept on the vector and runs it through the
 harness. It exists to exercise the features end to end; it is neither tuned
 nor selected, and it warns `uncalibrated_feature_probe`. Its `config_digest`
-covers every `FeatureConfig` setting, including the Elo grids.
+covers every `FeatureConfig` setting, including the Elo grids. The tuned
+logistic candidate under "Match Candidates" grows out of it and uses the same
+solver.
 
 Tests on synthetic data with statistics (`synthetic_dataset(statistics=True)`)
 cover these rules. Flipping a target event's results and every later result,
@@ -500,6 +502,105 @@ publication. Swapped contexts negate the vector exactly and complement the
 probe. Shuffled records give identical reports. New and sparse players are
 flagged and shrunk, never filled with invented values. Real-data feature
 reports wait on historical ingestion and its gates.
+
+### Match Candidates
+
+`tennis_api.evaluation.candidates` (pure Python) and
+`tennis_api.evaluation.boosted` (NumPy and XGBoost, the `ml` extra) train
+match-probability candidates on the as-of features. Each is a
+`ProviderFactory`, so the harness fits it per fold on the `TrainingWindow`
+and every rule above applies. `evaluate_candidates` (in
+`tennis_api.evaluation.reports`) runs the candidates in the same
+`evaluate_development` call as the ranking, overall-Elo and surface-Elo
+baselines, so all of them face identical folds and targets.
+`baseline_comparison(report, candidates)` then gives, per fold, each
+candidate's and each baseline's log loss and Brier score on the matches both
+predicted, and the differences (negative favours the candidate). Pool results
+never enter it.
+
+| Slot | Factory | Model |
+| --- | --- | --- |
+| `logistic` | `LogisticCandidateFactory` | Ridge logistic regression without intercept on the antisymmetric vector, with a tuned ridge strength |
+| `boosted_tree` | `BoostedTreeFactory` | XGBoost on the vector and the symmetric context block, with a tuned depth and number of rounds |
+| `blend` | `BlendFactory(learners)` | Logit blend of two learners, kept only when the gate below supports it |
+
+**Tuning inside the window.** `fit_features` gives the fold's training rows.
+For each of the last `TuningConfig.seasons` (3) training seasons, the
+preprocessor and every grid setting are refitted on the rows of earlier
+seasons (and the statistics of earlier played matches) and score that
+season's rows. The lowest pooled log loss wins, ties going to the earlier grid
+entry. The model is then refitted on all training rows with the fold's own
+preprocessor. With fewer than `min_rows` (100) tuning rows, the documented
+default is used (ridge 1; depth 2 with 50 rounds) and predictions warn
+`untuned_defaults`. The evaluation season, holdout and shadow are never read.
+The chosen setting appears in the model version, for example
+`logistic_candidate/1:validation-2023:as_of_features/1:rows=522:ridge=0.3:tuned:elo[...]`.
+Each factory's `config_digest` covers its features, tuning grid and model
+settings.
+
+**Transform identity and orientation.** Training rows and predictions go
+through the same `encode`: `FeaturePreprocessor.transform` and `.context` with
+the fold's fitted preprocessor. A provider refuses a preprocessor other than
+its feature state's. Every margin is antisymmetric in the vector. The logistic
+has no intercept. The tree is trained on each row in both orientations (vector
+negated, context unchanged, outcome flipped) and predicts
+`m(x, c) = (f(x, c) - f(-x, c)) / 2` from its raw margins `f`. A blend is a
+convex combination of margins. A swapped context therefore gets the exact
+complement. XGBoost trains single-threaded without subsampling, so a fit is
+deterministic for a given XGBoost build.
+
+**Blend gate.** `blend_gate` reads both learners' out-of-fold margins on the
+tuning rows. For each tuning season it picks the blend weight (grid 0 to 1 in
+steps of 0.1) and the better single learner on the other tuning seasons, and
+scores both on that season. The blend is kept only with at least `min_rows`
+(200) rows over two or more seasons and a mean per-row log-loss gain more than
+`min_z` (1) standard errors above zero. The final weight is then chosen on all
+tuning rows. Otherwise the fitted blend declines every prediction with
+`blend_dropped_insufficient_rows`, `blend_dropped_unvalidated`,
+`blend_dropped_not_validated` or `blend_dropped_untuned_component`. It never
+substitutes one of its learners.
+
+**Explicit failures.** A candidate without training rows declines every
+prediction (`untrained_candidate`) instead of answering 0.5.
+`BoostedTreeFactory.fit` raises `CandidateUnavailable` when NumPy or XGBoost
+is missing. Nothing falls back to a ranking or Elo default.
+`save_artifact` writes a checksummed JSON file with the model, the fitted
+preprocessor, the feature configuration digest and the Elo parameters; it
+refuses an untrained or declining candidate (`ArtifactUntrained`).
+`load_artifact(path, features)` raises `ArtifactMissing` for an absent file,
+`ArtifactCorrupt` for an unreadable, malformed or tampered one (checksum,
+schema, widths, non-finite values, unknown model kind, unreadable booster),
+`ArtifactUntrained` when it records no trained model or training rows, and
+`ArtifactMismatch` when its preprocessor, feature configuration or Elo
+parameters differ from the supplied feature state. A boosted artifact needs
+the `ml` extra to load (`CandidateUnavailable`).
+
+**Legacy predictors.** `tennis_api/ml/prediction_models.py` no longer defines
+stand-in models that returned random probabilities. `OutcomePredictor.predict`
+raises `ModelNotTrained` instead of a fallback answer, `save_model` refuses an
+untrained model, and `load_model` raises `FileNotFoundError` or
+`ModelArtifactError` for missing, corrupt, unfitted or untrained artifacts.
+`PredictionEnsemble` still answers from rankings when its outcome or upset
+model is untrained, but lists those under `explanation["fallbacks"]` with
+`trained_ml: false` and leaves them out of `models_used`. Its loader fails
+when a trained outcome model's file is missing. The legacy pipeline is not
+used by evaluation.
+
+**Typing.** `candidates` is under the strict mypy run. `boosted` is excluded
+from it and checked in its own CI step with the `ml` extra and a 3.13 parser
+target, like the other NumPy-backed modules. The evaluation package does not
+import `boosted`, so it stays importable without the extra.
+
+Tests on synthetic data with statistics cover: candidates and baselines on
+identical folds; the comparison on shared matches; the exact complement under
+swapping; flipping evaluation-season and later results, and removing their
+statistics, leaving each fold's fit unchanged; tuning only on training
+seasons; shuffled records giving identical reports; prediction-time features
+of a training-season event reproducing its training row, encoding and margin
+exactly; the gate keeping a blend of independent errors and dropping
+duplicated or dominated learners; and every artifact error. On this data the
+gate drops the blend. Real-data candidate reports, and any blend decision on
+real data, wait on historical ingestion and its gates.
 
 ## Local App and Services
 
