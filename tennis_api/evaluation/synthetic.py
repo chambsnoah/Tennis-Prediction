@@ -3,7 +3,9 @@
 Every player, event and result is invented from a seeded generator. Players
 have a slowly drifting latent strength; rankings are noisy reads of it and are
 published the day before each event; results are published the day after the
-event ends. Nothing here resembles or is derived from real match data.
+event ends. Optional per-player match statistics are drawn from a separate
+stream, so turning them on leaves every other record unchanged. Nothing here
+resembles or is derived from real match data.
 """
 
 from __future__ import annotations
@@ -21,6 +23,7 @@ from tennis_api.models.canonical import (
     MatchScore,
     MatchStatus,
     PlayerId,
+    PlayerMatchStats,
     Provenance,
     RankingSnapshot,
     Surface,
@@ -75,6 +78,9 @@ def synthetic_dataset(
     walkover_rate: float = 0.02,
     surface_spread: float = 0.0,
     best_of_5_sharpness: float = 1.0,
+    statistics: bool = False,
+    late_statistics_rate: float = 0.0,
+    missing_statistics_rate: float = 0.0,
 ) -> EvaluationDataset:
     """Build a reproducible dataset; same arguments give the same digest.
 
@@ -82,6 +88,11 @@ def synthetic_dataset(
     (standard deviation in latent units) and ``best_of_5_sharpness``
     multiplies the win logit in best-of-5 events. Their defaults add neither
     effect and leave the generated records unchanged.
+
+    ``statistics`` adds serve and return counts for both players of every
+    played match, published with the result; ``late_statistics_rate`` of them
+    are published 30 days later instead, and ``missing_statistics_rate`` of
+    them leave the return or second-serve counts unmeasured (``None``).
     """
     rng = random.Random(seed)
     ids = [PlayerId(f"synthetic:p{index:03d}") for index in range(players)]
@@ -93,9 +104,11 @@ def synthetic_dataset(
         for player in ids
         for surface in (Surface.HARD, Surface.CLAY, Surface.GRASS)
     }
+    stats_rng = random.Random(seed * 104729 + 3)
     events: list[Event] = []
     matches: list[Match] = []
     rankings: list[RankingSnapshot] = []
+    match_statistics: list[PlayerMatchStats] = []
     for season in range(first_season, last_season + 1):
         for number in range(events_per_season):
             level, best_of, surface = _LEVELS[number % len(_LEVELS)]
@@ -146,12 +159,18 @@ def synthetic_dataset(
                     first_wins = rng.random() < p_first
                     winner, loser = (first, second) if first_wins else (second, first)
                     walkover = rng.random() < walkover_rate
-                    matches.append(
-                        _match(
-                            rng, event, season, number, round_number, slot // 2,
-                            winner, loser, walkover, result_available,
-                        )
+                    match = _match(
+                        rng, event, season, number, round_number, slot // 2,
+                        winner, loser, walkover, result_available,
                     )
+                    matches.append(match)
+                    if statistics and not walkover:
+                        match_statistics.extend(
+                            _statistics(
+                                stats_rng, match, strength, result_available,
+                                late_statistics_rate, missing_statistics_rate,
+                            )
+                        )
                     winners.append(winner)
                 field = winners
     return EvaluationDataset(
@@ -161,7 +180,59 @@ def synthetic_dataset(
         events=tuple(events),
         matches=tuple(matches),
         rankings=tuple(rankings),
+        statistics=tuple(match_statistics),
     )
+
+
+def _statistics(
+    rng: random.Random,
+    match: Match,
+    strength: dict[PlayerId, float],
+    available: datetime,
+    late_rate: float,
+    missing_rate: float,
+) -> tuple[PlayerMatchStats, PlayerMatchStats]:
+    """Internally consistent serve counts; each player's return points are
+    the opponent's service points."""
+    serve = {}
+    for player in (match.player1_id, match.player2_id):
+        points = rng.randint(45, 85) * match.best_of // 3
+        first_in = round(points * rng.uniform(0.55, 0.68))
+        quality = min(0.85, max(0.45, 0.63 + 0.04 * strength[player]))
+        first_won = sum(rng.random() < quality + 0.08 for _ in range(first_in))
+        double_faults = sum(rng.random() < 0.08 for _ in range(points - first_in))
+        second_won = sum(
+            rng.random() < quality - 0.12 for _ in range(points - first_in - double_faults)
+        )
+        aces = sum(rng.random() < 0.15 for _ in range(first_won))
+        serve[player] = (points, first_in, first_won, second_won, double_faults, aces)
+    published = available + timedelta(days=30) if rng.random() < late_rate else available
+    records = []
+    for player, opponent in (
+        (match.player1_id, match.player2_id),
+        (match.player2_id, match.player1_id),
+    ):
+        points, first_in, first_won, second_won, double_faults, aces = serve[player]
+        opponent_points, _, opponent_first, opponent_second, _, _ = serve[opponent]
+        unmeasured = rng.random() < missing_rate
+        records.append(
+            PlayerMatchStats(
+                match_id=match.match_id,
+                player_id=player,
+                provenance=_provenance(published),
+                aces=aces,
+                double_faults=double_faults,
+                service_points=points,
+                first_serves_in=first_in,
+                first_serve_points_won=first_won,
+                second_serve_points_won=None if unmeasured else second_won,
+                return_points=None if unmeasured else opponent_points,
+                return_points_won=None
+                if unmeasured
+                else opponent_points - opponent_first - opponent_second,
+            )
+        )
+    return records[0], records[1]
 
 
 def _match(

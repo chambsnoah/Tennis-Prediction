@@ -6,7 +6,9 @@ events in chronological order through ``MatchProbabilityProvider.predict``.
 Under the policy's prior-event rule an event is predicted at its UTC start:
 history, rankings and statistics must be known before that instant, and a
 result is known only after its whole event has ended. Incremental providers
-receive later results through ``observe`` under the same rule.
+receive later results through ``observe`` under the same rule, and their
+statistics through ``observe_statistics`` once both the result and the
+statistics record are known.
 
 ``evaluate_development`` covers training and validation seasons only.
 ``evaluate_holdout`` needs a ledger registration made beforehand and refuses a
@@ -48,6 +50,7 @@ from tennis_api.evaluation.registry import (
 from tennis_api.models.canonical import (
     Event,
     Match,
+    MatchId,
     MatchProbability,
     MatchProbabilityProvider,
     MatchStatus,
@@ -206,7 +209,11 @@ class ProviderFactory(Protocol):
     A fitted provider may also define ``observe(matches, cutoff)``; it then
     receives results that became known after the training cutoff, in order,
     before each later event is predicted. It never sees evaluation outcomes
-    earlier than the prior-event rule allows.
+    earlier than the prior-event rule allows. A provider that also defines
+    ``observe_statistics(statistics, cutoff)`` receives, after ``observe``, the
+    statistics of results delivered to it (or fitted on) whose own records were
+    published strictly before ``cutoff``; a record published later arrives
+    before the first event that starts after its publication.
 
     A factory whose own settings change its predictions should also expose a
     ``config_digest`` string; it is recorded in the lineage
@@ -286,6 +293,7 @@ class _EventStep:
     event: Event
     cutoff: datetime
     newly_known: tuple[Match, ...]
+    newly_known_statistics: tuple[PlayerMatchStats, ...]
     targets: tuple[_Target, ...]
 
 
@@ -400,6 +408,33 @@ def _played_order(item: PreparedMatch) -> tuple[datetime, str]:
     return item.occurred, item.match.match_id
 
 
+class _StatisticsRelease:
+    """Statistics of delivered results, released once their own record is
+    published strictly before a cutoff; each record is delivered once."""
+
+    def __init__(self, statistics: Mapping[MatchId, tuple[PlayerMatchStats, ...]]) -> None:
+        self._statistics = statistics
+        self._waiting: list[tuple[datetime, MatchId, PlayerId, PlayerMatchStats]] = []
+
+    def add(self, match_ids: Iterable[MatchId], known_before: datetime | None = None) -> None:
+        """Queue the statistics of newly delivered results, skipping records
+        published before ``known_before`` (already in the training window)."""
+        for match_id in match_ids:
+            for stats in self._statistics.get(match_id, ()):
+                if known_before is not None and stats.provenance.available_at < known_before:
+                    continue
+                heapq.heappush(
+                    self._waiting,
+                    (stats.provenance.available_at, stats.match_id, stats.player_id, stats),
+                )
+
+    def advance(self, cutoff: datetime) -> tuple[PlayerMatchStats, ...]:
+        released = []
+        while self._waiting and self._waiting[0][0] < cutoff:
+            released.append(heapq.heappop(self._waiting)[3])
+        return tuple(released)
+
+
 class _HistoryIndex:
     """Known decided results per player.
 
@@ -506,10 +541,16 @@ def _build_steps(
     )
     history = _HistoryIndex(data, allowed)
     history.advance(fold_cutoff)
+    # Statistics fitted on are in the window; later-published ones of fitted
+    # results wait, like those of results delivered through ``observe``.
+    statistics_release = _StatisticsRelease(data.statistics)
+    statistics_release.add(sorted(train_ids), known_before=fold_cutoff)
     steps = []
     for event in eval_events:
         cutoff = event_cutoff(event)
         released = history.advance(cutoff)
+        statistics_release.add(item.match.match_id for item in released)
+        newly_known_statistics = statistics_release.advance(cutoff)
         targets = []
         for item in sorted(
             targets_by_event[event.event_id],
@@ -572,6 +613,7 @@ def _build_steps(
                 event=event,
                 cutoff=cutoff,
                 newly_known=tuple(item.match for item in released),
+                newly_known_statistics=newly_known_statistics,
                 targets=tuple(targets),
             )
         )
@@ -611,6 +653,7 @@ def _run_provider(
 ) -> ProviderFoldResult:
     provider = factory.fit(window)
     observe = getattr(provider, "observe", None)
+    observe_statistics = getattr(provider, "observe_statistics", None)
     gaps: Counter[str] = Counter()
     warnings: Counter[str] = Counter()
     models: set[str] = set()
@@ -620,6 +663,8 @@ def _run_provider(
     for step in steps:
         if callable(observe):
             observe(step.newly_known, step.cutoff)
+        if callable(observe_statistics):
+            observe_statistics(step.newly_known_statistics, step.cutoff)
         for target in step.targets:
             eligible += 1
             if target.context is None:

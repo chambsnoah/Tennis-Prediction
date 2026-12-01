@@ -259,7 +259,10 @@ then. Imputation values, coefficients and any other preprocessing come from
 that window only. A training-season event that runs past the cutoff, or whose
 event record was corrected after it, is not fitted. A fitted provider that defines
 `observe(matches, cutoff)` receives later results, in order, before each later
-event. Contexts carry the `max_history_matches` most recently played known
+event. One that also defines `observe_statistics(statistics, cutoff)` then
+receives the statistics of results it was fitted on or given, each record once,
+at the first event start after both the result and the record itself were
+published. Contexts carry the `max_history_matches` most recently played known
 results of the two players (by match time, not publication order). Player1 is the smaller canonical ID, so orientation never
 reveals the winner.
 
@@ -413,6 +416,83 @@ flipping a target event's results and every later result leaves the earlier
 predictions and the tuned parameters unchanged, holdout and shadow results
 never change a development fold, and shuffled records give identical reports.
 Real-data runs wait on historical ingestion and its gates.
+
+### As-of Features
+
+`tennis_api.evaluation.features` builds the player and match features that
+model candidates fit on. `fit_features(window, config)` works on one fold's
+`TrainingWindow` only. It tunes Elo with `EloFactory(surface_aware=True)` and
+replays the window, recording one training row per completed match as of its
+event's start. It then fits a `FeaturePreprocessor` on those rows and the
+window's statistics. The returned `AsOfFeatures` takes later records through
+the harness's `observe` and `observe_statistics` hooks and turns a
+`PredictionContext` into `MatchFeatures`. The legacy
+`tennis_api/ml/feature_engineering.py` pipeline is not used by evaluation.
+
+**Release rule.** A training row sees a result only if its event had ended and
+its record was published strictly before the row's event started
+(`result_release`, the rule of `PreparedMatch.release`). A statistics record
+also needs its own publication strictly before. `observe` and
+`observe_statistics` refuse records not published (and, for results, not
+played) strictly before their cutoff. The feature store refuses to compute
+anything at a time that is not strictly after every record it holds, so a
+target result or later result cannot reach a feature, Elo included.
+
+**Player features.** Keyed by canonical `PlayerId`, each is `None` when not
+observed:
+
+| Feature | Definition |
+| --- | --- |
+| `elo` | Overall Elo at the cutoff with the fold's tuned K and half-life; missing without a rated match |
+| `surface_elo_delta` | Shrunk surface rating minus overall on the event surface; missing for an unknown surface or no match on it |
+| `log_rank` | `ln` of the as-of ranking from the context (training rows use `TrainingWindow.ranking_as_of`) |
+| `serve_points_won`, `return_points_won` | Share of points won over the last 20 measured matches within a year, shrunk towards the fold's pooled share with 300 pseudo-points |
+| `form` | Mean of result minus pre-match Elo expectation over the last 10 played matches within a year, shrunk towards 0 (prior 3) |
+| `surface_form` | The same on the event surface, last 20 within two years (prior 5) |
+| `log_rest_days` | `ln(1 + days)` since the last played match, capped at 90 days |
+| `recent_matches` | Played matches in the last 14 days |
+
+Walkovers and withdrawals are not play and never count. Only statistics
+records with both a numerator and its denominator measured count towards a
+share; an unmeasured (`None`) count is never read as zero. `age` is declared
+but always reported missing, because the canonical contracts carry no birth
+date. Pre-match expectations come from `EloState.pre_match_expectation`, which
+a replay recomputes after a late delivery.
+
+**Match vector.** `FeaturePreprocessor.transform` gives, per player feature,
+the scaled difference `(v1 - v2) / scale` and the missingness difference
+`m1 - m2`, plus the Elo difference times a best-of-5 indicator. A missing value
+is imputed with the training mean of observed values and flagged; the scale is
+the root mean square of the training differences. Swapping the players negates
+every entry exactly. `FeaturePreprocessor.context` gives the symmetric event
+block: one-hot surface (never an ordinal code), best-of-5, one-hot level from
+the training vocabulary (with `level:other`) and rounds before the final. A
+model must use that block symmetrically, for example only in interactions
+with the antisymmetric vector. Coverage groups (`elo_history`,
+`surface_history`, `rankings`, `serve_return`, `form`, `surface_form`,
+`rest_workload`, `age`) are missing when either player lacks them, so they do
+not depend on orientation. Every player feature records its lineage: the
+record kind, the number of records read and their latest publication time.
+
+**Order independence.** The store keeps every accepted record and reads them
+in (play time, match ID) order. Elo comes from `EloState`, which always equals
+a chronological replay. Delivery order, batching and the order of matches in a
+round change nothing, and a differing copy of a known record is refused.
+
+**Reference probe.** `FeatureProbeFactory` (slot `feature_probe`) fits a ridge
+logistic regression without intercept on the vector and runs it through the
+harness. It exists to exercise the features end to end; it is neither tuned
+nor selected, and it warns `uncalibrated_feature_probe`. Its `config_digest`
+covers every `FeatureConfig` setting, including the Elo grids.
+
+Tests on synthetic data with statistics (`synthetic_dataset(statistics=True)`)
+cover these rules. Flipping a target event's results and every later result,
+and removing their statistics, leaves earlier features, the fold's
+preprocessing and its weights unchanged. Statistics arrive only after
+publication. Swapped contexts negate the vector exactly and complement the
+probe. Shuffled records give identical reports. New and sparse players are
+flagged and shrunk, never filled with invented values. Real-data feature
+reports wait on historical ingestion and its gates.
 
 ## Local App and Services
 
