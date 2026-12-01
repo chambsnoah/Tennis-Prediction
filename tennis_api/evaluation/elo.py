@@ -311,6 +311,7 @@ class EloState:
         self._overall: dict[PlayerId, _Rating] = {}
         self._surface: dict[tuple[PlayerId, Surface], _Rating] = {}
         self._accepted: dict[MatchId, Match] = {}
+        self._expected_player1: dict[MatchId, float] = {}
         self._latest: datetime | None = None
         self._checkpoints: list[_Checkpoint] = []
 
@@ -342,6 +343,15 @@ class EloState:
             return PlayerRating(overall, matches, None, 0)
         value, surface_matches = self.surface_at(player, surface, overall, at)
         return PlayerRating(overall, matches, value, surface_matches)
+
+    def pre_match_expectation(self, match_id: MatchId) -> float | None:
+        """P(the record's player1 wins) from the overall ratings before the
+        match's group, or None for a match that is not rated.
+
+        A replay after a late delivery recomputes it, so it never depends on
+        the order or batching of deliveries either.
+        """
+        return self._expected_player1.get(match_id)
 
     def _k(self, matches: int) -> float:
         offset = self.config.new_player_offset
@@ -417,6 +427,9 @@ class EloState:
                 raise ValueError(f"match {match.match_id} names a winner who did not play")
             loser = match.player2_id if winner == match.player1_id else match.player1_id
             expected = self._expected(pre[winner][0], pre[loser][0])
+            self._expected_player1[match.match_id] = (
+                expected if winner == match.player1_id else 1 - expected
+            )
             deltas[winner] += self._k(pre[winner][1]) * (1 - expected)
             deltas[loser] -= self._k(pre[loser][1]) * (1 - expected)
             counts[winner] += 1
