@@ -25,6 +25,7 @@ from tennis_api.evaluation import (
     TrainingWindow,
     evaluate_development,
 )
+from tennis_api.evaluation.data import event_cutoff
 from tennis_api.evaluation.elo import EloState, result_release
 from tennis_api.evaluation.features import (
     COVERAGE_GROUPS,
@@ -346,8 +347,12 @@ def test_statistics_are_delivered_once_and_only_after_publication(policy):
     matches = {match.match_id: match for match in dense.matches}
     (log,) = factory.logs.values()
     window = log["window"]
-    cutoffs = log["cutoffs"]
-    assert cutoffs == sorted(cutoffs) and cutoffs[0] >= window.cutoff
+    # Every evaluated event start, derived from the events, not from the hook.
+    cutoffs = sorted(
+        {event_cutoff(event) for event in dense.events if event.start_date.year == 2023}
+    )
+    assert cutoffs[0] == window.cutoff
+    assert log["cutoffs"] == cutoffs  # observe_statistics ran once per event
     # The schedule derived from the records alone: a result is known at the
     # first cutoff on or after its release (the training cutoff if it was fitted
     # on); its statistics at the first cutoff from then on that follows their
