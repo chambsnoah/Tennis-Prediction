@@ -24,6 +24,7 @@ from tennis_api.evaluation.candidates import (
     LogisticLearner,
     TuningConfig,
     blend_gate,
+    forward_gate,
     load_artifact,
     save_artifact,
 )
@@ -125,6 +126,7 @@ __all__ = [
     "evaluate_development",
     "evaluate_holdout",
     "fit_features",
+    "forward_gate",
     "holdout_fold",
     "holdout_key",
     "load_artifact",

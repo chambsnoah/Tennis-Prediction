@@ -554,17 +554,19 @@ convex combination of margins. A swapped context therefore gets the exact
 complement. XGBoost trains single-threaded without subsampling, so a fit is
 deterministic for a given XGBoost build.
 
-**Blend gate.** The gate reads both learners' out-of-fold margins on the
-tuning rows, nested so that no scored season selects anything it is scored
-with. For each tuning season, each learner's margins come from the grid
-setting the other tuning seasons select (`held_out_margins`); `blend_gate`
-then picks the blend weight (grid 0 to 1 in steps of 0.1) and the better
-single learner on the other seasons, ties going to the earlier grid entry for
-both, and scores them on that season. The blend is kept only with at least `min_rows`
-(200) rows over two or more seasons and a mean per-row log-loss gain more than
-`min_z` (1) standard errors above zero. The final weight is then chosen on all
-tuning rows. Otherwise the fitted blend declines every prediction with
-`blend_dropped_insufficient_rows`, `blend_dropped_unvalidated`,
+**Blend gate.** `forward_gate` reads both learners' out-of-fold margins on
+the tuning rows for every grid setting. It validates forward only: every
+tuning season after the first is scored with each learner's grid setting, the
+blend weight (grid 0 to 1 in steps of 0.1) and the better single learner, all
+chosen on earlier tuning seasons. Ties go to the earlier grid entry. An
+earlier season's margins come from models fitted before it, so no outcome of
+the scored season, or of a later one, reaches any choice it is scored with.
+The blend is kept only with two or more tuning seasons, at least `min_rows`
+(200) scored rows, and a mean per-row log-loss gain more than `min_z` (1)
+standard errors above zero. The final weight is then chosen on all tuning
+rows with the settings the learners use. Each scored season's mean gain is
+reported (`season_gains`). Otherwise the fitted blend declines every
+prediction with `blend_dropped_insufficient_rows`, `blend_dropped_unvalidated`,
 `blend_dropped_not_validated` or `blend_dropped_untuned_component`. It never
 substitutes one of its learners.
 
@@ -610,8 +612,9 @@ statistics, leaving each fold's fit unchanged; tuning only on training
 seasons; each split's Elo and preprocessing ignoring its own season, later
 results and statistics published after it started; shuffled records giving identical reports; prediction-time features
 of a training-season event reproducing its training row, encoding and margin
-exactly; the gate keeping a blend of independent errors and dropping
-duplicated or dominated learners; and every artifact error. On this data the
+exactly; the gate keeping a blend of independent errors, dropping duplicated or
+dominated learners, and scoring each season without its own or later
+outcomes; and every artifact error. On this data the
 gate drops the blend. Real-data candidate reports, and any blend decision on
 real data, wait on historical ingestion and its gates.
 

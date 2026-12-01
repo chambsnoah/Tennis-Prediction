@@ -8,10 +8,10 @@ fold's ``TrainingWindow`` and queries it only through ``predict``.
   reference ``FeatureProbeFactory`` (same solver) and tunes the ridge strength
   inside the training window.
 - ``BlendFactory`` (slot ``blend``): a logit blend of two learners, kept only
-  when out-of-fold evidence inside the training window supports it
-  (``blend_gate``): each scored tuning season uses component settings, a
-  blend weight and a single-component comparator chosen on the other tuning
-  seasons. Otherwise it declines every prediction.
+  when forward-validated out-of-fold evidence inside the training window
+  supports it (``forward_gate``): each scored tuning season uses component
+  settings, a blend weight and a single-component comparator chosen on
+  earlier tuning seasons only. Otherwise it declines every prediction.
 - The boosted tree lives in ``tennis_api.evaluation.boosted`` because it needs
   NumPy and XGBoost (the ``ml`` extra); this module stays pure Python.
 
@@ -544,28 +544,6 @@ def tune(
     )
 
 
-def held_out_margins(tuned: TunedModel) -> tuple[float, ...]:
-    """Out-of-fold margins where each tuning season uses the grid label that
-    the other tuning seasons select, so that season's outcomes never choose
-    the setting it is scored with (ties go to the earlier grid entry)."""
-    rows = tuned.out_of_fold
-    result = [row.margin for row in rows]
-    for season in sorted({row.season for row in rows}):
-        others = [index for index, row in enumerate(rows) if row.season != season]
-        if not others:
-            continue  # one season only: the gate drops the blend as unvalidated
-        label, best = None, math.inf
-        for candidate, margins in tuned.grid.items():
-            loss = math.fsum(margin_log_loss(margins[i], rows[i].outcome) for i in others)
-            if loss < best:
-                label, best = candidate, loss
-        assert label is not None
-        for index, row in enumerate(rows):
-            if row.season == season:
-                result[index] = tuned.grid[label][index]
-    return tuple(result)
-
-
 class CandidateProvider:
     """A fitted candidate: ``sigmoid(model.margin(encode(features)))``.
 
@@ -728,9 +706,10 @@ class LogisticCandidateFactory:
 
 @dataclass(frozen=True)
 class BlendConfig:
-    """The blend weight grid and its gate: at least ``min_rows`` out-of-fold
-    rows over two or more seasons, and a held-out log-loss gain over the
-    better single component of at least ``min_z`` standard errors."""
+    """The blend weight grid and its gate: two or more tuning seasons, at
+    least ``min_rows`` scored out-of-fold rows (every tuning season but the
+    first), and a forward-validated log-loss gain over the better single
+    component of more than ``min_z`` standard errors."""
 
     weights: tuple[float, ...] = tuple(step / 10 for step in range(11))
     min_rows: int = 200
@@ -764,14 +743,16 @@ class BlendRow:
 @dataclass(frozen=True)
 class BlendDecision:
     """``status`` is ``kept`` or why the blend was dropped:
-    ``dropped_untuned_component``, ``dropped_insufficient_rows``,
-    ``dropped_unvalidated`` (one season) or ``dropped_not_validated``."""
+    ``dropped_untuned_component``, ``dropped_unvalidated`` (one season),
+    ``dropped_insufficient_rows`` or ``dropped_not_validated``. ``rows`` counts
+    the scored rows; ``season_gains`` gives each scored season's mean gain."""
 
     status: str
     weight: float | None
     rows: int
     gain: float | None = None
     standard_error: float | None = None
+    season_gains: tuple[tuple[int, float], ...] = ()
 
     @property
     def kept(self) -> bool:
@@ -784,6 +765,7 @@ class BlendDecision:
             "rows": self.rows,
             "gain": self.gain,
             "standard_error": self.standard_error,
+            "season_gains": [list(item) for item in self.season_gains],
         }
 
 
@@ -802,39 +784,87 @@ def _best_weight(rows: Sequence[BlendRow], weights: Sequence[float]) -> float:
     return best_weight
 
 
-def blend_gate(rows: Sequence[BlendRow], config: BlendConfig = BlendConfig()) -> BlendDecision:
-    """Decide from chronological out-of-fold margins whether a blend helps.
+def _select(grid: Mapping[str, Sequence[float]], outcomes: Sequence[int], rows: Sequence[int]) -> str:
+    """The grid label with the lowest log loss on ``rows`` (earlier entry on ties)."""
+    label, best = "", math.inf
+    for candidate, margins in grid.items():
+        loss = math.fsum(margin_log_loss(margins[i], outcomes[i]) for i in rows)
+        if loss < best:
+            label, best = candidate, loss
+    return label
 
-    Leave-one-season-out: for each tuning season, the blend weight and the
-    better single component are both chosen on the other seasons, then scored
-    on that season's rows. The blend is kept only if the mean per-row gain is
-    more than ``min_z`` standard errors above zero; the final weight is then
-    chosen on all rows.
+
+def forward_gate(
+    seasons: Sequence[int],
+    outcomes: Sequence[int],
+    first: Mapping[str, Sequence[float]],
+    second: Mapping[str, Sequence[float]],
+    final: tuple[str, str],
+    config: BlendConfig = BlendConfig(),
+) -> BlendDecision:
+    """Decide from out-of-fold margins whether a blend helps, forward only.
+
+    ``first`` and ``second`` map each component's grid labels to their
+    out-of-fold margins, aligned with ``seasons`` and ``outcomes``. Every tuning
+    season after the first is scored with each component's grid label, the
+    blend weight and the better single component, all chosen on the rows of
+    earlier tuning seasons only. Those rows' margins come from models fitted
+    before them, so no outcome of the scored season or a later one reaches a
+    choice it is scored with. The blend is kept only if the mean per-row gain
+    is more than ``min_z`` standard errors above zero; the final weight is
+    then chosen on all rows with the ``final`` labels the components use.
     """
-    if len(rows) < config.min_rows:
-        return BlendDecision("dropped_insufficient_rows", None, len(rows))
-    seasons = sorted({row.season for row in rows})
-    if len(seasons) < 2:
-        return BlendDecision("dropped_unvalidated", None, len(rows))
+    ordered = sorted(set(seasons))
+    if len(ordered) < 2:
+        return BlendDecision("dropped_unvalidated", None, 0)
+    scored = [i for i, season in enumerate(seasons) if season > ordered[0]]
+    if len(scored) < config.min_rows:
+        return BlendDecision("dropped_insufficient_rows", None, len(scored))
     # The two single components, in grid order, so ties break as the weights do.
     singles = tuple(dict.fromkeys((*(w for w in config.weights if w in (0.0, 1.0)), 0.0, 1.0)))
+
+    def rows(indices: Sequence[int], labels: tuple[str, str]) -> list[BlendRow]:
+        return [
+            BlendRow(seasons[i], outcomes[i], first[labels[0]][i], second[labels[1]][i])
+            for i in indices
+        ]
+
     gains: list[float] = []
-    for season in seasons:
-        others = [row for row in rows if row.season != season]
-        held = [row for row in rows if row.season == season]
-        weight = _best_weight(others, config.weights)
-        single = _best_weight(others, singles)
-        gains.extend(
+    season_gains: list[tuple[int, float]] = []
+    for season in ordered[1:]:
+        earlier = [i for i, item in enumerate(seasons) if item < season]
+        labels = (_select(first, outcomes, earlier), _select(second, outcomes, earlier))
+        known = rows(earlier, labels)
+        weight = _best_weight(known, config.weights)
+        single = _best_weight(known, singles)
+        held = [
             margin_log_loss(single * row.first + (1 - single) * row.second, row.outcome)
             - margin_log_loss(weight * row.first + (1 - weight) * row.second, row.outcome)
-            for row in held
-        )
+            for row in rows([i for i, item in enumerate(seasons) if item == season], labels)
+        ]
+        gains.extend(held)
+        season_gains.append((season, math.fsum(held) / len(held)))
     mean = math.fsum(gains) / len(gains)
     variance = math.fsum((gain - mean) ** 2 for gain in gains) / max(1, len(gains) - 1)
     error = math.sqrt(variance / len(gains))
     if mean <= config.min_z * error:
-        return BlendDecision("dropped_not_validated", None, len(rows), mean, error)
-    return BlendDecision("kept", _best_weight(rows, config.weights), len(rows), mean, error)
+        return BlendDecision(
+            "dropped_not_validated", None, len(gains), mean, error, tuple(season_gains)
+        )
+    weight = _best_weight(rows(range(len(seasons)), final), config.weights)
+    return BlendDecision("kept", weight, len(gains), mean, error, tuple(season_gains))
+
+
+def blend_gate(rows: Sequence[BlendRow], config: BlendConfig = BlendConfig()) -> BlendDecision:
+    """``forward_gate`` for components with one fixed setting each."""
+    return forward_gate(
+        [row.season for row in rows],
+        [row.outcome for row in rows],
+        {"": [row.first for row in rows]},
+        {"": [row.second for row in rows]},
+        ("", ""),
+        config,
+    )
 
 
 @dataclass(frozen=True)
@@ -842,7 +872,7 @@ class BlendFactory:
     """A gated logit blend of two learners tuned on the same features.
 
     Both learners are tuned on the same chronological splits; their
-    out-of-fold margins feed ``blend_gate``. When the gate drops the blend,
+    out-of-fold margins for every grid setting feed ``forward_gate``. When the gate drops the blend,
     the fitted provider declines every prediction with ``blend_<status>``
     rather than substituting either component.
     """
@@ -887,13 +917,12 @@ class BlendFactory:
             assert [row.match_id for row in first.out_of_fold] == [
                 row.match_id for row in second.out_of_fold
             ]
-            decision = blend_gate(
-                [
-                    BlendRow(row.season, row.outcome, a, b)
-                    for row, a, b in zip(
-                        first.out_of_fold, held_out_margins(first), held_out_margins(second)
-                    )
-                ],
+            decision = forward_gate(
+                [row.season for row in first.out_of_fold],
+                [row.outcome for row in first.out_of_fold],
+                first.grid,
+                second.grid,
+                (first.label, second.label),
                 self.blend,
             )
         model = None

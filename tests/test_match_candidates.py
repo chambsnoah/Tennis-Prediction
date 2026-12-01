@@ -35,6 +35,7 @@ from tennis_api.evaluation import (
     baseline_comparison,
     blend_gate,
     evaluate_candidates,
+    forward_gate,
     evaluate_development,
     load_artifact,
     save_artifact,
@@ -45,11 +46,7 @@ from tennis_api.evaluation.candidates import (
     BlendDecision,
     BlendRow,
     CandidateProvider,
-    LogisticModel,
-    OutOfFold,
-    TunedModel,
     design,
-    held_out_margins,
     margin_log_loss,
     sigmoid,
 )
@@ -711,30 +708,76 @@ def test_gate_needs_rows_and_two_seasons():
     assert blend_gate(_rows(1.0, 1.0, seasons=(2022,))).status == "dropped_unvalidated"
 
 
-def test_gate_scores_each_season_with_weights_chosen_on_the_others():
+def test_gate_scores_each_season_with_choices_from_earlier_seasons_only():
     rows = _rows(1.0, 1.0)
     decision = blend_gate(rows, BlendConfig(weights=(0.0, 0.5, 1.0)))
     gains = []
-    for season in (2020, 2021, 2022):
-        others = [row for row in rows if row.season != season]
+    for season in (2021, 2022):  # the first tuning season is never scored
+        earlier = [row for row in rows if row.season < season]
         held = [row for row in rows if row.season == season]
 
-        def loss(w, others=others):
-            return sum(margin_log_loss(w * r.first + (1 - w) * r.second, r.outcome) for r in others)
+        def loss(w, earlier=earlier):
+            return sum(margin_log_loss(w * r.first + (1 - w) * r.second, r.outcome) for r in earlier)
 
         weight = min((0.0, 0.5, 1.0), key=loss)
-        single = 1.0 if loss(1.0) <= loss(0.0) else 0.0
+        single = min((0.0, 1.0), key=loss)
         gains.extend(
             margin_log_loss(single * r.first + (1 - single) * r.second, r.outcome)
             - margin_log_loss(weight * r.first + (1 - weight) * r.second, r.outcome)
             for r in held
         )
+    assert decision.rows == len(gains) == 1000
     assert decision.gain == pytest.approx(sum(gains) / len(gains), abs=1e-12)
+    assert [season for season, _ in decision.season_gains] == [2021, 2022]
+
+
+def test_a_season_score_never_depends_on_its_own_or_later_outcomes():
+    """Rewriting the last season (outcomes and margins) leaves every earlier
+    season's score unchanged, and the settings scoring a season are chosen on
+    earlier seasons even when later ones favour another setting."""
+    rows = _rows(1.0, 1.0, seasons=(2019, 2020, 2021, 2022), per_season=300)
+    seasons = [row.season for row in rows]
+    outcomes = [row.outcome for row in rows]
+    first = {"a": [row.first for row in rows], "b": [-row.first for row in rows]}
+    second = {"c": [row.second for row in rows]}
+    reference = forward_gate(seasons, outcomes, first, second, ("a", "c"), BlendConfig(min_rows=1))
+    rewritten = [1 - y if s == 2022 else y for s, y in zip(seasons, outcomes)]
+    flipped_first = {
+        label: [-m if s == 2022 else m for s, m in zip(seasons, margins)]
+        for label, margins in first.items()
+    }
+    changed = forward_gate(
+        seasons, rewritten, flipped_first, second, ("a", "c"), BlendConfig(min_rows=1)
+    )
+    assert reference.season_gains[:2] == changed.season_gains[:2]
+    assert reference.season_gains[2] != changed.season_gains[2]
+
+
+def test_blend_season_scores_ignore_later_tuning_results(window):
+    factory = BlendFactory(
+        (LogisticLearner(), BoostedLearner(QUICK_BOOSTED)), blend=BlendConfig(min_rows=1)
+    )
+    reference = factory.fit(window).gate
+    later = replace(
+        window,
+        matches=tuple(
+            flipped(match) if match.event_id >= "synthetic:e2022" else match
+            for match in window.matches
+        ),
+    )
+    changed = factory.fit(later).gate
+    assert [season for season, _ in reference.season_gains] == [2021, 2022]
+    assert reference.season_gains[0] == changed.season_gains[0]
+    assert reference.season_gains[1] != changed.season_gains[1]
 
 
 def test_a_kept_blend_predicts_the_convex_logit_blend(monkeypatch, window, recorded):
     monkeypatch.setattr(
-        candidates, "blend_gate", lambda rows, config: BlendDecision("kept", 0.25, len(rows))
+        candidates,
+        "forward_gate",
+        lambda seasons, outcomes, first, second, final, config: BlendDecision(
+            "kept", 0.25, len(seasons)
+        ),
     )
     provider = BlendFactory(
         (LogisticLearner(), BoostedLearner(QUICK_BOOSTED)), blend=BlendConfig(min_rows=1)
@@ -991,28 +1034,6 @@ def test_gate_comparator_breaks_ties_like_the_weight_search():
     decision = blend_gate(rows, BlendConfig(min_rows=1))
     assert decision.status == "dropped_not_validated"
     assert decision.gain == 0.0
-
-
-def test_gate_margins_use_settings_chosen_without_the_scored_season():
-    seasons = [season for season in (1, 2, 3) for _ in range(10)]
-    by_season = {"a": {1: 3.0, 2: 3.0, 3: -3.0}, "b": {1: -1.0, 2: 0.0, 3: 5.0}}
-    tuned = TunedModel(
-        model=LogisticModel((0.0,)),
-        label="a",
-        tuned=True,
-        tuning_rows=len(seasons),
-        tuning_log_loss=None,
-        out_of_fold=tuple(
-            OutOfFold(season, f"m{index}", 1, by_season["a"][season])
-            for index, season in enumerate(seasons)
-        ),
-        grid={
-            label: tuple(values[season] for season in seasons)
-            for label, values in by_season.items()
-        },
-    )
-    expected = {1: by_season["b"][1], 2: by_season["b"][2], 3: by_season["a"][3]}
-    assert held_out_margins(tuned) == tuple(expected[season] for season in seasons)
 
 
 def test_artifacts_refuse_a_feature_state_before_their_training_cutoff(
