@@ -7,7 +7,7 @@ synthetic generator or is built here; no historical dataset is read.
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import math
 from pathlib import Path
@@ -45,10 +45,15 @@ from tennis_api.evaluation.candidates import (
     BlendDecision,
     BlendRow,
     CandidateProvider,
+    LogisticModel,
+    OutOfFold,
+    TunedModel,
     design,
+    held_out_margins,
     margin_log_loss,
     sigmoid,
 )
+from tennis_api.evaluation.features import FeaturePreprocessor, fit_features
 from tennis_api.evaluation.data import digest_json
 from tennis_api.evaluation.synthetic import synthetic_dataset
 from tennis_api.ml.ensemble import PredictionEnsemble
@@ -438,8 +443,8 @@ def test_too_few_tuning_rows_use_documented_defaults(window):
     config = LogisticConfig(tuning=TuningConfig(min_rows=10**6))
     provider = LogisticCandidateFactory(config=config).fit(window)
     (tuned,) = provider.tuned
-    assert not tuned.tuned and tuned.label == "ridge=1" and tuned.out_of_fold == ()
-    assert ":ridge=1:untuned_defaults:" in provider.model_version
+    assert not tuned.tuned and tuned.label == "ridge=1.0" and tuned.out_of_fold == ()
+    assert ":ridge=1.0:untuned_defaults:" in provider.model_version
     assert "untuned_defaults" in provider.warnings
 
 
@@ -565,6 +570,38 @@ def _rewrite(path, document, resign=True):
         ),
         lambda path, doc: _rewrite(
             path,
+            {
+                **doc,
+                "payload": {
+                    **doc["payload"],
+                    "model": {
+                        **doc["payload"]["model"],
+                        "weights": [10**400] * len(doc["payload"]["model"]["weights"]),
+                    },
+                },
+            },
+        ),
+        lambda path, doc: _rewrite(
+            path,
+            {
+                **doc,
+                "payload": {
+                    **doc["payload"],
+                    "preprocessor": {
+                        **doc["payload"]["preprocessor"],
+                        "fills": {
+                            **doc["payload"]["preprocessor"]["fills"],
+                            "elo": 10**400,
+                        },
+                    },
+                },
+            },
+        ),
+        lambda path, doc: _rewrite(
+            path, {**doc, "payload": {**doc["payload"], "training_cutoff": "2023-01-08"}}
+        ),
+        lambda path, doc: _rewrite(
+            path,
             {**doc, "payload": {**doc["payload"], "preprocessor": {"levels": "x"}}},
         ),
     ],
@@ -576,6 +613,9 @@ def _rewrite(path, document, resign=True):
         "wrong_width",
         "non_finite_weights",
         "unknown_kind",
+        "overflowing_weights",
+        "overflowing_fill",
+        "naive_training_cutoff",
         "malformed_preprocessor",
     ],
 )
@@ -866,3 +906,157 @@ def test_legacy_ensemble_with_a_missing_outcome_model_fails(tmp_path):
     Path(f"{base}_ensemble.json").write_text(json.dumps(metadata))
     with pytest.raises(FileNotFoundError):
         PredictionEnsemble().load_ensemble(base)
+
+
+# --- review regressions ----------------------------------------------------------------
+
+
+def test_ridge_labels_never_merge_distinct_values():
+    learner = LogisticLearner(ridge_grid=(1.0,), default_ridge=1.0000001)
+    assert learner.labels == ("ridge=1.0",)
+    assert learner.default_label == "ridge=1.0000001"
+    assert learner._ridge("ridge=1.0") == 1.0
+    assert learner._ridge("ridge=1.0000001") == 1.0000001
+    assert LogisticLearner(ridge_grid=(1.0,), default_ridge=1.0).default_label == "ridge=1.0"
+
+
+def _split(splits, season):
+    (split,) = [split for split in splits if split.season == season]
+    return split
+
+
+def test_split_elo_and_preprocessing_ignore_the_scored_season_and_later(window):
+    reference = candidates.chronological_splits(fit_features(window), window, TuningConfig())
+    split = _split(reference, 2021)
+    later = replace(
+        window,
+        matches=tuple(
+            flipped(match) if match.event_id >= "synthetic:e2021" else match
+            for match in window.matches
+        ),
+        statistics=tuple(
+            stats for stats in window.statistics if stats.provenance.available_at < split.cutoff
+        ),
+    )
+    changed = _split(
+        candidates.chronological_splits(fit_features(later), later, TuningConfig()), 2021
+    )
+    assert changed.elo_parameters == split.elo_parameters
+    assert changed.preprocessor == split.preprocessor
+    assert changed.train == split.train
+    assert [row.match_id for row in changed.test] == [row.match_id for row in split.test]
+    assert [row.outcome for row in changed.test] != [row.outcome for row in split.test]
+
+
+def test_split_priors_wait_for_statistics_publication(window):
+    split_cutoff = _split(
+        candidates.chronological_splits(fit_features(window), window, TuningConfig()), 2021
+    ).cutoff
+    moved_ids = {
+        stats.match_id for stats in window.statistics if stats.match_id.startswith("synthetic:m2020")
+    }
+    late = split_cutoff + timedelta(days=60)
+
+    def published_late(stats):
+        provenance = replace(
+            stats.provenance, available_at=late, ingested_at=late + timedelta(hours=1)
+        )
+        return replace(stats, provenance=provenance)
+
+    moved = replace(
+        window,
+        statistics=tuple(
+            published_late(stats) if stats.match_id in moved_ids else stats
+            for stats in window.statistics
+        ),
+    )
+    removed = replace(
+        window,
+        statistics=tuple(
+            stats for stats in window.statistics if stats.match_id not in moved_ids
+        ),
+    )
+
+    def preprocessor(variant):
+        splits = candidates.chronological_splits(fit_features(variant), variant, TuningConfig())
+        return _split(splits, 2021).preprocessor
+
+    assert moved_ids
+    assert preprocessor(moved) == preprocessor(removed)
+    assert preprocessor(moved) != preprocessor(window)
+
+
+def test_gate_comparator_breaks_ties_like_the_weight_search():
+    rows = [BlendRow(2021, 1, 0.0, 0.0)] * 100 + [BlendRow(2022, 1, -2.0, 2.0)] * 100
+    decision = blend_gate(rows, BlendConfig(min_rows=1))
+    assert decision.status == "dropped_not_validated"
+    assert decision.gain == 0.0
+
+
+def test_gate_margins_use_settings_chosen_without_the_scored_season():
+    seasons = [season for season in (1, 2, 3) for _ in range(10)]
+    by_season = {"a": {1: 3.0, 2: 3.0, 3: -3.0}, "b": {1: -1.0, 2: 0.0, 3: 5.0}}
+    tuned = TunedModel(
+        model=LogisticModel((0.0,)),
+        label="a",
+        tuned=True,
+        tuning_rows=len(seasons),
+        tuning_log_loss=None,
+        out_of_fold=tuple(
+            OutOfFold(season, f"m{index}", 1, by_season["a"][season])
+            for index, season in enumerate(seasons)
+        ),
+        grid={
+            label: tuple(values[season] for season in seasons)
+            for label, values in by_season.items()
+        },
+    )
+    expected = {1: by_season["b"][1], 2: by_season["b"][2], 3: by_season["a"][3]}
+    assert held_out_margins(tuned) == tuple(expected[season] for season in seasons)
+
+
+def test_artifacts_refuse_a_feature_state_before_their_training_cutoff(
+    recorded, tmp_path, dataset, policy
+):
+    provider, path, _ = _saved(recorded, tmp_path)
+    earlier = fit_features(_window(dataset, policy, 2021))
+    assert earlier.as_of < provider.training_cutoff
+    with pytest.raises(ArtifactMismatch, match="trained through"):
+        load_artifact(path, earlier)
+    with pytest.raises(ArtifactMismatch, match="training cutoff"):
+        CandidateProvider(
+            features=earlier,
+            preprocessor=earlier.preprocessor,
+            model=provider.model,
+            kind=provider.kind,
+            model_version=provider.model_version,
+            training_rows=provider.training_rows,
+            training_cutoff=provider.training_cutoff,
+        )
+
+
+def test_preprocessor_decoding_refuses_values_fit_cannot_produce(recorded):
+    factories, _ = recorded
+    stored = factories["logistic"].providers["validation-2023"].preprocessor.to_dict()
+    for changes in ({"serve_prior": 1.1}, {"return_prior": -0.1}, {"serve_prior_points": -1}):
+        with pytest.raises(ValueError):
+            FeaturePreprocessor.from_dict({**stored, **changes})
+    restored = FeaturePreprocessor.from_dict(
+        {**stored, "serve_prior": None, "return_prior": None, "serve_prior_points": 0}
+    )
+    assert restored.serve_prior is None and restored.serve_prior_points == 0
+
+
+def test_legacy_ensemble_load_clears_a_previous_outcome_model(tmp_path):
+    saved = PredictionEnsemble()
+    saved.feature_extractor.fit_transformers([{"observed": 2.0}, {"observed": 6.0}])
+    saved.is_trained = True
+    base = str(tmp_path / "untrained_outcome")
+    saved.save_ensemble(base)
+    receiving = PredictionEnsemble()
+    receiving.outcome_predictor = _trained_outcome()
+    receiving.load_ensemble(base)
+    assert not receiving.outcome_predictor.is_trained
+    result = receiving.predict_match({"current_ranking": 3}, {"current_ranking": 30}, {})
+    assert result.explanation["trained_ml"] is False
+    assert "outcome" not in result.models_used

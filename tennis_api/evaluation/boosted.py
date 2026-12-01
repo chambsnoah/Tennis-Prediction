@@ -126,9 +126,8 @@ def _antisymmetric(
     rounds: int,
 ) -> list[float]:
     _require_ml()
-    raw = booster.predict(
-        xgb.DMatrix(_matrix(xs, contexts)), output_margin=True, iteration_range=(0, rounds)
-    )
+    data = xgb.DMatrix(_matrix(xs, contexts), nthread=1)
+    raw = booster.predict(data, output_margin=True, iteration_range=(0, rounds))
     count = len(xs)
     return [(float(raw[i]) - float(raw[count + i])) / 2 for i in range(count)]
 
@@ -220,6 +219,7 @@ class BoostedLearner:
         data = xgb.DMatrix(
             _matrix([row.x for row in train], [row.context for row in train]),
             label=[*outcomes, *(1 - outcome for outcome in outcomes)],
+            nthread=1,
         )
         params = {
             "objective": "binary:logistic",

@@ -572,6 +572,9 @@ class PredictionEnsemble:
         # artifacts raise); an older file without the flag is taken as trained.
         if ensemble_data.get('outcome_trained', ensemble_data.get('is_trained', False)):
             self.outcome_predictor.load_model(f"{file_path}_outcome.joblib")
+        else:
+            # Never keep a previously loaded model for a state saved untrained.
+            self.outcome_predictor = OutcomePredictor()
         
         self.model_performances = ensemble_data.get('model_performances', {})
         self.is_trained = ensemble_data.get('is_trained', False)

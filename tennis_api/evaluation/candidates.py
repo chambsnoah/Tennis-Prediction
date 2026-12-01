@@ -8,15 +8,19 @@ fold's ``TrainingWindow`` and queries it only through ``predict``.
   reference ``FeatureProbeFactory`` (same solver) and tunes the ridge strength
   inside the training window.
 - ``BlendFactory`` (slot ``blend``): a logit blend of two learners, kept only
-  when chronological out-of-fold evidence inside the training window supports
-  it (``blend_gate``); otherwise it declines every prediction.
+  when out-of-fold evidence inside the training window supports it
+  (``blend_gate``): each scored tuning season uses component settings, a
+  blend weight and a single-component comparator chosen on the other tuning
+  seasons. Otherwise it declines every prediction.
 - The boosted tree lives in ``tennis_api.evaluation.boosted`` because it needs
   NumPy and XGBoost (the ``ml`` extra); this module stays pure Python.
 
 **Tuning.** Hyperparameters are chosen on chronological splits of the
 training rows only: for each of the last ``TuningConfig.seasons`` training
-seasons, the preprocessor and the model are refitted on the rows of earlier
-seasons and score that season's rows. The lowest pooled log loss wins, ties
+seasons, Elo is retuned on the records known before the season's first event,
+the rows are rebuilt with those ratings, and the preprocessor (on statistics
+published before that cutoff) and the model are refitted on the rows of
+earlier seasons to score that season's rows. The lowest pooled log loss wins, ties
 going to the earlier grid entry. With fewer than ``min_rows`` tuning rows the
 documented default is used and every prediction warns ``untuned_defaults``.
 The holdout and the evaluation season are never read.
@@ -30,14 +34,15 @@ so a swapped context gets the exact complement.
 **Artifacts.** ``save_artifact`` writes a checksummed JSON file holding the
 model, the fitted preprocessor and the feature configuration it was trained
 with. ``load_artifact`` raises ``ArtifactMissing``, ``ArtifactCorrupt``,
-``ArtifactUntrained`` or ``ArtifactMismatch``; it never falls back to a ranking
+``ArtifactUntrained`` or ``ArtifactMismatch`` (also for a feature state
+before the artifact's training cutoff); it never falls back to a ranking
 or Elo default. A candidate without training rows declines every prediction
 (``untrained_candidate``) instead of answering 0.5.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 import importlib
 import json
@@ -45,8 +50,8 @@ import math
 from pathlib import Path
 from typing import Any, Callable, Mapping, Protocol, Sequence
 
-from tennis_api.evaluation.data import digest_json
-from tennis_api.evaluation.elo import RATED_STATUSES
+from tennis_api.evaluation.data import digest_json, event_cutoff
+from tennis_api.evaluation.elo import RATED_STATUSES, EloFactory, EloParameters, result_release
 from tennis_api.evaluation.features import (
     FEATURE_VERSION,
     AsOfFeatures,
@@ -301,10 +306,9 @@ class LogisticConfig:
     iterations: int = 50
 
     def __post_init__(self) -> None:
-        labels = {f"{ridge:g}" for ridge in self.ridge_grid}
         if (
             not self.ridge_grid
-            or len(labels) != len(self.ridge_grid)
+            or len(set(self.ridge_grid)) != len(self.ridge_grid)
             or not _positive((*self.ridge_grid, self.default_ridge))
             or self.iterations < 1
         ):
@@ -321,6 +325,11 @@ class LogisticConfig:
         }
 
 
+def _ridge_label(ridge: float) -> str:
+    """Exact round-trip label: distinct ridge values never share one."""
+    return f"ridge={float(ridge)!r}"
+
+
 @dataclass(frozen=True)
 class LogisticLearner:
     ridge_grid: tuple[float, ...] = LogisticConfig.ridge_grid
@@ -333,11 +342,11 @@ class LogisticLearner:
 
     @property
     def labels(self) -> tuple[str, ...]:
-        return tuple(f"ridge={ridge:g}" for ridge in self.ridge_grid)
+        return tuple(_ridge_label(ridge) for ridge in self.ridge_grid)
 
     @property
     def default_label(self) -> str:
-        return f"ridge={self.default_ridge:g}"
+        return _ridge_label(self.default_ridge)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -348,7 +357,7 @@ class LogisticLearner:
         }
 
     def _ridge(self, label: str) -> float:
-        ridges = {f"ridge={ridge:g}": ridge for ridge in (*self.ridge_grid, self.default_ridge)}
+        ridges = {_ridge_label(ridge): ridge for ridge in (*self.ridge_grid, self.default_ridge)}
         return ridges[label]
 
     def fit(self, train: Sequence[DesignRow], label: str) -> LogisticModel:
@@ -371,9 +380,14 @@ class LogisticLearner:
 
 @dataclass(frozen=True)
 class Split:
-    """One chronological tuning split, encoded with its own preprocessor."""
+    """One chronological tuning split: rows of earlier seasons against one
+    season, with Elo and the preprocessor fitted on records known before that
+    season started."""
 
     season: int
+    cutoff: datetime
+    elo_parameters: EloParameters
+    preprocessor: FeaturePreprocessor
     train: tuple[DesignRow, ...]
     test: tuple[DesignRow, ...]
 
@@ -382,33 +396,83 @@ def _played(match: Match) -> bool:
     return match.status in RATED_STATUSES and match.winner_id is not None
 
 
+def window_before(window: TrainingWindow, cutoff: datetime) -> TrainingWindow:
+    """The part of ``window`` the harness would hand a fold cut at ``cutoff``:
+    results released by then whose event record was published before it, and
+    rankings and statistics published before it."""
+    events = {event.event_id: event for event in window.events}
+    matches = tuple(
+        match
+        for match in window.matches
+        if match.event_id in events
+        and result_release(match, events[match.event_id]) <= cutoff
+        and events[match.event_id].provenance.available_at < cutoff
+    )
+    kept = {match.match_id for match in matches}
+    kept_events = {match.event_id for match in matches}
+    return TrainingWindow(
+        fold=window.fold,
+        cutoff=cutoff,
+        seed=window.seed,
+        events=tuple(event for event in window.events if event.event_id in kept_events),
+        matches=matches,
+        rankings=tuple(
+            ranking for ranking in window.rankings if ranking.provenance.available_at < cutoff
+        ),
+        statistics=tuple(
+            stats
+            for stats in window.statistics
+            if stats.match_id in kept and stats.provenance.available_at < cutoff
+        ),
+    )
+
+
+def _rating_key(parameters: EloParameters) -> tuple[float, float | None, float]:
+    """The Elo settings that change a feature (slopes do not)."""
+    return parameters.k, parameters.half_life_days, parameters.shrinkage
+
+
 def chronological_splits(
     features: AsOfFeatures, window: TrainingWindow, tuning: TuningConfig
 ) -> tuple[Split, ...]:
     """Each of the last ``tuning.seasons`` training seasons (never the first,
-    which has nothing before it) against all earlier rows. The preprocessor is
-    refitted on the earlier rows and the statistics of earlier played matches,
-    so no tuning fold reads its own season."""
-    rows = features.training_rows
-    seasons = sorted({row.season for row in rows})
-    season_of = {event.event_id: event.start_date.year for event in window.events}
-    played = {
-        match.match_id: season_of[match.event_id]
-        for match in window.matches
-        if match.event_id in season_of and _played(match)
-    }
+    which has nothing before it) against all earlier rows.
+
+    For each split, Elo is tuned on the records known before the season's
+    first event (``window_before``), the rows are rebuilt with those ratings,
+    and the preprocessor is fitted on the earlier rows and on statistics of
+    played matches published before that cutoff. No outcome or statistic of
+    the scored season, or published after it started, reaches the split's
+    features, Elo settings or preprocessing.
+    """
+    config = features.config
+    seasons = sorted({row.season for row in features.training_rows})
+    played = {match.match_id for match in window.matches if _played(match)}
+    replays = {_rating_key(features.elo_parameters): features.training_rows}
     splits = []
     for season in seasons[1:][-tuning.seasons :]:
+        cutoff = min(
+            event_cutoff(event) for event in window.events if event.start_date.year == season
+        )
+        earlier = window_before(window, cutoff)
+        parameters = EloFactory(surface_aware=True, config=config.elo).fit(earlier).parameters
+        key = _rating_key(parameters)
+        if key not in replays:
+            replays[key] = fit_features(window, config, parameters).training_rows
+        rows = replays[key]
         train = [row for row in rows if row.season < season]
         test = [row for row in rows if row.season == season]
-        statistics: list[PlayerMatchStats] = [
-            stats
-            for stats in window.statistics
-            if stats.match_id in played and played[stats.match_id] < season
-        ]
-        preprocessor = FeaturePreprocessor.fit(train, statistics, features.config)
+        statistics = [stats for stats in earlier.statistics if stats.match_id in played]
+        preprocessor = FeaturePreprocessor.fit(train, statistics, config)
         splits.append(
-            Split(season, design(preprocessor, train), design(preprocessor, test))
+            Split(
+                season,
+                cutoff,
+                parameters,
+                preprocessor,
+                design(preprocessor, train),
+                design(preprocessor, test),
+            )
         )
     return tuple(splits)
 
@@ -431,6 +495,8 @@ class TunedModel:
     tuning_rows: int
     tuning_log_loss: float | None
     out_of_fold: tuple[OutOfFold, ...]
+    grid: Mapping[str, tuple[float, ...]] = field(default_factory=dict)
+    """Every grid label's out-of-fold margins, aligned with ``out_of_fold``."""
 
 
 def tune(
@@ -444,6 +510,7 @@ def tune(
     label = learner.default_label
     loss: float | None = None
     out_of_fold: tuple[OutOfFold, ...] = ()
+    grid: dict[str, tuple[float, ...]] = {}
     tuned = len(tests) >= tuning.min_rows
     if tuned:
         paths = [learner.path_margins(split.train, split.test) for split in splits]
@@ -457,6 +524,10 @@ def tune(
             if best is None or total < best:
                 best, label = total, candidate
         loss = best
+        grid = {
+            candidate: tuple(margin for path in paths for margin in path[candidate])
+            for candidate in learner.labels
+        }
         out_of_fold = tuple(
             OutOfFold(row.season, row.match_id, row.outcome, margin)
             for split, path in zip(splits, paths)
@@ -469,7 +540,30 @@ def tune(
         tuning_rows=len(tests),
         tuning_log_loss=loss,
         out_of_fold=out_of_fold,
+        grid=grid,
     )
+
+
+def held_out_margins(tuned: TunedModel) -> tuple[float, ...]:
+    """Out-of-fold margins where each tuning season uses the grid label that
+    the other tuning seasons select, so that season's outcomes never choose
+    the setting it is scored with (ties go to the earlier grid entry)."""
+    rows = tuned.out_of_fold
+    result = [row.margin for row in rows]
+    for season in sorted({row.season for row in rows}):
+        others = [index for index, row in enumerate(rows) if row.season != season]
+        if not others:
+            continue  # one season only: the gate drops the blend as unvalidated
+        label, best = None, math.inf
+        for candidate, margins in tuned.grid.items():
+            loss = math.fsum(margin_log_loss(margins[i], rows[i].outcome) for i in others)
+            if loss < best:
+                label, best = candidate, loss
+        assert label is not None
+        for index, row in enumerate(rows):
+            if row.season == season:
+                result[index] = tuned.grid[label][index]
+    return tuple(result)
 
 
 class CandidateProvider:
@@ -494,7 +588,15 @@ class CandidateProvider:
         tuned: Sequence[TunedModel] = (),
         training_design: tuple[DesignRow, ...] = (),
         gate: BlendDecision | None = None,
+        training_cutoff: datetime | None = None,
     ) -> None:
+        if training_cutoff is None:
+            training_cutoff = features.as_of
+        if features.as_of < training_cutoff:
+            raise ArtifactMismatch(
+                "the feature state precedes the candidate's training cutoff "
+                f"({training_cutoff.isoformat()})"
+            )
         if preprocessor != features.preprocessor:
             raise ArtifactMismatch("the model's preprocessor differs from the feature state's")
         if training_rows < 1 and refusal is None:
@@ -512,6 +614,7 @@ class CandidateProvider:
         self.tuned = tuple(tuned)
         self.training_design = training_design
         self.gate = gate
+        self.training_cutoff = training_cutoff
 
     @property
     def trained(self) -> bool:
@@ -529,6 +632,8 @@ class CandidateProvider:
     def predict(self, context: PredictionContext) -> MatchProbability:
         if self.refusal is not None or self.model is None:
             raise PredictionUnavailable(self.refusal or "untrained_candidate")
+        if context.cutoff < self.training_cutoff:
+            raise PredictionUnavailable("context_precedes_training_cutoff")
         features = self.features.features(context)
         x, block = self.encode(features)
         margin = self.model.margin(x, block)
@@ -711,12 +816,14 @@ def blend_gate(rows: Sequence[BlendRow], config: BlendConfig = BlendConfig()) ->
     seasons = sorted({row.season for row in rows})
     if len(seasons) < 2:
         return BlendDecision("dropped_unvalidated", None, len(rows))
+    # The two single components, in grid order, so ties break as the weights do.
+    singles = tuple(dict.fromkeys((*(w for w in config.weights if w in (0.0, 1.0)), 0.0, 1.0)))
     gains: list[float] = []
     for season in seasons:
         others = [row for row in rows if row.season != season]
         held = [row for row in rows if row.season == season]
         weight = _best_weight(others, config.weights)
-        single = 1.0 if _blend_loss(others, 1.0) <= _blend_loss(others, 0.0) else 0.0
+        single = _best_weight(others, singles)
         gains.extend(
             margin_log_loss(single * row.first + (1 - single) * row.second, row.outcome)
             - margin_log_loss(weight * row.first + (1 - weight) * row.second, row.outcome)
@@ -782,8 +889,10 @@ class BlendFactory:
             ]
             decision = blend_gate(
                 [
-                    BlendRow(a.season, a.outcome, a.margin, b.margin)
-                    for a, b in zip(first.out_of_fold, second.out_of_fold)
+                    BlendRow(row.season, row.outcome, a, b)
+                    for row, a, b in zip(
+                        first.out_of_fold, held_out_margins(first), held_out_margins(second)
+                    )
                 ],
                 self.blend,
             )
@@ -838,6 +947,7 @@ def save_artifact(provider: CandidateProvider, path: Path) -> str:
         "feature_version": FEATURE_VERSION,
         "feature_config_digest": digest_json(features.config.to_dict()),
         "elo_parameters": features.elo_parameters.label(),
+        "training_cutoff": provider.training_cutoff.isoformat(),
         "preprocessor": provider.preprocessor.to_dict(),
         "model": provider.model.to_dict(),
     }
@@ -890,8 +1000,16 @@ def load_artifact(path: Path, features: AsOfFeatures) -> CandidateProvider:
         model = load_model(payload["model"], widths)
         if model.kind != kind:
             raise ValueError("artifact kind does not match its model")
-    except (KeyError, TypeError, ValueError) as exc:
+        cutoff = datetime.fromisoformat(payload["training_cutoff"])
+        if cutoff.utcoffset() is None:
+            raise ValueError("training cutoff must be timezone-aware")
+    except (KeyError, TypeError, ValueError, OverflowError) as exc:
         raise ArtifactCorrupt(f"candidate artifact at {path} is malformed: {exc}") from exc
+    if features.as_of < cutoff:
+        raise ArtifactMismatch(
+            f"candidate artifact at {path} was trained through {cutoff.isoformat()}, "
+            "after the supplied feature state"
+        )
     if (
         payload.get("feature_version") != FEATURE_VERSION
         or payload.get("feature_config_digest") != digest_json(features.config.to_dict())
@@ -909,4 +1027,5 @@ def load_artifact(path: Path, features: AsOfFeatures) -> CandidateProvider:
         model_version=version,
         training_rows=rows,
         warnings=tuple(warnings),
+        training_cutoff=cutoff,
     )

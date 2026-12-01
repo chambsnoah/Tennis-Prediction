@@ -525,16 +525,21 @@ never enter it.
 | `blend` | `BlendFactory(learners)` | Logit blend of two learners, kept only when the gate below supports it |
 
 **Tuning inside the window.** `fit_features` gives the fold's training rows.
-For each of the last `TuningConfig.seasons` (3) training seasons, the
-preprocessor and every grid setting are refitted on the rows of earlier
-seasons (and the statistics of earlier played matches) and score that
-season's rows. The lowest pooled log loss wins, ties going to the earlier grid
+For each of the last `TuningConfig.seasons` (3) training seasons, Elo is
+retuned on the records the harness would have known before that season's
+first event (`window_before`), and the rows are rebuilt with those ratings
+(`fit_features(..., elo_parameters=...)`). The preprocessor is refitted on the
+rows of earlier seasons and on statistics of played matches published before
+that cutoff, and every grid setting is fitted on those rows and scores that
+season's rows. No outcome of the scored season, and no statistic published
+after it started, reaches its Elo settings, preprocessing or fit. The lowest pooled log loss wins, ties going to the earlier grid
 entry. The model is then refitted on all training rows with the fold's own
 preprocessor. With fewer than `min_rows` (100) tuning rows, the documented
-default is used (ridge 1; depth 2 with 50 rounds) and predictions warn
+default is used (ridge 1.0; depth 2 with 50 rounds) and predictions warn
 `untuned_defaults`. The evaluation season, holdout and shadow are never read.
 The chosen setting appears in the model version, for example
-`logistic_candidate/1:validation-2023:as_of_features/1:rows=522:ridge=0.3:tuned:elo[...]`.
+`logistic_candidate/1:validation-2023:as_of_features/1:rows=522:ridge=0.3:tuned:elo[...]`
+(ridge labels are exact, so distinct values never share one).
 Each factory's `config_digest` covers its features, tuning grid and model
 settings.
 
@@ -549,10 +554,13 @@ convex combination of margins. A swapped context therefore gets the exact
 complement. XGBoost trains single-threaded without subsampling, so a fit is
 deterministic for a given XGBoost build.
 
-**Blend gate.** `blend_gate` reads both learners' out-of-fold margins on the
-tuning rows. For each tuning season it picks the blend weight (grid 0 to 1 in
-steps of 0.1) and the better single learner on the other tuning seasons, and
-scores both on that season. The blend is kept only with at least `min_rows`
+**Blend gate.** The gate reads both learners' out-of-fold margins on the
+tuning rows, nested so that no scored season selects anything it is scored
+with. For each tuning season, each learner's margins come from the grid
+setting the other tuning seasons select (`held_out_margins`); `blend_gate`
+then picks the blend weight (grid 0 to 1 in steps of 0.1) and the better
+single learner on the other seasons, ties going to the earlier grid entry for
+both, and scores them on that season. The blend is kept only with at least `min_rows`
 (200) rows over two or more seasons and a mean per-row log-loss gain more than
 `min_z` (1) standard errors above zero. The final weight is then chosen on all
 tuning rows. Otherwise the fitted blend declines every prediction with
@@ -572,7 +580,9 @@ refuses an untrained or declining candidate (`ArtifactUntrained`).
 schema, widths, non-finite values, unknown model kind, unreadable booster),
 `ArtifactUntrained` when it records no trained model or training rows, and
 `ArtifactMismatch` when its preprocessor, feature configuration or Elo
-parameters differ from the supplied feature state. A boosted artifact needs
+parameters differ from the supplied feature state, or when that state's clock
+precedes the artifact's recorded training cutoff (so a restored model never
+predicts matches it was fitted on). Overflowing numbers are `ArtifactCorrupt`. A boosted artifact needs
 the `ml` extra to load (`CandidateUnavailable`).
 
 **Legacy predictors.** `tennis_api/ml/prediction_models.py` no longer defines
@@ -583,7 +593,9 @@ untrained model, and `load_model` raises `FileNotFoundError` or
 `PredictionEnsemble` still answers from rankings when its outcome or upset
 model is untrained, but lists those under `explanation["fallbacks"]` with
 `trained_ml: false` and leaves them out of `models_used`. Its loader fails
-when a trained outcome model's file is missing. The legacy pipeline is not
+when a trained outcome model's file is missing, and loading a state saved
+without a trained outcome model clears any model already loaded. The legacy
+pipeline is not
 used by evaluation.
 
 **Typing.** `candidates` is under the strict mypy run. `boosted` is excluded
@@ -595,7 +607,8 @@ Tests on synthetic data with statistics cover: candidates and baselines on
 identical folds; the comparison on shared matches; the exact complement under
 swapping; flipping evaluation-season and later results, and removing their
 statistics, leaving each fold's fit unchanged; tuning only on training
-seasons; shuffled records giving identical reports; prediction-time features
+seasons; each split's Elo and preprocessing ignoring its own season, later
+results and statistics published after it started; shuffled records giving identical reports; prediction-time features
 of a training-season event reproducing its training row, encoding and margin
 exactly; the gate keeping a blend of independent errors and dropping
 duplicated or dominated learners; and every artifact error. On this data the

@@ -725,7 +725,12 @@ class FeaturePreprocessor:
             return float(value)
 
         def prior(value: object) -> float | None:
-            return None if value is None else number(value)
+            if value is None:
+                return None
+            share = number(value)
+            if not 0 <= share <= 1:
+                raise ValueError("preprocessor priors must be shares within [0, 1]")
+            return share
 
         def table(value: object, positive: bool) -> dict[str, float]:
             if not isinstance(value, Mapping) or set(value) != set(PLAYER_FEATURES):
@@ -742,10 +747,13 @@ class FeaturePreprocessor:
             or levels != sorted(set(levels))
         ):
             raise ValueError("preprocessor levels must be sorted unique strings")
+        pseudo = number(data["serve_prior_points"])
+        if pseudo < 0:
+            raise ValueError("preprocessor pseudo-counts must be non-negative")
         return cls(
             serve_prior=prior(data["serve_prior"]),
             return_prior=prior(data["return_prior"]),
-            serve_prior_points=number(data["serve_prior_points"]),
+            serve_prior_points=pseudo,
             fills=table(data["fills"], positive=False),
             scales=table(data["scales"], positive=True),
             levels=tuple(levels),
@@ -807,10 +815,20 @@ class AsOfFeatures:
         return self.preprocessor.transform(self.features(context))
 
 
-def fit_features(window: TrainingWindow, config: FeatureConfig = FeatureConfig()) -> AsOfFeatures:
-    """Tune Elo, replay the window and fit the preprocessor; window data only."""
-    elo = EloFactory(surface_aware=True, config=config.elo).fit(window)
-    store = FeatureStore(config, elo.parameters)
+def fit_features(
+    window: TrainingWindow,
+    config: FeatureConfig = FeatureConfig(),
+    elo_parameters: EloParameters | None = None,
+) -> AsOfFeatures:
+    """Tune Elo, replay the window and fit the preprocessor; window data only.
+
+    ``elo_parameters`` skips the tuning and replays with the given values; a
+    caller passes values tuned on data no later than the window (candidate
+    tuning splits use Elo tuned on records known before each split season).
+    """
+    if elo_parameters is None:
+        elo_parameters = EloFactory(surface_aware=True, config=config.elo).fit(window).parameters
+    store = FeatureStore(config, elo_parameters)
     events = {event.event_id: event for event in window.events}
     matches = sorted(
         (match for match in window.matches if match.event_id in events),
