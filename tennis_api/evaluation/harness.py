@@ -211,9 +211,9 @@ class ProviderFactory(Protocol):
     before each later event is predicted. It never sees evaluation outcomes
     earlier than the prior-event rule allows. A provider that also defines
     ``observe_statistics(statistics, cutoff)`` receives, after ``observe``, the
-    statistics of results delivered to it (or fitted on) whose own records were
-    published strictly before ``cutoff``; a record published later arrives
-    before the first event that starts after its publication.
+    statistics of results delivered to it (or fitted on), each record once, at
+    the first evaluated event start at which the result is known under the
+    prior-event rule and the record itself was published strictly before.
 
     A factory whose own settings change its predictions should also expose a
     ``config_digest`` string; it is recorded in the lineage

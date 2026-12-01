@@ -14,9 +14,11 @@ event had ended and its record was published strictly before
 (``result_release``, the rule of ``PreparedMatch.release``); a statistics record
 also needs its own publication strictly before. Later results arrive only
 through the harness, and ``observe`` refuses anything not published and played
-strictly before its cutoff. Every feature is also filtered to records played
-and published before the cutoff it is computed at, so the target result and
-later results never contribute.
+strictly before its cutoff. The store refuses to compute features at a time
+that is not strictly after every record it holds, and a context whose target
+result is already stored is refused, so the target result and later results
+never contribute. A training event whose record was published after it started
+yields no rows (its metadata was not yet known); its results remain history.
 
 **Player features** (keyed by canonical ``PlayerId``; ``None`` when missing):
 
@@ -28,8 +30,10 @@ later results never contribute.
 - ``log_rank``: natural log of the as-of ranking; missing when unranked.
 - ``serve_points_won`` / ``return_points_won``: share of service (return)
   points won over the player's recent measured matches, shrunk towards the
-  fold's pooled training share with ``serve_prior_points`` pseudo-points.
-  Only records whose numerator and denominator were both measured count; a
+  fold's pooled share (played training matches) with ``serve_prior_points``
+  pseudo-points. Each share uses its own last ``statistics_matches`` records
+  that measured it; only records whose numerator and denominator were both
+  measured (and whose serve wins fit within the service points) count, and a
   ``None`` count is never read as zero.
 - ``form``: opponent-adjusted form, the mean of result minus pre-match Elo
   expectation over recent played matches, shrunk towards zero.
@@ -46,7 +50,8 @@ with the training mean) and the missingness difference ``m1 - m2``, plus the
 Elo difference times a best-of-5 indicator. Swapping players negates the
 vector exactly. ``FeaturePreprocessor.context`` returns the symmetric event
 block: one-hot surface (never an ordinal code), best-of-5, one-hot level from
-the training vocabulary and rounds before the final; a model must use it only
+the training vocabulary (``unseen_level`` otherwise) and rounds before the
+final; a model must use it only
 symmetrically (for example in interactions with the antisymmetric block).
 Imputation means, scales, serve priors and the level vocabulary are fitted per
 fold on the training window only.
@@ -284,6 +289,30 @@ def _latest(times: Iterable[datetime]) -> datetime | None:
     return max(times, default=None)
 
 
+def serve_counts(stats: PlayerMatchStats) -> tuple[int, int] | None:
+    """(won, points) on serve, or None unless both win counts and the
+    service points were measured and the wins fit within the points."""
+    first, second, points = (
+        stats.first_serve_points_won,
+        stats.second_serve_points_won,
+        stats.service_points,
+    )
+    if not points or first is None or second is None or first + second > points:
+        return None
+    return first + second, points
+
+
+def return_counts(stats: PlayerMatchStats) -> tuple[int, int] | None:
+    """(won, points) on return, or None unless both were measured."""
+    if not stats.return_points or stats.return_points_won is None:
+        return None
+    return stats.return_points_won, stats.return_points
+
+
+def _is_played(match: Match) -> bool:
+    return match.status in RATED_STATUSES and match.winner_id is not None
+
+
 class FeatureStore:
     """Every accepted result and statistics record, plus the Elo state.
 
@@ -334,11 +363,15 @@ class FeatureStore:
                 insort(self._by_player.setdefault(player, []), key)
 
     def add_statistics(self, statistics: Iterable[PlayerMatchStats]) -> None:
+        """Validate the whole batch first, so a refused batch changes nothing."""
+        staged: dict[tuple[MatchId, PlayerId], PlayerMatchStats] = {}
         for stats in statistics:
             key = (stats.match_id, stats.player_id)
-            known = self._statistics.get(key)
+            known = self._statistics.get(key) or staged.get(key)
             if known is not None and known != stats:
                 raise ValueError(f"conflicting statistics for {stats.match_id}")
+            staged[key] = stats
+        for key, stats in staged.items():
             self._statistics[key] = stats
             self._extend(stats.provenance.available_at)
 
@@ -347,12 +380,7 @@ class FeatureStore:
         played = []
         for instant, match_id in reversed(self._by_player.get(player, [])):
             match = self._matches[match_id]
-            if (
-                instant < at
-                and match.provenance.available_at < at
-                and match.status in RATED_STATUSES
-                and match.winner_id is not None
-            ):
+            if instant < at and match.provenance.available_at < at and _is_played(match):
                 played.append(match)
         return played
 
@@ -391,37 +419,40 @@ class FeatureStore:
 
     def _counts(
         self, played: Sequence[Match], player: PlayerId, at: datetime
-    ) -> tuple[tuple[int, int], tuple[int, int], FeatureSource]:
+    ) -> tuple[tuple[tuple[int, int], FeatureSource], tuple[tuple[int, int], FeatureSource]]:
+        """Serve and return counts, each over its own last
+        ``statistics_matches`` measured matches; a record measuring both
+        counts towards both."""
         horizon = at - timedelta(days=self.config.statistics_days)
-        serve = [0, 0]
-        returns = [0, 0]
-        used: list[PlayerMatchStats] = []
+        limit = self.config.statistics_matches
+        totals = ([0, 0], [0, 0])
+        used: tuple[list[PlayerMatchStats], list[PlayerMatchStats]] = ([], [])
         for match in played:
             assert match.occurred_at is not None
-            if (
-                len(used) == self.config.statistics_matches
-                or match_instant(match.occurred_at) < horizon
+            if min(len(items) for items in used) == limit or (
+                match_instant(match.occurred_at) < horizon
             ):
                 break
             stats = self._statistics.get((match.match_id, player))
             if stats is None or not stats.provenance.available_at < at:
                 continue
-            measured = False
-            won = (stats.first_serve_points_won, stats.second_serve_points_won)
-            if stats.service_points and won[0] is not None and won[1] is not None:
-                serve[0] += won[0] + won[1]
-                serve[1] += stats.service_points
-                measured = True
-            if stats.return_points and stats.return_points_won is not None:
-                returns[0] += stats.return_points_won
-                returns[1] += stats.return_points
-                measured = True
-            if measured:
-                used.append(stats)
-        source = FeatureSource(
-            "match_statistics", len(used), _latest(s.provenance.available_at for s in used)
+            for index, counts in enumerate((serve_counts(stats), return_counts(stats))):
+                if counts is not None and len(used[index]) < limit:
+                    totals[index][0] += counts[0]
+                    totals[index][1] += counts[1]
+                    used[index].append(stats)
+        serve, returns = (
+            (
+                (total[0], total[1]),
+                FeatureSource(
+                    "match_statistics",
+                    len(items),
+                    _latest(item.provenance.available_at for item in items),
+                ),
+            )
+            for total, items in zip(totals, used)
         )
-        return (serve[0], serve[1]), (returns[0], returns[1]), source
+        return serve, returns
 
     def player_features(
         self,
@@ -461,10 +492,11 @@ class FeatureStore:
             0 if rank is None else 1,
             None if ranking is None or rank is None else ranking.provenance.available_at,
         )
-        serve, returns, statistics = self._counts(played, player, at)
+        (serve, sources["serve_points_won"]), (returns, sources["return_points_won"]) = (
+            self._counts(played, player, at)
+        )
         values["serve_points_won"] = None  # shrunk by the fitted preprocessor
         values["return_points_won"] = None
-        sources["serve_points_won"] = sources["return_points_won"] = statistics
         values["form"], sources["form"] = self._form(
             played, player, at, config.form_matches, config.form_days, config.form_prior
         )
@@ -549,17 +581,15 @@ class FeaturePreprocessor:
         statistics: Sequence[PlayerMatchStats],
         config: FeatureConfig,
     ) -> FeaturePreprocessor:
-        """Fit on training rows and training-window statistics only."""
+        """Fit on training rows and the statistics of played training-window
+        matches only."""
         serve = [0, 0]
         returns = [0, 0]
         for stats in statistics:
-            won = (stats.first_serve_points_won, stats.second_serve_points_won)
-            if stats.service_points and won[0] is not None and won[1] is not None:
-                serve[0] += won[0] + won[1]
-                serve[1] += stats.service_points
-            if stats.return_points and stats.return_points_won is not None:
-                returns[0] += stats.return_points_won
-                returns[1] += stats.return_points
+            for total, counts in ((serve, serve_counts(stats)), (returns, return_counts(stats))):
+                if counts is not None:
+                    total[0] += counts[0]
+                    total[1] += counts[1]
         partial = cls(
             serve_prior=serve[0] / serve[1] if serve[1] else None,
             return_prior=returns[0] / returns[1] if returns[1] else None,
@@ -645,7 +675,7 @@ class FeaturePreprocessor:
             *(f"surface:{surface.value}" for surface in SURFACES),
             "best_of_5",
             *(f"level:{level}" for level in self.levels),
-            "level:other",
+            "unseen_level",
             "rounds_before_final",
         )
 
@@ -723,6 +753,8 @@ class AsOfFeatures:
         """Features at the context's cutoff; its rankings are the as-of ones."""
         if context.cutoff < self.as_of:
             raise PredictionUnavailable("context_precedes_feature_state")
+        if context.target_match_id is not None and context.target_match_id in self.store:
+            raise PredictionUnavailable("target_result_already_known")
         rankings = {ranking.player_id: ranking for ranking in context.rankings}
         return self.store.match_features(
             context.player1_id,
@@ -747,6 +779,7 @@ def fit_features(window: TrainingWindow, config: FeatureConfig = FeatureConfig()
         key=lambda match: (result_release(match, events[match.event_id]), match.match_id),
     )
     released = {match.match_id: result_release(match, events[match.event_id]) for match in matches}
+    played_ids = {match.match_id for match in matches if _is_played(match)}
     statistics = sorted(
         (stats for stats in window.statistics if stats.match_id in released),
         key=lambda stats: (
@@ -755,9 +788,16 @@ def fit_features(window: TrainingWindow, config: FeatureConfig = FeatureConfig()
             stats.player_id,
         ),
     )
+    # An event whose record was published after it started is never a target:
+    # its rows would read metadata not known at their as-of point. Its
+    # results still count as history once released.
     targets: dict[EventId, list[Match]] = {}
     for match in matches:
-        if match.status is MatchStatus.COMPLETED:
+        event = events[match.event_id]
+        if (
+            match.status is MatchStatus.COMPLETED
+            and event.provenance.available_at < event_cutoff(event)
+        ):
             targets.setdefault(match.event_id, []).append(match)
     rows: list[TrainingRow] = []
     next_match = next_stats = 0
@@ -800,7 +840,15 @@ def fit_features(window: TrainingWindow, config: FeatureConfig = FeatureConfig()
         config=config,
         fold=window.fold.name,
         store=store,
-        preprocessor=FeaturePreprocessor.fit(rows, window.statistics, config),
+        preprocessor=FeaturePreprocessor.fit(
+            rows,
+            [
+                stats
+                for stats in window.statistics
+                if stats.match_id in played_ids
+            ],
+            config,
+        ),
         training_rows=tuple(rows),
         as_of=window.cutoff,
     )

@@ -261,8 +261,9 @@ event record was corrected after it, is not fitted. A fitted provider that defin
 `observe(matches, cutoff)` receives later results, in order, before each later
 event. One that also defines `observe_statistics(statistics, cutoff)` then
 receives the statistics of results it was fitted on or given, each record once,
-at the first event start after both the result and the record itself were
-published. Contexts carry the `max_history_matches` most recently played known
+at the first evaluated event start at which the result is known under the
+prior-event rule (its event ended and its record was published) and the
+statistics record itself was published strictly before. Contexts carry the `max_history_matches` most recently played known
 results of the two players (by match time, not publication order). Player1 is the smaller canonical ID, so orientation never
 reveals the winner.
 
@@ -436,7 +437,11 @@ also needs its own publication strictly before. `observe` and
 `observe_statistics` refuse records not published (and, for results, not
 played) strictly before their cutoff. The feature store refuses to compute
 anything at a time that is not strictly after every record it holds, so a
-target result or later result cannot reach a feature, Elo included.
+target result or later result cannot reach a feature, Elo included, and a
+context whose target result is already in the store is refused
+(`target_result_already_known`). A training event whose record was published
+after it started yields no training rows, because its surface, format and
+level were not yet known; its results still count as history.
 
 **Player features.** Keyed by canonical `PlayerId`, each is `None` when not
 observed:
@@ -446,7 +451,7 @@ observed:
 | `elo` | Overall Elo at the cutoff with the fold's tuned K and half-life; missing without a rated match |
 | `surface_elo_delta` | Shrunk surface rating minus overall on the event surface; missing for an unknown surface or no match on it |
 | `log_rank` | `ln` of the as-of ranking from the context (training rows use `TrainingWindow.ranking_as_of`) |
-| `serve_points_won`, `return_points_won` | Share of points won over the last 20 measured matches within a year, shrunk towards the fold's pooled share with 300 pseudo-points |
+| `serve_points_won`, `return_points_won` | Share of points won over the last 20 matches within a year that measured that share (counted separately for serve and return), shrunk towards the fold's pooled share of played training matches with 300 pseudo-points |
 | `form` | Mean of result minus pre-match Elo expectation over the last 10 played matches within a year, shrunk towards 0 (prior 3) |
 | `surface_form` | The same on the event surface, last 20 within two years (prior 5) |
 | `log_rest_days` | `ln(1 + days)` since the last played match, capped at 90 days |
@@ -454,7 +459,8 @@ observed:
 
 Walkovers and withdrawals are not play and never count. Only statistics
 records with both a numerator and its denominator measured count towards a
-share; an unmeasured (`None`) count is never read as zero. `age` is declared
+share, and serve wins must fit within the service points; an unmeasured
+(`None`) count is never read as zero. Each share records its own lineage. `age` is declared
 but always reported missing, because the canonical contracts carry no birth
 date. Pre-match expectations come from `EloState.pre_match_expectation`, which
 a replay recomputes after a late delivery.
@@ -466,7 +472,8 @@ is imputed with the training mean of observed values and flagged; the scale is
 the root mean square of the training differences. Swapping the players negates
 every entry exactly. `FeaturePreprocessor.context` gives the symmetric event
 block: one-hot surface (never an ordinal code), best-of-5, one-hot level from
-the training vocabulary (with `level:other`) and rounds before the final. A
+the training vocabulary (with an `unseen_level` column) and rounds before the
+final. A
 model must use that block symmetrically, for example only in interactions
 with the antisymmetric vector. Coverage groups (`elo_history`,
 `surface_history`, `rankings`, `serve_return`, `form`, `surface_form`,

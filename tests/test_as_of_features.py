@@ -25,7 +25,7 @@ from tennis_api.evaluation import (
     TrainingWindow,
     evaluate_development,
 )
-from tennis_api.evaluation.elo import EloState
+from tennis_api.evaluation.elo import EloState, result_release
 from tennis_api.evaluation.features import (
     COVERAGE_GROUPS,
     PLAYER_FEATURES,
@@ -342,26 +342,41 @@ def test_statistics_are_delivered_once_and_only_after_publication(policy):
     )
     factory = RecordingFactory()
     _run(dense, policy, (factory,), eval_seasons=[2023])
-    for log in factory.logs.values():
-        window = log["window"]
-        assert all(s.provenance.available_at < window.cutoff for s in window.statistics)
-        delivered = [(stats.match_id, stats.player_id) for stats, _ in log["statistics"]]
-        fitted = {(stats.match_id, stats.player_id) for stats in window.statistics}
-        assert len(delivered) == len(set(delivered)) and not fitted & set(delivered)
-        assert delivered
-        delayed = 0
-        for stats, cutoff in log["statistics"]:
-            known = log["delivered"][stats.match_id]
-            # Delivered at the first event start after both its result and
-            # its own publication are known.
-            due = min(
-                item
-                for item in log["cutoffs"]
-                if item >= known and item > stats.provenance.available_at
-            )
-            assert cutoff == due
-            delayed += cutoff > known
-        assert delayed  # some records were published after their result
+    events = {event.event_id: event for event in dense.events}
+    matches = {match.match_id: match for match in dense.matches}
+    (log,) = factory.logs.values()
+    window = log["window"]
+    cutoffs = log["cutoffs"]
+    assert cutoffs == sorted(cutoffs) and cutoffs[0] >= window.cutoff
+    # The schedule derived from the records alone: a result is known at the
+    # first cutoff on or after its release (the training cutoff if it was fitted
+    # on); its statistics at the first cutoff from then on that follows their
+    # own publication.
+    expected_window = set()
+    expected = set()
+    delayed = 0
+    for stats in dense.statistics:
+        match = matches[stats.match_id]
+        release = result_release(match, events[match.event_id])
+        available = stats.provenance.available_at
+        if release <= window.cutoff:
+            if available < window.cutoff:
+                expected_window.add((stats.match_id, stats.player_id))
+                continue
+            known = window.cutoff
+        else:
+            known = next((cutoff for cutoff in cutoffs if cutoff >= release), None)
+        due = None if known is None else next(
+            (cutoff for cutoff in cutoffs if cutoff >= known and cutoff > available), None
+        )
+        if due is not None:
+            expected.add((stats.match_id, stats.player_id, due))
+            delayed += due > known
+    observed = [(stats.match_id, stats.player_id, cutoff) for stats, cutoff in log["statistics"]]
+    assert len(observed) == len(set(observed))
+    assert set(observed) == expected
+    assert {(stats.match_id, stats.player_id) for stats in window.statistics} == expected_window
+    assert delayed  # some records were published after their result was known
 
 
 def test_statistics_delivery_leaves_existing_baselines_unchanged(dataset, policy):
@@ -621,6 +636,21 @@ def test_store_refuses_cutoffs_not_after_its_records():
         store.player_features(A, latest + timedelta(microseconds=1), Surface.HARD, None)
 
 
+def test_a_refused_statistics_batch_changes_nothing():
+    events, matches, statistics = _season()
+    store = _store()
+    store.add_matches(matches)
+    store.add_statistics(statistics[:2])
+    horizon = store.horizon
+    fresh = replace(statistics[2], provenance=provenance(utc(date(2021, 12, 1))))
+    with pytest.raises(ValueError):
+        store.add_statistics([fresh, replace(statistics[0], aces=1)])
+    assert store.horizon == horizon
+    store.player_features(A, horizon + timedelta(microseconds=1), Surface.HARD, None)
+    store.add_statistics([fresh])  # the corrected batch can be retried
+    assert store.horizon == fresh.provenance.available_at
+
+
 def test_conflicting_copies_are_refused():
     events, matches, statistics = _season()
     store = _store()
@@ -682,7 +712,56 @@ def test_unmeasured_counts_are_never_read_as_zero():
     # its denominator; return counts only where both return counts exist.
     assert features.serve == (50, 80)
     assert features.returns == (56, 140)
-    assert features.sources["serve_points_won"].records == 3
+    # Each share's lineage counts only the records that measured it.
+    assert features.sources["serve_points_won"].records == 1
+    assert features.sources["return_points_won"].records == 2
+
+
+def test_serve_wins_beyond_the_service_points_are_ignored():
+    events, matches, _ = _season()
+    available = utc(date(2021, 3, 1))
+    store = _store()
+    store.add_matches(matches)
+    store.add_statistics(
+        [
+            make_stats(matches[0], A, available, first_serves_in=None,
+                       first_serve_points_won=60, second_serve_points_won=30),
+            make_stats(matches[1], A, available, first_serves_in=None,
+                       first_serve_points_won=40, second_serve_points_won=10),
+        ]
+    )
+    features = store.player_features(A, utc(date(2021, 6, 1)), Surface.HARD, None)
+    assert features.serve == (50, 80)
+    window_stats = [
+        make_stats(matches[0], A, available, first_serves_in=None,
+                   first_serve_points_won=60, second_serve_points_won=30),
+    ]
+    preprocessor = FeaturePreprocessor.fit([], window_stats, FeatureConfig())
+    assert preprocessor.serve_prior is None and preprocessor.return_prior == 28 / 70
+
+
+def test_serve_and_return_use_separate_match_limits():
+    events, matches, _ = _season()
+    store = FeatureStore(FeatureConfig(statistics_matches=1), _store().parameters)
+    store.add_matches(matches)
+    early, late = utc(date(2021, 3, 1)), utc(date(2021, 3, 2))
+    # A's newest match measured only the return; an older one only the serve.
+    newest = max(
+        (match for match in matches if A in (match.player1_id, match.player2_id)),
+        key=lambda match: (match.occurred_at, match.match_id),
+    )
+    older = matches[0]
+    store.add_statistics(
+        [
+            make_stats(newest, A, late, service_points=None, first_serves_in=None,
+                       first_serve_points_won=None, second_serve_points_won=None),
+            make_stats(older, A, early, return_points=None, return_points_won=None),
+        ]
+    )
+    features = store.player_features(A, utc(date(2021, 6, 1)), Surface.HARD, None)
+    assert features.serve == (50, 80) and features.returns == (28, 70)
+    assert features.sources["serve_points_won"].latest_available == early
+    assert features.sources["return_points_won"].latest_available == late
 
 
 def test_feature_values_stay_in_range(recorded):
@@ -748,7 +827,61 @@ def test_surfaces_and_levels_are_one_hot():
         assert block[names.index(f"surface:{surface.value}")] == 1.0
     assert preprocessor.levels == ("fixture",)
     unseen = preprocessor.context(fitted.features(context(later, A, B)))
-    assert unseen[names.index("level:other")] == 1.0 and unseen[names.index("level:fixture")] == 0.0
+    assert unseen[names.index("unseen_level")] == 1.0 and unseen[names.index("level:fixture")] == 0.0
+
+
+def test_a_training_level_named_other_keeps_column_names_unique():
+    events = [
+        make_event(f"l{index}", date(2021, 1, 4) + timedelta(weeks=index), level="other")
+        for index in range(2)
+    ]
+    matches = [make_match(f"l{index}", event, A, B, A) for index, event in enumerate(events)]
+    fitted = fit_features(window(events, matches, utc(date(2021, 6, 1))))
+    names = fitted.preprocessor.context_names
+    assert len(names) == len(set(names)) and "level:other" in names
+    later = make_event("unseen", date(2021, 6, 7), level="masters")
+    block = fitted.preprocessor.context(fitted.features(context(later, A, B)))
+    assert block[names.index("unseen_level")] == 1.0 and block[names.index("level:other")] == 0.0
+
+
+def test_training_events_published_after_their_start_give_no_rows():
+    early = make_event("pub-early", date(2021, 1, 4))
+    corrected = replace(
+        make_event("pub-late", date(2021, 2, 1)),
+        provenance=provenance(utc(date(2021, 2, 3))),
+    )
+    later = make_event("pub-next", date(2021, 3, 1))
+    first = make_match("p1", early, A, B, A)
+    second = make_match("p2", corrected, A, C, A)
+    third = make_match("p3", later, A, D, A)
+    fitted = fit_features(
+        window((early, corrected, later), (first, second, third), utc(date(2021, 6, 1)))
+    )
+    rows = {row.match_id: row for row in fitted.training_rows}
+    assert second.match_id not in rows and {first.match_id, third.match_id} <= rows.keys()
+    # Its result is still history for later rows.
+    assert rows[third.match_id].features.player1.sources["form"].records == 2
+
+
+def test_statistics_of_unplayed_matches_never_reach_the_priors():
+    events, matches, statistics = _season()
+    extra = make_event("wd", date(2021, 5, 3))
+    withdrawn = replace(
+        make_match("wd", extra, A, B, A),
+        status=MatchStatus.WITHDRAWN,
+        winner_id=None,
+        score=None,
+        withdrawn_player_id=B,
+    )
+    odd = make_stats(withdrawn, A, utc(date(2021, 5, 20)), first_serve_points_won=5,
+                     second_serve_points_won=1, return_points_won=1)
+    cutoff = utc(date(2021, 6, 7))
+    plain = fit_features(window(events, matches, cutoff, statistics))
+    with_withdrawal = fit_features(
+        window([*events, extra], [*matches, withdrawn], cutoff, [*statistics, odd])
+    )
+    assert plain.preprocessor.serve_prior == with_withdrawal.preprocessor.serve_prior
+    assert plain.preprocessor.return_prior == with_withdrawal.preprocessor.return_prior
 
 
 def test_walkovers_and_unknown_surfaces_never_count_as_play():
@@ -802,6 +935,20 @@ def test_observe_refuses_unpublished_or_unplayed_records():
         fitted.observe([], cutoff - timedelta(days=365))
     with pytest.raises(ValueError):
         fitted.observe_statistics([], cutoff - timedelta(days=365))
+
+
+def test_features_refuse_a_context_whose_target_is_already_known():
+    fitted, later = _fitted_season()
+    cutoff = utc(later.start_date)
+    played = replace(
+        make_match("known", later, A, B, A, played=later.start_date - timedelta(days=3)),
+        provenance=provenance(cutoff - timedelta(days=1)),
+    )
+    fitted.observe([played], cutoff)
+    request = replace(context(later, A, B), target_match_id=played.match_id)
+    with pytest.raises(PredictionUnavailable, match="target_result_already_known"):
+        fitted.features(request)
+    fitted.features(replace(request, target_match_id=MatchId("synthetic:unknown")))
 
 
 def test_features_refuse_contexts_before_the_feature_state():
