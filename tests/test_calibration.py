@@ -558,6 +558,27 @@ def test_late_published_results_are_not_known_to_the_next_season(window, monkeyp
     assert fit_features(delayed).training_rows  # the delayed window still trains
 
 
+def test_late_published_results_are_not_known_to_the_blend_gate(window, monkeypatch):
+    captured = {}
+    real = candidates.forward_gate
+
+    def spy(*args, **kwargs):
+        captured["known"] = kwargs["known"]
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(candidates, "forward_gate", spy)
+    moved, delayed = _delayed(window, 2021, 2022)
+    factory = candidates.BlendFactory(
+        (LogisticLearner(), LogisticLearner()), blend=candidates.BlendConfig(min_rows=1)
+    )
+    for current, expect_known in ((window, True), (delayed, False)):
+        first, _ = factory.fit(current).tuned
+        rows = {i for i, row in enumerate(first.out_of_fold) if row.match_id in moved}
+        assert rows  # 2021 is a scored tuning season
+        assert bool(rows & set(captured["known"][2022])) is expect_known
+        assert not rows & set(captured["known"][2021])  # never its own season
+
+
 @pytest.mark.parametrize(
     "rows, status",
     [

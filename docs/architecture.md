@@ -560,9 +560,12 @@ deterministic for a given XGBoost build.
 the tuning rows for every grid setting. It validates forward only: every
 tuning season after the first is scored with each learner's grid setting, the
 blend weight (grid 0 to 1 in steps of 0.1) and the better single learner, all
-chosen on earlier tuning seasons. Ties go to the earlier grid entry. An
-earlier season's margins come from models fitted before it, so no outcome of
-the scored season, or of a later one, reaches any choice it is scored with.
+chosen on the earlier tuning seasons' results released before it started (the
+rows its split trained on, as for calibration). Ties go to the earlier grid
+entry. An earlier season's margins come from models fitted before it, so no
+outcome of the scored season, of a later one, or released after it started
+reaches any choice it is scored with. A scored season with no such earlier
+row drops the blend (`blend_dropped_insufficient_rows`).
 The blend is kept only with two or more tuning seasons, at least `min_rows`
 (200) scored rows, and a mean per-row log-loss gain more than `min_z` (1)
 standard errors above zero. The final weight is then chosen on all tuning
