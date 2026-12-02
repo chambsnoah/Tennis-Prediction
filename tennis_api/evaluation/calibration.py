@@ -25,10 +25,11 @@ results released before it started (the first scored season uses
 per-row log-loss gain over the identity is more than ``min_z`` standard
 errors above zero; the final method is the one with the lowest forward log
 loss, refitted on every out-of-fold row with the final grid label. Otherwise
-the identity is retained and says so in its version. A method is compared
-only if it can be fitted for every scored season (isotonic only with
-``isotonic_min_rows`` known rows each time). Too few seasons or rows, or no
-method that can be fitted, is an explicit failure
+the identity is retained and says so in its version. Whether a method can be
+fitted at a season is decided on that season's known rows alone (isotonic
+needs ``isotonic_min_rows``), so later fits never change how an earlier season
+is scored. Too few seasons or rows, or no method fitted at every scored
+season, is an explicit failure
 (``CalibrationDecision.failed``): the candidate then
 declines rather than answering uncalibrated under a calibrated label. The
 evaluation season, holdout and shadow are never read.
@@ -488,13 +489,12 @@ def select_calibration(
     scored = [i for i, season in enumerate(seasons) if season > ordered[0]]
     if len(scored) < config.min_rows:
         return CalibrationDecision("insufficient_rows", None, len(scored))
-    # Pass 1: every season's forward fits. A method is compared only if it
-    # can be fitted for every scored season, and isotonic only if each of
-    # those fits has ``isotonic_min_rows`` known earlier rows, so all methods
-    # are scored on the same rows.
-    valid = {method: True for method in config.methods}
-    losses: dict[str, list[float]] = {method: [] for method in config.methods}
-    probabilities: dict[str, list[float]] = {method: [] for method in config.methods}
+    # Pass 1: every season's forward fits. Whether a method can be fitted at
+    # a season is decided on that season's known earlier rows only (isotonic
+    # needs ``isotonic_min_rows`` of them), never on later fits.
+    valid_at: dict[int, set[str]] = {}
+    losses: dict[str, dict[int, float]] = {method: {} for method in config.methods}
+    probabilities: dict[str, dict[int, float]] = {method: {} for method in config.methods}
     identity_losses: list[float] = []
     identity_probabilities: list[float] = []
     held_outcomes: list[int] = []
@@ -514,23 +514,22 @@ def select_calibration(
             return CalibrationDecision("insufficient_rows", None, len(scored))
         label = _select_label(grid, outcomes, earlier)
         margins = grid[label]
+        start = len(identity_losses)
+        valid_at[season] = set()
         for method in config.methods:
-            if not valid[method]:
-                continue
             if method == ISOTONIC and len(earlier) < config.isotonic_min_rows:
-                valid[method] = False
                 continue
             try:
                 fitted = fit_calibrator(
                     method, [margins[i] for i in earlier], [outcomes[i] for i in earlier], config
                 )
             except CalibrationError:
-                valid[method] = False
                 continue
-            for i in held:
+            valid_at[season].add(method)
+            for k, i in enumerate(held, start):
                 p = fitted.probability(margins[i])
-                probabilities[method].append(p)
-                losses[method].append(probability_log_loss(p, outcomes[i]))
+                probabilities[method][k] = p
+                losses[method][k] = probability_log_loss(p, outcomes[i])
         for i in held:
             p = sigmoid(margins[i])
             identity_probabilities.append(p)
@@ -538,59 +537,93 @@ def select_calibration(
             held_outcomes.append(outcomes[i])
             held_seasons.append(season)
             held_rows.append(i)
-    methods = tuple(method for method in config.methods if valid[method])
-    if not methods:
-        return CalibrationDecision("no_valid_method", None, len(scored))
-    default = config.default_method if config.default_method in methods else methods[0]
-    # Pass 2: the method scoring each season is the one with the lowest
-    # forward loss on earlier scored rows whose results were known by then.
+    # Pass 2: each season is scored with a method that could be fitted at it
+    # and at every earlier scored season, the one with the lowest forward loss
+    # on earlier scored rows whose results were known by then (the default
+    # without such rows). With none, the season is scored uncalibrated.
     procedure_losses: list[float] = []
     procedure_probabilities: list[float] = []
     season_methods: list[tuple[int, str]] = []
     season_losses: list[tuple[int, float, float]] = []
     for season in ordered[1:]:
+        candidates = tuple(
+            method
+            for method in config.methods
+            if all(method in valid_at[item] for item in ordered[1:] if item <= season)
+        )
         allowed = allowed_by_season[season]
         evidence = [
             k
             for k, row in enumerate(held_rows)
             if held_seasons[k] < season and (allowed is None or row in allowed)
         ]
-        chosen = (
-            _best(methods, {method: [losses[method][k] for k in evidence] for method in methods})
-            if evidence
-            else default
-        )
+        if not candidates:
+            chosen = IDENTITY
+        elif evidence:
+            chosen = _best(
+                candidates, {method: [losses[method][k] for k in evidence] for method in candidates}
+            )
+        else:
+            chosen = config.default_method if config.default_method in candidates else candidates[0]
         rows = [k for k, item in enumerate(held_seasons) if item == season]
-        procedure_losses.extend(losses[chosen][k] for k in rows)
-        procedure_probabilities.extend(probabilities[chosen][k] for k in rows)
+        for k in rows:
+            if chosen == IDENTITY:
+                procedure_losses.append(identity_losses[k])
+                procedure_probabilities.append(identity_probabilities[k])
+            else:
+                procedure_losses.append(losses[chosen][k])
+                procedure_probabilities.append(probabilities[chosen][k])
         season_methods.append((season, chosen))
         season_losses.append(
             (
                 season,
                 math.fsum(identity_losses[k] for k in rows) / len(rows),
-                math.fsum(losses[chosen][k] for k in rows) / len(rows),
+                math.fsum(procedure_losses[-len(rows) :]) / len(rows),
             )
         )
     gains = [base - own for base, own in zip(identity_losses, procedure_losses)]
     mean = math.fsum(gains) / len(gains)
     variance = math.fsum((gain - mean) ** 2 for gain in gains) / max(1, len(gains) - 1)
     error = math.sqrt(variance / len(gains))
+    # Methods fitted at every scored season have a forward loss on every row.
+    complete = tuple(
+        method for method in config.methods if all(method in item for item in valid_at.values())
+    )
     method_losses = tuple(
-        (method, math.fsum(losses[method]) / len(gains)) for method in methods
+        (method, math.fsum(losses[method][k] for k in range(len(gains))) / len(gains))
+        for method in complete
     )
     pre = _summary(identity_probabilities, held_outcomes, held_seasons)
     post = _summary(procedure_probabilities, held_outcomes, held_seasons)
+    if not complete:
+        # No method could be fitted at every scored season: nothing was
+        # validated, so fail explicitly (with the forward record kept).
+        return CalibrationDecision(
+            "no_valid_method",
+            None,
+            len(gains),
+            mean,
+            error,
+            tuple(season_methods),
+            tuple(season_losses),
+            (),
+            pre,
+            post,
+        )
+    calibrator: Calibrator = IdentityCalibrator()
+    final = IDENTITY
+    status = "identity_retained"
     if mean > config.min_z * error:
-        final = _best(methods, losses)
-        try:
-            calibrator: Calibrator = fit_calibrator(final, grid[final_label], outcomes, config)
-        except CalibrationError:
+        # The best forward-validated method whose final fit succeeds.
+        for method, _ in sorted(method_losses, key=lambda item: (item[1], complete.index(item[0]))):
+            try:
+                calibrator = fit_calibrator(method, grid[final_label], outcomes, config)
+            except CalibrationError:
+                continue
+            final, status = method, "fitted"
+            break
+        else:
             return CalibrationDecision("no_valid_method", None, len(scored))
-        status = "fitted"
-    else:
-        final = IDENTITY
-        calibrator = IdentityCalibrator()
-        status = "identity_retained"
     decision = CalibrationDecision(
         status,
         final,

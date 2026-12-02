@@ -662,9 +662,13 @@ seasons. Only their rows whose results were released before the scored
 season started count (the rows its split trained on), so a late final
 published after that cutoff is not yet known. The method for the first scored season is `default_method`
 (`platt`); later seasons use the method with the lowest forward log loss so
-far. A method is compared only if it can be fitted for every scored season,
-and isotonic only if each of those fits has `isotonic_min_rows` (500) known
-earlier rows, so every method is scored on the same rows. A fitted map is kept only when its mean
+far. Whether a method can be fitted at a season (isotonic needs
+`isotonic_min_rows`, 500, known earlier rows) is decided from that season's
+known rows alone, so a later fit never changes how an earlier season is
+scored. A season is scored with a method that could be fitted at it and at
+every earlier scored season, or uncalibrated when there is none. Only methods
+fitted at every scored season are final candidates; if the best one's final
+fit fails, the next one is tried. A fitted map is kept only when its mean
 per-row log-loss gain over the identity is more than `min_z` (1) standard
 errors above zero. The final method is then the one with the lowest forward
 log loss, refitted on every out-of-fold row with the final grid setting.
@@ -677,8 +681,9 @@ method and losses. The out-of-fold models are fitted on fewer seasons than
 the final model, so the map is an estimate for it, not a guarantee.
 
 **Explicit failures.** With fewer than two tuning seasons, fewer than
-`min_rows` (200) scored rows, an untuned model, or no method that can be
-fitted (all margins zero, separable margins, or too few rows for isotonic),
+`min_rows` (200) scored rows, an untuned model, or no method fitted at every
+scored season (all margins zero, separable margins, or too few rows for
+isotonic),
 a calibrated candidate declines every prediction
 (`calibration_insufficient_seasons`, `calibration_insufficient_rows`,
 `calibration_untuned_model`, `calibration_no_valid_method`). It never

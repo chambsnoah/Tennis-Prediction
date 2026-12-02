@@ -430,6 +430,48 @@ def test_each_scored_season_uses_only_earlier_outcomes():
         assert dict(decision.season_methods)[season] == dict(reference.season_methods)[season]
 
 
+def test_a_later_fit_failure_never_changes_how_an_earlier_season_is_scored():
+    rows = _margins(random.Random(17), 300, 1.0)
+    platt_only = CalibrationConfig(methods=("platt",))
+    zero = [0.0] * len(rows)
+
+    def select(rows):
+        result = select_calibration(
+            [row[0] for row in rows],
+            [row[1] for row in rows],
+            {"main": [row[2] for row in rows], "zero": zero},
+            "main",
+            platt_only,
+        )
+        return result if isinstance(result, CalibrationDecision) else result.decision
+
+    reference = select(rows)
+    # Flipping 2021 makes the zero label win on 2020-2021, so Platt cannot be
+    # fitted for 2022; 2021 itself must still be scored as before.
+    flipped = select([(s, 1 - y if s == 2021 else y, m) for s, y, m in rows])
+    assert not reference.failed
+    assert dict(reference.season_methods) == {2021: "platt", 2022: "platt"}
+    assert dict(flipped.season_methods) == {2021: "platt", 2022: "identity"}
+    # No method was fitted at every season, so nothing was validated.
+    assert flipped.status == "no_valid_method" and flipped.method_losses == ()
+
+
+def test_a_failed_final_fit_falls_back_to_the_next_validated_method():
+    rows = _margins(random.Random(18), 300, 1.8)
+    margins = [row[2] for row in rows]
+    result = select_calibration(
+        [row[0] for row in rows],
+        [row[1] for row in rows],
+        {"main": margins, "final": [0.0] * len(rows)},
+        "final",  # Platt cannot be fitted on the final label's zero margins
+        CalibrationConfig(isotonic_min_rows=100),
+        known=None,
+    )
+    losses = dict(result.decision.method_losses)
+    assert losses["platt"] < losses["isotonic"]
+    assert result.decision.status == "fitted" and result.decision.method == "isotonic"
+
+
 def test_scored_seasons_choose_the_grid_label_on_earlier_seasons():
     rows = _margins(random.Random(10), 400, 1.0)
     # A label that is perfect on 2022 only cannot be picked to score 2022.
@@ -874,6 +916,7 @@ def test_boosted_artifacts_mismatch_other_package_versions(run, tmp_path, monkey
         lambda lineage: {k: v for k, v in lineage.items() if k != "python"},
         lambda lineage: {**lineage, "seed": "7"},
         lambda lineage: {**lineage, "fold": {**lineage["fold"], "eval_season": None}},
+        lambda lineage: {**lineage, "fold": {**lineage["fold"], "train_seasons": [True, False]}},
         lambda lineage: {**lineage, "window_cutoff": "2022-01-01T00:00:00+00:00"},
         lambda lineage: {**lineage, "dependencies": {"xgboost": 3}},
     ],
@@ -884,6 +927,7 @@ def test_boosted_artifacts_mismatch_other_package_versions(run, tmp_path, monkey
         "no_python",
         "text_seed",
         "malformed_fold",
+        "boolean_train_seasons",
         "cutoff_differs_from_training_cutoff",
         "malformed_dependencies",
     ],

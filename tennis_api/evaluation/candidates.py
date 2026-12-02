@@ -1290,7 +1290,7 @@ def _stored_decision(
         not season_methods
         or [season for season, _ in season_methods] != [season for season, _, _ in season_losses]
         or not compared <= set(config.methods)
-        or not {item for _, item in season_methods} <= compared
+        or not {item for _, item in season_methods} <= {*config.methods, "identity"}
         or (status == "fitted" and method not in compared)
         or not all(isinstance(record[key], dict) for key in ("pre", "post"))
     ):
@@ -1376,7 +1376,9 @@ def _stored_lineage(lineage: object, training_cutoff: datetime) -> dict[str, Any
         or not isinstance(fold["partition"], str)
         or not isinstance(fold["train_seasons"], list)
         or len(fold["train_seasons"]) != 2
-        or not all(isinstance(item, int) for item in fold["train_seasons"])
+        or not all(
+            isinstance(item, int) and not isinstance(item, bool) for item in fold["train_seasons"]
+        )
     ):
         raise ValueError("malformed lineage fold")
     _integer(fold["eval_season"])
