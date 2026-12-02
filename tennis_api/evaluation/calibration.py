@@ -1,0 +1,563 @@
+"""Swap-exact probability calibration of candidate margins.
+
+A calibrator maps a candidate's antisymmetric margin ``m`` to player1's win
+probability. Every map here is *odd* in the margin: ``p(-m) == 1 - p(m)``
+exactly, so a swapped context still gets the exact complement.
+
+- ``identity``: ``sigmoid(m)``, the uncalibrated candidate.
+- ``platt``: ``sigmoid(a * m)`` with ``a >= 0`` and no intercept. Beta
+  calibration constrained to swap symmetry (equal exponents, no offset) is
+  this same map, so it is not a separate method.
+- ``isotonic``: a monotone map fitted on the folded margins. For an odd map,
+  the squared error over both orientations of every row equals the error of
+  ``h(|m|)`` against "the side the margin favoured won", so ``h`` is the
+  isotonic regression of that target on ``|m|``, clamped to ``[0.5, 1 -
+  floor]``; ``p(m) = h(m)`` for ``m >= 0`` and ``1 - h(-m)`` otherwise, with
+  ``h(0) = 0.5``.
+
+**Fitting and selection.** ``select_calibration`` reads out-of-fold margins
+of the tuning seasons inside one training window (each from a model fitted on
+earlier seasons only) and validates forward, like the blend gate: every
+tuning season after the first is scored with a grid label, a calibrator and a
+method all chosen or fitted on earlier tuning seasons only, and only on their
+results released before it started (the first scored season uses
+``default_method``). The fitted map is kept only when its mean
+per-row log-loss gain over the identity is more than ``min_z`` standard
+errors above zero; the final method is the one with the lowest forward log
+loss, refitted on every out-of-fold row with the final grid label. Otherwise
+the identity is retained and says so in its version. Too few seasons or rows
+is an explicit failure (``CalibrationDecision.failed``): the candidate then
+declines rather than answering uncalibrated under a calibrated label. The
+evaluation season, holdout and shadow are never read.
+"""
+
+from __future__ import annotations
+
+from bisect import bisect_right
+from dataclasses import dataclass
+import math
+from typing import Any, Collection, Mapping, Protocol, Sequence
+
+from tennis_api.evaluation.data import digest_json
+from tennis_api.evaluation.metrics import MetricSummary, summarize
+
+CALIBRATION_VERSION = "margin_calibration/1"
+IDENTITY = "identity"
+PLATT = "platt"
+ISOTONIC = "isotonic"
+METHODS = (PLATT, ISOTONIC)
+FAILURES = ("untuned_model", "insufficient_seasons", "insufficient_rows")
+
+
+class CalibrationError(ValueError):
+    """A calibrator cannot be fitted or rebuilt; never replaced by the identity."""
+
+
+def sigmoid(value: float) -> float:
+    if value >= 0:
+        return 1 / (1 + math.exp(-value))
+    exp = math.exp(value)
+    return exp / (1 + exp)
+
+
+def probability_log_loss(probability: float, outcome: int) -> float:
+    chosen = probability if outcome else 1 - probability
+    return -math.log(max(chosen, 1e-300))
+
+
+def _margin_log_loss(margin: float, outcome: int) -> float:
+    signed = margin if outcome else -margin
+    return math.log1p(math.exp(-signed)) if signed > 0 else -signed + math.log1p(math.exp(signed))
+
+
+def _finite(value: object) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise CalibrationError("stored calibration numbers must be finite")
+    return float(value)
+
+
+class Calibrator(Protocol):
+    """An odd map from margin to probability."""
+
+    @property
+    def method(self) -> str: ...
+
+    def probability(self, margin: float) -> float: ...
+
+    def to_dict(self) -> dict[str, Any]: ...
+
+
+@dataclass(frozen=True)
+class IdentityCalibrator:
+    @property
+    def method(self) -> str:
+        return IDENTITY
+
+    def probability(self, margin: float) -> float:
+        return sigmoid(margin)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"method": IDENTITY}
+
+
+@dataclass(frozen=True)
+class PlattCalibrator:
+    """``sigmoid(slope * m)``; no intercept, so the map is odd."""
+
+    slope: float
+
+    def __post_init__(self) -> None:
+        if not math.isfinite(self.slope) or self.slope < 0:
+            raise CalibrationError("a Platt slope must be finite and non-negative")
+
+    @property
+    def method(self) -> str:
+        return PLATT
+
+    def probability(self, margin: float) -> float:
+        return sigmoid(self.slope * margin)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"method": PLATT, "slope": float(self.slope).hex()}
+
+
+@dataclass(frozen=True)
+class IsotonicCalibrator:
+    """Monotone ``h`` on ``|m|`` given by knots ``(|m|, p)``; ``h(0) = 0.5``.
+
+    Linear between knots and flat beyond the last one; ``p(m) = h(m)`` for
+    ``m >= 0`` and ``1 - h(-m)`` for ``m < 0``.
+    """
+
+    knots: tuple[tuple[float, float], ...]
+
+    def __post_init__(self) -> None:
+        if not self.knots or self.knots[0] != (0.0, 0.5):
+            raise CalibrationError("isotonic knots must start at (0, 0.5)")
+        for (a, p), (b, q) in zip(self.knots, self.knots[1:]):
+            if not b > a or not q >= p:
+                raise CalibrationError("isotonic knots must increase")
+        for a, p in self.knots:
+            if not (math.isfinite(a) and math.isfinite(p) and 0.5 <= p < 1):
+                raise CalibrationError("isotonic values must lie in [0.5, 1)")
+
+    @property
+    def method(self) -> str:
+        return ISOTONIC
+
+    def _half(self, magnitude: float) -> float:
+        positions = [a for a, _ in self.knots]
+        index = bisect_right(positions, magnitude) - 1
+        if index >= len(self.knots) - 1:
+            return self.knots[-1][1]
+        (a, p), (b, q) = self.knots[index], self.knots[index + 1]
+        return p + (q - p) * (magnitude - a) / (b - a)
+
+    def probability(self, margin: float) -> float:
+        if margin >= 0:
+            return self._half(margin)
+        return 1 - self._half(-margin)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "method": ISOTONIC,
+            "knots": [[float(a).hex(), float(p).hex()] for a, p in self.knots],
+        }
+
+
+def calibrator_from_dict(data: Mapping[str, Any]) -> Calibrator:
+    """Rebuild a stored calibrator; ``CalibrationError`` on anything malformed."""
+    if not isinstance(data, Mapping):
+        raise CalibrationError("a stored calibrator must be an object")
+    method = data.get("method")
+    try:
+        if method == IDENTITY and set(data) == {"method"}:
+            return IdentityCalibrator()
+        if method == PLATT and set(data) == {"method", "slope"}:
+            return PlattCalibrator(_finite(float.fromhex(data["slope"])))
+        if method == ISOTONIC and set(data) == {"method", "knots"}:
+            knots = data["knots"]
+            if not isinstance(knots, list):
+                raise CalibrationError("isotonic knots must be a list")
+            pairs = []
+            for item in knots:
+                if not isinstance(item, list) or len(item) != 2:
+                    raise CalibrationError("an isotonic knot is a pair")
+                pairs.append((_finite(float.fromhex(item[0])), _finite(float.fromhex(item[1]))))
+            return IsotonicCalibrator(tuple(pairs))
+    except (TypeError, ValueError, OverflowError) as exc:
+        if isinstance(exc, CalibrationError):
+            raise
+        raise CalibrationError(f"malformed calibrator: {exc}") from exc
+    raise CalibrationError(f"unknown or malformed calibrator {method!r}")
+
+
+def calibrator_digest(calibrator: Calibrator) -> str:
+    return digest_json(calibrator.to_dict())
+
+
+# --- fitting ---------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class CalibrationConfig:
+    """Methods compared against the identity and their evidence requirements.
+
+    ``min_rows`` scored out-of-fold rows (every tuning season but the first)
+    are needed to calibrate at all; isotonic is compared only when the first
+    out-of-fold season, the smallest set it is ever fitted on, has
+    ``isotonic_min_rows`` rows. ``floor`` bounds isotonic probabilities away
+    from 0 and 1.
+    """
+
+    methods: tuple[str, ...] = METHODS
+    default_method: str = PLATT
+    min_rows: int = 200
+    isotonic_min_rows: int = 500
+    min_z: float = 1.0
+    floor: float = 1e-3
+    iterations: int = 100
+
+    def __post_init__(self) -> None:
+        if (
+            not self.methods
+            or len(set(self.methods)) != len(self.methods)
+            or not set(self.methods) <= set(METHODS)
+            or self.default_method not in self.methods
+            or self.min_rows < 1
+            or self.isotonic_min_rows < 1
+            or not math.isfinite(self.min_z)
+            or self.min_z < 0
+            or not 0 < self.floor < 0.5
+            or self.iterations < 1
+        ):
+            raise ValueError("invalid calibration configuration")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "version": CALIBRATION_VERSION,
+            "methods": list(self.methods),
+            "default_method": self.default_method,
+            "min_rows": self.min_rows,
+            "isotonic_min_rows": self.isotonic_min_rows,
+            "min_z": self.min_z,
+            "floor": self.floor,
+            "iterations": self.iterations,
+        }
+
+    @property
+    def digest(self) -> str:
+        return digest_json(self.to_dict())
+
+
+def _platt_loss(slope: float, margins: Sequence[float], outcomes: Sequence[int]) -> float:
+    return math.fsum(_margin_log_loss(slope * m, y) for m, y in zip(margins, outcomes))
+
+
+def fit_platt(
+    margins: Sequence[float], outcomes: Sequence[int], iterations: int = 100
+) -> PlattCalibrator:
+    """Maximum-likelihood slope ``a >= 0`` of ``sigmoid(a * m)``.
+
+    The log loss is convex in ``a``; a non-positive optimum gives ``a = 0``
+    (constant 0.5), the constrained maximum for a monotone map.
+    """
+    if not margins or len(margins) != len(outcomes):
+        raise CalibrationError("Platt scaling needs aligned, non-empty rows")
+    if not any(m != 0 for m in margins):
+        raise CalibrationError("Platt scaling needs a non-zero margin")
+    # Derivative of the loss at a = 0: sum((0.5 - y) * m).
+    if math.fsum((0.5 - y) * m for m, y in zip(margins, outcomes)) >= 0:
+        return PlattCalibrator(0.0)
+    slope = 1.0
+    loss = _platt_loss(slope, margins, outcomes)
+    for _ in range(iterations):
+        probabilities = [sigmoid(slope * m) for m in margins]
+        gradient = math.fsum((p - y) * m for p, y, m in zip(probabilities, outcomes, margins))
+        hessian = math.fsum(p * (1 - p) * m * m for p, m in zip(probabilities, margins))
+        if hessian <= 0 or not math.isfinite(hessian):
+            break
+        step = gradient / hessian
+        candidate = max(0.0, slope - step)
+        candidate_loss = _platt_loss(candidate, margins, outcomes)
+        while candidate_loss > loss and abs(candidate - slope) > 1e-15:
+            candidate = (candidate + slope) / 2
+            candidate_loss = _platt_loss(candidate, margins, outcomes)
+        if abs(candidate - slope) <= 1e-12 * max(1.0, slope):
+            slope = candidate
+            break
+        slope, loss = candidate, candidate_loss
+    return PlattCalibrator(slope)
+
+
+def fit_isotonic(
+    margins: Sequence[float], outcomes: Sequence[int], floor: float = 1e-3
+) -> IsotonicCalibrator:
+    """Odd isotonic calibration: pool-adjacent-violators on the folded rows.
+
+    Each row becomes ``(|m|, z)`` with ``z`` = 1 when the side its margin
+    favoured won (0.5 for a zero margin). Ties in ``|m|`` are pooled first and
+    rows are sorted, so the fit does not depend on row order.
+    """
+    if not margins or len(margins) != len(outcomes):
+        raise CalibrationError("isotonic calibration needs aligned, non-empty rows")
+    folded = sorted(
+        (abs(m), 0.5 if m == 0 else float(y if m > 0 else 1 - y))
+        for m, y in zip(margins, outcomes)
+    )
+    # Blocks: [total z, count, smallest |m|, largest |m|]; equal |m| pooled.
+    blocks: list[list[float]] = []
+    for magnitude, target in folded:
+        if blocks and blocks[-1][3] == magnitude:
+            blocks[-1][0] += target
+            blocks[-1][1] += 1
+        else:
+            blocks.append([target, 1.0, magnitude, magnitude])
+        while len(blocks) > 1 and blocks[-2][0] / blocks[-2][1] >= blocks[-1][0] / blocks[-1][1]:
+            total, count, _, high = blocks.pop()
+            blocks[-1][0] += total
+            blocks[-1][1] += count
+            blocks[-1][3] = high
+    knots: list[tuple[float, float]] = [(0.0, 0.5)]
+    for total, count, low, high in blocks:
+        value = min(max(total / count, 0.5), 1 - floor)
+        for position in (low, high):
+            if position > knots[-1][0]:
+                knots.append((position, max(value, knots[-1][1])))
+    return IsotonicCalibrator(tuple(knots))
+
+
+def fit_calibrator(
+    method: str, margins: Sequence[float], outcomes: Sequence[int], config: CalibrationConfig
+) -> Calibrator:
+    if method == PLATT:
+        return fit_platt(margins, outcomes, config.iterations)
+    if method == ISOTONIC:
+        return fit_isotonic(margins, outcomes, config.floor)
+    raise CalibrationError(f"unknown calibration method {method!r}")
+
+
+# --- forward selection -----------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class CalibrationDecision:
+    """``status`` is ``fitted`` (``method`` kept), ``identity_retained``
+    (forward evidence did not support a map) or a failure in ``FAILURES``.
+
+    ``pre`` and ``post`` score the forward-validated rows uncalibrated and
+    with the calibration chosen and fitted on earlier tuning seasons;
+    ``season_methods`` names the method used for each scored season and
+    ``season_losses`` its mean log loss before and after.
+    """
+
+    status: str
+    method: str | None
+    rows: int
+    gain: float | None = None
+    standard_error: float | None = None
+    season_methods: tuple[tuple[int, str], ...] = ()
+    season_losses: tuple[tuple[int, float, float], ...] = ()
+    method_losses: tuple[tuple[str, float], ...] = ()
+    pre: MetricSummary | None = None
+    post: MetricSummary | None = None
+
+    @property
+    def failed(self) -> bool:
+        return self.status in FAILURES
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "status": self.status,
+            "method": self.method,
+            "rows": self.rows,
+            "gain": self.gain,
+            "standard_error": self.standard_error,
+            "season_methods": [list(item) for item in self.season_methods],
+            "season_losses": [list(item) for item in self.season_losses],
+            "method_losses": [list(item) for item in self.method_losses],
+            "pre": None if self.pre is None else self.pre.to_dict(),
+            "post": None if self.post is None else self.post.to_dict(),
+        }
+
+
+@dataclass(frozen=True)
+class Calibration:
+    """A fitted calibrator with the decision that produced it."""
+
+    calibrator: Calibrator
+    decision: CalibrationDecision
+    config: CalibrationConfig
+
+    @property
+    def version(self) -> str:
+        """``margin_calibration/1:<method>:<status>:rows=<n>:<digest>``; the
+        digest covers the calibrator's exact parameters."""
+        return calibration_version(self.calibrator, self.decision.status, self.decision.rows)
+
+
+def calibration_version(calibrator: Calibrator, status: str, rows: int) -> str:
+    return (
+        f"{CALIBRATION_VERSION}:{calibrator.method}:{status}:rows={rows}"
+        f":{calibrator_digest(calibrator)[:16]}"
+    )
+
+
+def _select_label(
+    grid: Mapping[str, Sequence[float]], outcomes: Sequence[int], rows: Sequence[int]
+) -> str:
+    """The grid label with the lowest log loss on ``rows`` (earlier entry on ties)."""
+    label, best = "", math.inf
+    for candidate, margins in grid.items():
+        loss = math.fsum(_margin_log_loss(margins[i], outcomes[i]) for i in rows)
+        if loss < best:
+            label, best = candidate, loss
+    return label
+
+
+def _best(methods: Sequence[str], losses: Mapping[str, Sequence[float]]) -> str:
+    """The method with the lowest total forward loss (earlier entry on ties)."""
+    totals = [math.fsum(losses[method]) for method in methods]
+    return methods[totals.index(min(totals))]
+
+
+def _summary(
+    probabilities: Sequence[float], outcomes: Sequence[int], seasons: Sequence[int]
+) -> MetricSummary:
+    return summarize(
+        probabilities,
+        outcomes,
+        [str(season) for season in seasons],
+        bins=10,
+        replicates=0,
+        seed=0,
+        min_matches=0,
+    )
+
+
+def select_calibration(
+    seasons: Sequence[int],
+    outcomes: Sequence[int],
+    grid: Mapping[str, Sequence[float]],
+    final_label: str,
+    config: CalibrationConfig = CalibrationConfig(),
+    *,
+    known: Mapping[int, Collection[int]] | None = None,
+) -> Calibration | CalibrationDecision:
+    """Choose and fit a calibration forward only; see the module docstring.
+
+    ``grid`` maps each grid label to its out-of-fold margins, aligned with
+    ``seasons`` and ``outcomes``; ``final_label`` is the label the refitted
+    model uses. ``known`` maps a scored season to the row indices whose
+    results were released before it started; only those earlier rows choose
+    its grid label, method and calibrator (a late final published after the
+    cutoff is not yet known). Without it every earlier-season row counts.
+    Returns a ``Calibration`` or, when calibration cannot be validated at
+    all, a failed ``CalibrationDecision``.
+    """
+    if not grid or final_label not in grid:
+        return CalibrationDecision("untuned_model", None, 0)
+    if any(len(margins) != len(seasons) for margins in grid.values()) or len(outcomes) != len(
+        seasons
+    ):
+        raise CalibrationError("out-of-fold margins, seasons and outcomes must align")
+    ordered = sorted(set(seasons))
+    if len(ordered) < 2:
+        return CalibrationDecision("insufficient_seasons", None, 0)
+    scored = [i for i, season in enumerate(seasons) if season > ordered[0]]
+    if len(scored) < config.min_rows:
+        return CalibrationDecision("insufficient_rows", None, len(scored))
+    first_rows = len(seasons) - len(scored)
+    methods = tuple(
+        method
+        for method in config.methods
+        if method != ISOTONIC or first_rows >= config.isotonic_min_rows
+    )
+    default = config.default_method if config.default_method in methods else methods[0]
+    losses: dict[str, list[float]] = {method: [] for method in methods}
+    probabilities: dict[str, list[float]] = {method: [] for method in methods}
+    identity_losses: list[float] = []
+    identity_probabilities: list[float] = []
+    procedure_losses: list[float] = []
+    procedure_probabilities: list[float] = []
+    held_outcomes: list[int] = []
+    held_seasons: list[int] = []
+    held_rows: list[int] = []
+    season_methods: list[tuple[int, str]] = []
+    season_losses: list[tuple[int, float, float]] = []
+    for season in ordered[1:]:
+        allowed = None if known is None else set(known.get(season, ()))
+        earlier = [
+            i
+            for i, item in enumerate(seasons)
+            if item < season and (allowed is None or i in allowed)
+        ]
+        held = [i for i, item in enumerate(seasons) if item == season]
+        if not earlier:
+            return CalibrationDecision("insufficient_rows", None, len(scored))
+        # Method for this season: lowest forward loss on earlier scored rows
+        # whose results were known by its cutoff.
+        evidence = [k for k, row in enumerate(held_rows) if allowed is None or row in allowed]
+        chosen = (
+            _best(methods, {method: [losses[method][k] for k in evidence] for method in methods})
+            if evidence
+            else default
+        )
+        label = _select_label(grid, outcomes, earlier)
+        margins = grid[label]
+        for method in methods:
+            fitted = fit_calibrator(
+                method, [margins[i] for i in earlier], [outcomes[i] for i in earlier], config
+            )
+            for i in held:
+                p = fitted.probability(margins[i])
+                probabilities[method].append(p)
+                losses[method].append(probability_log_loss(p, outcomes[i]))
+        start = len(identity_losses)
+        for i in held:
+            identity_probabilities.append(sigmoid(margins[i]))
+            identity_losses.append(_margin_log_loss(margins[i], outcomes[i]))
+            held_outcomes.append(outcomes[i])
+            held_seasons.append(season)
+            held_rows.append(i)
+        procedure_losses.extend(losses[chosen][start:])
+        procedure_probabilities.extend(probabilities[chosen][start:])
+        season_methods.append((season, chosen))
+        season_losses.append(
+            (
+                season,
+                math.fsum(identity_losses[start:]) / len(held),
+                math.fsum(procedure_losses[start:]) / len(held),
+            )
+        )
+    gains = [base - own for base, own in zip(identity_losses, procedure_losses)]
+    mean = math.fsum(gains) / len(gains)
+    variance = math.fsum((gain - mean) ** 2 for gain in gains) / max(1, len(gains) - 1)
+    error = math.sqrt(variance / len(gains))
+    method_losses = tuple(
+        (method, math.fsum(losses[method]) / len(gains)) for method in methods
+    )
+    pre = _summary(identity_probabilities, held_outcomes, held_seasons)
+    post = _summary(procedure_probabilities, held_outcomes, held_seasons)
+    if mean > config.min_z * error:
+        final = _best(methods, losses)
+        margins = grid[final_label]
+        calibrator: Calibrator = fit_calibrator(final, margins, outcomes, config)
+        status = "fitted"
+    else:
+        final = IDENTITY
+        calibrator = IdentityCalibrator()
+        status = "identity_retained"
+    decision = CalibrationDecision(
+        status,
+        final,
+        len(gains),
+        mean,
+        error,
+        tuple(season_methods),
+        tuple(season_losses),
+        method_losses,
+        pre,
+        post,
+    )
+    return Calibration(calibrator, decision, config)

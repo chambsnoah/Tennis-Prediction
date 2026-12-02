@@ -7,12 +7,19 @@ candidate sees the same folds. Neither adds evaluation logic of its own, so
 every harness rule (data gate, as-of inputs, holdout guard, symmetry check,
 thresholds and ledger) applies. ``baseline_comparison`` reads a report and
 compares each candidate with each baseline by log loss and Brier score on the
-matches both predicted; pool results never enter it.
+matches both predicted; pool results never enter it. ``calibration_comparison``
+reports each calibrated candidate before and after calibration (log loss,
+Brier, ECE, calibration-in-the-large and the reliability curve) on the matches
+both versions predicted. ``release_decision`` releases a candidate only when
+it beats the stronger baseline by more than ``min_z`` event-clustered standard
+errors on development folds; otherwise the stronger baseline stays selected.
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import date, datetime
+import math
 from typing import Any, Mapping, Sequence
 
 from tennis_api.evaluation.baselines import RankingBaselineFactory
@@ -25,7 +32,7 @@ from tennis_api.evaluation.harness import (
     ProviderSlots,
     evaluate_development,
 )
-from tennis_api.evaluation.metrics import brier_score, log_loss
+from tennis_api.evaluation.metrics import EPSILON, brier_score, log_loss, summarize
 from tennis_api.evaluation.registry import EvaluationLedger, EvaluationThresholds
 
 BASELINE_NAMES = ("ranking_baseline", "elo", "surface_elo")
@@ -141,3 +148,184 @@ def baseline_comparison(
                     "brier_difference": scores["brier"] - scores["baseline_brier"],
                 }
     return result
+
+
+def _by_provider(report: EvaluationReport) -> dict[str, dict[str, dict[str, tuple[float, int]]]]:
+    """Per fold and provider: match ID to (probability, outcome)."""
+    return {
+        fold.fold.name: {
+            item.provider: {match_id: (p, outcome) for match_id, p, outcome in item.predictions}
+            for item in fold.providers
+        }
+        for fold in report.folds
+    }
+
+
+def calibration_comparison(
+    report: EvaluationReport, pairs: Mapping[str, str], *, bins: int = 10
+) -> dict[str, dict[str, dict[str, Any]]]:
+    """Pre/post calibration metrics per fold.
+
+    ``pairs`` maps each calibrated provider to its uncalibrated twin (same
+    factory settings without calibration) in the same report. On the matches
+    both predicted, ``before`` and ``after`` give log loss, Brier score,
+    accuracy, ECE, calibration-in-the-large and the reliability curve, and
+    ``calibration_versions`` lists the calibrated provider's versions.
+    """
+    versions = {
+        (fold.fold.name, item.provider): list(item.calibration_versions)
+        for fold in report.folds
+        for item in fold.providers
+    }
+    result: dict[str, dict[str, dict[str, Any]]] = {}
+    for fold, providers in _by_provider(report).items():
+        entries = result.setdefault(fold, {})
+        for calibrated, raw in pairs.items():
+            after, before = providers.get(calibrated, {}), providers.get(raw, {})
+            shared = sorted(set(after) & set(before))
+            outcomes = [after[match_id][1] for match_id in shared]
+
+            def scored(predictions: Mapping[str, tuple[float, int]]) -> dict[str, Any]:
+                return summarize(
+                    [predictions[match_id][0] for match_id in shared],
+                    outcomes,
+                    shared,
+                    bins=bins,
+                    replicates=0,
+                    seed=0,
+                    min_matches=0,
+                ).to_dict()
+
+            entries[calibrated] = {
+                "uncalibrated": raw,
+                "shared": len(shared),
+                "calibration_versions": versions.get((fold, calibrated), []),
+                "before": scored(before),
+                "after": scored(after),
+            }
+    return result
+
+
+@dataclass(frozen=True)
+class ReleaseDecision:
+    """``selected`` is the candidate when ``released``, else the stronger
+    baseline. ``improvement`` is the mean per-match log-loss gain of the
+    candidate over that baseline (positive favours the candidate) on matches
+    the candidate and every baseline predicted, with an event-clustered
+    standard error."""
+
+    candidate: str
+    selected: str
+    released: bool
+    reason: str
+    stronger_baseline: str | None
+    matches: int
+    events: int
+    improvement: float | None
+    standard_error: float | None
+    log_losses: Mapping[str, float]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "candidate": self.candidate,
+            "selected": self.selected,
+            "released": self.released,
+            "reason": self.reason,
+            "stronger_baseline": self.stronger_baseline,
+            "matches": self.matches,
+            "events": self.events,
+            "improvement": self.improvement,
+            "standard_error": self.standard_error,
+            "log_losses": dict(sorted(self.log_losses.items())),
+        }
+
+
+def _loss(probability: float, outcome: int) -> float:
+    observed = probability if outcome else 1 - probability
+    return -math.log(max(observed, EPSILON))
+
+
+def release_decision(
+    report: EvaluationReport,
+    dataset: EvaluationDataset,
+    candidate: str,
+    baselines: Sequence[str] = BASELINE_NAMES,
+    *,
+    min_z: float = 1.0,
+    min_matches: int = 200,
+) -> ReleaseDecision:
+    """Release ``candidate`` only on development evidence of improvement.
+
+    Every fold of a development ``report`` (never a holdout run) contributes
+    the matches the candidate and every baseline predicted. The stronger
+    baseline is the one with the lowest pooled log loss there. The candidate
+    is released only with at least ``min_matches`` such matches and a mean
+    per-match gain over that baseline more than ``min_z`` standard errors
+    above zero, the standard error clustered by event (matches of one event
+    share a draw and conditions). Otherwise the stronger baseline stays
+    selected; ML is never promoted by default. ``dataset`` must be the one
+    the report was run on; it supplies each match's event.
+    """
+    if report.kind != "development":
+        raise ValueError("release decisions use development reports only, never the holdout")
+    if report.lineage.get("dataset_digest") != dataset.digest:
+        raise ValueError("the dataset is not the one the report was run on")
+    if not baselines or candidate in baselines or not math.isfinite(min_z) or min_z < 0:
+        raise ValueError("invalid release decision request")
+    events = {str(match.match_id): str(match.event_id) for match in dataset.matches}
+    rows: list[tuple[str, int, float, dict[str, float]]] = []
+    for fold, providers in sorted(_by_provider(report).items()):
+        own = providers.get(candidate, {})
+        references = [providers.get(name, {}) for name in baselines]
+        for match_id in sorted(set(own).intersection(*references)):
+            probability, outcome = own[match_id]
+            rows.append(
+                (
+                    f"{fold}:{events[match_id]}",
+                    outcome,
+                    _loss(probability, outcome),
+                    {
+                        name: _loss(reference[match_id][0], outcome)
+                        for name, reference in zip(baselines, references)
+                    },
+                )
+            )
+    if not rows:
+        return ReleaseDecision(
+            candidate, baselines[0], False, "no_shared_matches", None, 0, 0, None, None, {}
+        )
+    losses = {
+        name: math.fsum(row[3][name] for row in rows) / len(rows) for name in baselines
+    }
+    losses[candidate] = math.fsum(row[2] for row in rows) / len(rows)
+    stronger = min(baselines, key=lambda name: (losses[name], baselines.index(name)))
+    gains = [row[3][stronger] - row[2] for row in rows]
+    mean = math.fsum(gains) / len(gains)
+    clusters: dict[str, float] = {}
+    for row, gain in zip(rows, gains):
+        clusters[row[0]] = clusters.get(row[0], 0.0) + gain - mean
+    count = len(clusters)
+    error = (
+        math.sqrt(math.fsum(total**2 for total in clusters.values()) * count / (count - 1))
+        / len(gains)
+        if count > 1
+        else math.inf
+    )
+    if len(rows) < min_matches:
+        released, reason = False, "insufficient_matches"
+    elif mean > min_z * error:
+        released, reason = True, "improvement_established"
+    else:
+        released, reason = False, "improvement_not_established"
+    return ReleaseDecision(
+        candidate,
+        candidate if released else stronger,
+        released,
+        reason,
+        stronger,
+        len(rows),
+        count,
+        mean,
+        error,
+        losses,
+    )

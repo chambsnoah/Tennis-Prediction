@@ -5,11 +5,19 @@ season folds with as-of inputs, scores them with proper scoring rules and
 guards the frozen holdout. ``features`` builds deterministic as-of player and
 match features; ``candidates`` trains the logistic candidate and the gated
 blend on them, and ``boosted`` (needs the ``ml`` extra, imported separately)
-the XGBoost candidate. Real datasets are refused while the historical
+the XGBoost candidate; ``calibration`` fits swap-exact calibrators on their
+in-window out-of-fold margins. Real datasets are refused while the historical
 source policy's gates are blocked; tests and the smoke run use synthetic data.
 """
 
 from tennis_api.evaluation.baselines import RankingBaselineFactory
+from tennis_api.evaluation.calibration import (
+    Calibration,
+    CalibrationConfig,
+    CalibrationDecision,
+    CalibrationError,
+    select_calibration,
+)
 from tennis_api.evaluation.candidates import (
     ArtifactCorrupt,
     ArtifactError,
@@ -69,10 +77,13 @@ from tennis_api.evaluation.registry import (
 )
 from tennis_api.evaluation.reports import (
     BASELINE_NAMES,
+    ReleaseDecision,
     baseline_comparison,
     baseline_slots,
+    calibration_comparison,
     evaluate_baselines,
     evaluate_candidates,
+    release_decision,
 )
 
 __all__ = [
@@ -85,6 +96,10 @@ __all__ = [
     "BASELINE_NAMES",
     "BlendConfig",
     "BlendFactory",
+    "Calibration",
+    "CalibrationConfig",
+    "CalibrationDecision",
+    "CalibrationError",
     "CandidateUnavailable",
     "DataGateBlocked",
     "DatasetOrigin",
@@ -113,12 +128,14 @@ __all__ = [
     "ProviderSlots",
     "RankingBaselineFactory",
     "Registration",
+    "ReleaseDecision",
     "SeasonSplits",
     "TrainingWindow",
     "TuningConfig",
     "baseline_comparison",
     "baseline_slots",
     "blend_gate",
+    "calibration_comparison",
     "candidate_configs",
     "development_folds",
     "evaluate_baselines",
@@ -130,6 +147,8 @@ __all__ = [
     "holdout_fold",
     "holdout_key",
     "load_artifact",
+    "release_decision",
     "require_data_permission",
     "save_artifact",
+    "select_calibration",
 ]

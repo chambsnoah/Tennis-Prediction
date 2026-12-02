@@ -30,9 +30,11 @@ from tennis_api.evaluation.candidates import (
     CandidateUnavailable,
     DesignRow,
     TuningConfig,
+    calibration_dict,
     fit_candidate,
     register_model_loader,
 )
+from tennis_api.evaluation.calibration import CalibrationConfig
 from tennis_api.evaluation.data import digest_json
 from tennis_api.evaluation.features import FeatureConfig
 from tennis_api.evaluation.harness import TrainingWindow
@@ -69,6 +71,7 @@ class BoostedConfig:
     min_child_weight: float = 5.0
     reg_lambda: float = 1.0
     seed: int = 0
+    calibration: CalibrationConfig | None = None
 
     def __post_init__(self) -> None:
         integers = (*self.depth_grid, *self.rounds_grid, self.default_depth, self.default_rounds)
@@ -90,6 +93,7 @@ class BoostedConfig:
             "features": self.features.to_dict(),
             "tuning": self.tuning.to_dict(),
             **self.booster_dict(),
+            **calibration_dict(self.calibration),
         }
 
     def booster_dict(self) -> dict[str, Any]:
@@ -281,4 +285,12 @@ class BoostedTreeFactory:
 
     def fit(self, window: TrainingWindow) -> CandidateProvider:
         _require_ml()
-        return fit_candidate(self.learner, window, self.config.features, self.config.tuning)
+        config = self.config
+        return fit_candidate(
+            self.learner,
+            window,
+            config.features,
+            config.tuning,
+            config.calibration,
+            self.config_digest,
+        )

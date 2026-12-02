@@ -481,7 +481,7 @@ def test_untrained_candidates_are_gaps_in_the_report(dataset, policy):
 def test_missing_ml_extra_fails_explicitly(monkeypatch, window, tmp_path, recorded):
     factories, _ = recorded
     path = tmp_path / "boosted.json"
-    save_artifact(factories["boosted_tree"].providers["validation-2023"], path)
+    save_artifact(factories["boosted_tree"].providers["validation-2023"], path, code_version="test")
     monkeypatch.setattr(boosted, "_MISSING", ImportError("simulated missing xgboost"))
     with pytest.raises(CandidateUnavailable, match="ml extra"):
         BoostedTreeFactory(config=QUICK_BOOSTED).fit(window)
@@ -497,7 +497,7 @@ def test_artifacts_round_trip_to_identical_predictions(recorded, tmp_path, name)
     factories, _ = recorded
     provider = factories[name].providers["validation-2023"]
     path = tmp_path / f"{name}.json"
-    digest = save_artifact(provider, path)
+    digest = save_artifact(provider, path, code_version="test")
     loaded = load_artifact(path, provider.features)
     assert json.loads(path.read_text())["sha256"] == digest
     assert loaded.model_version == provider.model_version
@@ -518,7 +518,7 @@ def _saved(recorded, tmp_path, name="logistic"):
     factories, _ = recorded
     provider = factories[name].providers["validation-2023"]
     path = tmp_path / f"{name}.json"
-    save_artifact(provider, path)
+    save_artifact(provider, path, code_version="test")
     return provider, path, json.loads(path.read_text())
 
 
@@ -662,7 +662,7 @@ def test_untrained_or_declining_candidates_cannot_be_saved(recorded, empty_windo
         factories["blend"].providers["validation-2023"],
     ):
         with pytest.raises(ArtifactUntrained):
-            save_artifact(provider, tmp_path / "never.json")
+            save_artifact(provider, tmp_path / "never.json", code_version="test")
         assert not (tmp_path / "never.json").exists()
 
 
@@ -1136,7 +1136,7 @@ def test_candidates_refuse_matches_they_were_trained_on(recorded, tmp_path):
     with pytest.raises(PredictionUnavailable, match="target_in_training_data"):
         provider.predict(replace(context, target_match_id=trained_on))
     path = tmp_path / "logistic.json"
-    save_artifact(provider, path)
+    save_artifact(provider, path, code_version="test")
     loaded = load_artifact(path, provider.features)
     assert loaded.training_matches == provider.training_matches
     with pytest.raises(PredictionUnavailable, match="target_in_training_data"):

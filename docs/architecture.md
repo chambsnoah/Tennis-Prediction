@@ -576,10 +576,11 @@ substitutes one of its learners.
 prediction (`untrained_candidate`) instead of answering 0.5.
 `BoostedTreeFactory.fit` raises `CandidateUnavailable` when NumPy or XGBoost
 is missing. Nothing falls back to a ranking or Elo default.
-`save_artifact` writes a checksummed JSON file with the model, the fitted
-preprocessor, the feature configuration digest, the exact Elo settings
-(floats as hex, so infinite shrinkage survives and nothing is rounded), the
-training cutoff and the training match IDs; it
+`save_artifact(provider, path, code_version=...)` writes a checksummed JSON
+file with the model, the fitted preprocessor, the feature configuration
+digest, the exact Elo settings (floats as hex, so infinite shrinkage survives
+and nothing is rounded), the training cutoff, the training match IDs, the
+calibration and the lineage described under "Calibration and Artifacts"; it
 refuses an untrained or declining candidate (`ArtifactUntrained`).
 `load_artifact(path, features)` raises `ArtifactMissing` for an absent file,
 `ArtifactCorrupt` for an unreadable, malformed or tampered one (checksum,
@@ -588,7 +589,7 @@ schema, widths, non-finite values, unknown model kind, unreadable booster),
 `ArtifactMismatch` when its preprocessor, feature configuration or Elo
 parameters differ from the supplied feature state, or when that state's clock
 precedes the artifact's recorded training cutoff (so a restored model never
-predicts matches it was fitted on). Every candidate, fitted or restored,
+predicts matches it was fitted on), and for the lineage checks below. Every candidate, fitted or restored,
 declines a context whose target is one of its training matches
 (`target_in_training_data`). Overflowing numbers are `ArtifactCorrupt`. A boosted artifact needs
 the `ml` extra to load (`CandidateUnavailable`).
@@ -625,6 +626,124 @@ dominated learners, and scoring each season without its own or later
 outcomes; and every artifact error. On this data the
 gate drops the blend. Real-data candidate reports, and any blend decision on
 real data, wait on historical ingestion and its gates.
+
+### Calibration and Artifacts
+
+`tennis_api.evaluation.calibration` (pure Python, strict mypy) calibrates a
+candidate's margin. `LogisticConfig` and `BoostedConfig` take
+`calibration=CalibrationConfig()`; without it a candidate stays uncalibrated
+and answers `calibration_version=None`. Run a calibrated factory under its
+own name (for example `logistic_calibrated`) next to the uncalibrated one, so
+one report scores both on identical folds. The blend is not calibrated.
+
+**Swap-exact maps.** Every map is odd in the margin, so a swapped context
+still gets the complement:
+
+| Method | Map |
+| --- | --- |
+| `identity` | `sigmoid(m)` |
+| `platt` | `sigmoid(a * m)` with `a >= 0` and no intercept. Beta calibration restricted to swap symmetry (equal exponents, no offset) is this map, so it is not a separate method. |
+| `isotonic` | Pool-adjacent-violators of "the side the margin favoured won" on `abs(m)`, clamped to `[0.5, 1 - floor]` and anchored at `h(0) = 0.5`; `p(m) = h(m)` for `m >= 0`, `1 - h(-m)` otherwise. For an odd map this is the least-squares fit over both orientations of every row. |
+
+Fits sort or exactly sum their rows, so record order never changes a
+calibrator.
+
+**Fitting inside the window.** Calibration reads only the tuning
+out-of-fold margins: each tuning season's margins for every grid setting,
+from models fitted on earlier seasons with that split's Elo and preprocessor
+(see "Tuning inside the window"). The evaluation season, holdout and shadow
+are never read. `select_calibration` validates forward, like the blend gate.
+Each tuning season after the first is scored with the grid setting, the
+fitted calibrator and the method all chosen or fitted on earlier tuning
+seasons. Only their rows whose results were released before the scored
+season started count (the rows its split trained on), so a late final
+published after that cutoff is not yet known. The method for the first scored season is `default_method`
+(`platt`); later seasons use the method with the lowest forward log loss so
+far. Isotonic is compared only when the first out-of-fold season has
+`isotonic_min_rows` (500) rows. A fitted map is kept only when its mean
+per-row log-loss gain over the identity is more than `min_z` (1) standard
+errors above zero. The final method is then the one with the lowest forward
+log loss, refitted on every out-of-fold row with the final grid setting.
+Otherwise the identity is kept and says so:
+`margin_calibration/1:identity:identity_retained:rows=<n>:<digest>`. A
+fitted map reads `margin_calibration/1:platt:fitted:rows=<n>:<digest>`. The
+digest covers its exact parameters. The decision records the forward log
+loss and ECE before and after (`pre`, `post`), and each scored season's
+method and losses. The out-of-fold models are fitted on fewer seasons than
+the final model, so the map is an estimate for it, not a guarantee.
+
+**Explicit failures.** With fewer than two tuning seasons, fewer than
+`min_rows` (200) scored rows, or an untuned model, a calibrated candidate
+declines every prediction (`calibration_insufficient_seasons`,
+`calibration_insufficient_rows`, `calibration_untuned_model`). It never
+answers with the uncalibrated probability, and it cannot be saved.
+
+**Reports.** `calibration_comparison(report, {calibrated: uncalibrated})`
+gives each fold's log loss, Brier score, ECE, calibration-in-the-large and
+reliability curve before and after calibration on the matches both
+predicted. `release_decision(report, dataset, candidate)` reads a
+development report only (a holdout report is refused). On the matches the
+candidate and every baseline predicted, the stronger baseline is the one with
+the lowest pooled log loss. The candidate is released only with at least
+`min_matches` (200) such matches and a mean per-match gain over that baseline
+more than `min_z` (1) standard errors above zero, clustered by event.
+Otherwise `selected` stays the stronger baseline; nothing promotes a
+candidate by default.
+
+**Artifacts.** Schema `match_candidate_artifact/2` adds two records to the
+payload. `calibration` holds the calibrator, its configuration, status, rows,
+version and forward decision, or `null` for an uncalibrated candidate.
+`lineage` holds:
+
+- the fold and window cutoff;
+- the seed;
+- the training-data digest (an order-independent SHA-256 of every window
+  record);
+- the cutoff policy and the factory's configuration digest;
+- the caller's `code_version`;
+- the schema versions (artifact, features, calibration, harness);
+- the Python version;
+- the installed versions of the packages the model needs (NumPy and XGBoost
+  for a tree).
+
+Nothing time-dependent is stored, so equal inputs give an equal digest.
+`load_artifact` raises:
+
+- `ArtifactCorrupt` for a missing, malformed or inconsistent calibration
+  record or lineage (an unknown method, a negative or non-finite slope,
+  decreasing knots, a version that does not match the calibrator, or an
+  identity labelled `fitted`);
+- `ArtifactMismatch` for other schema versions, another cutoff policy, or
+  package versions that differ from those installed.
+
+Callers can also bind more:
+
+- `expected_digest`, the trust boundary: the model registry's
+  `artifact_sha256`. Any other file, even a re-signed one, mismatches.
+- `calibration`, a configuration or `None` for an uncalibrated candidate.
+  An artifact calibrated otherwise, or not at all, mismatches.
+- `code_version` and the training `window`.
+
+All of these raise `ArtifactMismatch`.
+
+Tests on synthetic data with statistics cover:
+
+- calibrators that are odd and monotone, and independent of row order;
+- each scored season using only earlier outcomes and grid choices;
+- evaluation-season and later outcomes leaving every fold's calibration
+  unchanged, and shuffled records giving identical reports;
+- exact complements after calibration through the harness symmetry check;
+- explicit declines without evidence;
+- reproducible digests, round trips to identical predictions, and every
+  missing, corrupt or mismatched calibration and lineage error;
+- release decisions that leave the stronger baseline selected.
+
+On those folds the gate keeps the identity for the logistic and boosted
+candidates, and fits Platt scaling to a deliberately overconfident learner
+(the logistic margin times four). That more than halves its ECE. This shows
+the procedure works on invented data; it promises nothing on real matches.
+Calibrated real-data reports and any release decision on real data wait on
+historical ingestion and its gates.
 
 ## Local App and Services
 
