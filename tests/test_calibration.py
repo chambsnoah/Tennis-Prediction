@@ -260,16 +260,30 @@ def _fitted_maps():
 
 
 def test_every_calibrator_is_an_odd_monotone_map():
-    grid = [step / 8 for step in range(-120, 121)]
+    grid = [step / 8 for step in range(-400, 401)]
     for calibrator in _fitted_maps():
         values = [calibrator.probability(margin) for margin in grid]
         assert values == sorted(values)
         assert calibrator.probability(0.0) == calibrator.probability(-0.0) == 0.5
         for margin in grid:
-            total = calibrator.probability(margin) + calibrator.probability(-margin)
-            if calibrator.method == "isotonic":
-                assert calibrator.probability(-margin) == 1 - calibrator.probability(margin)
-            assert abs(total - 1) <= 1e-15
+            # Exact complements, also where probabilities saturate (|m| = 50).
+            assert calibrator.probability(-margin) == 1 - calibrator.probability(margin)
+            assert calibrator.probability(margin) == 1 - calibrator.probability(-margin)
+
+
+def test_platt_leaves_saturation_and_refuses_separable_margins():
+    fitted = cal.fit_platt([40.0, 40.0, 40.0], [1, 1, 0])
+    assert fitted.slope == pytest.approx(math.log(2) / 40, rel=1e-12)
+    assert fitted.probability(40.0) == pytest.approx(2 / 3, rel=1e-12)
+    with pytest.raises(cal.CalibrationError, match="separable"):
+        cal.fit_platt([1.0, -2.0, 3.0], [1, 0, 1])
+
+
+def test_isotonic_pools_equal_margins_before_merging_blocks():
+    fitted = cal.fit_isotonic([1.0, 1.0, 2.0, 2.0, 2.0], [0, 1, 0, 1, 1])
+    assert fitted.probability(1.0) == 0.5
+    assert fitted.probability(2.0) == pytest.approx(2 / 3)
+    assert fitted.probability(-2.0) == 1 - fitted.probability(2.0)
 
 
 def test_platt_recovers_the_slope_and_never_inverts_the_margin():
@@ -337,6 +351,7 @@ def test_stored_calibrators_round_trip_and_reject_malformed_records():
         {"min_z": -1.0},
         {"min_z": math.nan},
         {"floor": 0.5},
+        {"floor": 1e-20},  # 1 - floor rounds to one
         {"iterations": 0},
     ],
 )
@@ -361,10 +376,11 @@ def test_overconfident_margins_are_calibrated_and_ece_improves():
 def test_calibrated_margins_keep_the_identity_without_harming_ece():
     rows = _margins(random.Random(7), 600, 1.0)
     result = _select(rows)
+    assert result.decision.status == "identity_retained"
+    assert result.decision.gain <= result.decision.standard_error
+    assert isinstance(result.calibrator, cal.IdentityCalibrator)
+    assert result.version.startswith("margin_calibration/1:identity:identity_retained:")
     assert result.decision.post.ece <= result.decision.pre.ece + 0.01
-    if result.decision.status == "identity_retained":
-        assert isinstance(result.calibrator, cal.IdentityCalibrator)
-        assert result.version.startswith("margin_calibration/1:identity:identity_retained:")
 
 
 def test_isotonic_is_compared_only_where_samples_permit():
@@ -372,6 +388,33 @@ def test_isotonic_is_compared_only_where_samples_permit():
     assert dict(_select(rows).decision.method_losses).keys() == {"platt"}  # 300 < 500
     allowed = _select(rows, CalibrationConfig(isotonic_min_rows=300))
     assert dict(allowed.decision.method_losses).keys() == {"platt", "isotonic"}
+    # Counted on the rows each fit can use: one 2020 result released late
+    # leaves 299 known rows for the 2021 fit.
+    seasons = [row[0] for row in rows]
+    known = {
+        2021: [i for i, season in enumerate(seasons) if season == 2020][1:],
+        2022: [i for i, season in enumerate(seasons) if season < 2022],
+    }
+    late = select_calibration(
+        seasons,
+        [row[1] for row in rows],
+        {"main": [row[2] for row in rows]},
+        "main",
+        CalibrationConfig(isotonic_min_rows=300),
+        known=known,
+    )
+    assert dict(late.decision.method_losses).keys() == {"platt"}
+
+
+def test_no_method_that_can_be_fitted_is_an_explicit_failure():
+    rows = _margins(random.Random(15), 300, 3.0)
+    isotonic_only = CalibrationConfig(methods=("isotonic",), default_method="isotonic")
+    decision = _select(rows, isotonic_only)  # 300 known rows < 500
+    assert isinstance(decision, CalibrationDecision)
+    assert decision.failed and decision.status == "no_valid_method"
+    zero = [(season, outcome, 0.0) for season, outcome, _ in rows]
+    decision = _select(zero, CalibrationConfig(methods=("platt",)))
+    assert decision.failed and decision.status == "no_valid_method"
 
 
 def test_each_scored_season_uses_only_earlier_outcomes():
@@ -760,6 +803,13 @@ def _calibration_edit(**changes):
         lambda record: {**record, "config": {**record["config"], "floor": 0.7}},
         lambda record: {**record, "config": "x"},
         lambda record: "x",
+        lambda record: {
+            **record,
+            "config": {**record["config"], "methods": ["isotonic"], "default_method": "isotonic"},
+        },
+        lambda record: {**record, "decision": {**record["decision"], "gain": "x"}},
+        lambda record: {**record, "decision": {**record["decision"], "season_losses": [[1]]}},
+        lambda record: {**record, "decision": {**record["decision"], "pre": None}},
     ],
     ids=[
         "bad_slope",
@@ -773,6 +823,10 @@ def _calibration_edit(**changes):
         "invalid_config",
         "malformed_config",
         "not_an_object",
+        "method_excluded_by_config",
+        "non_numeric_gain",
+        "malformed_season_losses",
+        "missing_pre_metrics",
     ],
 )
 def test_corrupt_calibration_is_an_explicit_error(run, tmp_path, edit):
@@ -813,14 +867,68 @@ def test_boosted_artifacts_mismatch_other_package_versions(run, tmp_path, monkey
 
 @pytest.mark.parametrize(
     "lineage",
-    [lambda lineage: "x", lambda lineage: {k: v for k, v in lineage.items() if k != "code_version"}],
-    ids=["not_an_object", "no_code_version"],
+    [
+        lambda lineage: "x",
+        lambda lineage: {k: v for k, v in lineage.items() if k != "code_version"},
+        lambda lineage: {k: v for k, v in lineage.items() if k != "seed"},
+        lambda lineage: {k: v for k, v in lineage.items() if k != "python"},
+        lambda lineage: {**lineage, "seed": "7"},
+        lambda lineage: {**lineage, "fold": {**lineage["fold"], "eval_season": None}},
+        lambda lineage: {**lineage, "window_cutoff": "2022-01-01T00:00:00+00:00"},
+        lambda lineage: {**lineage, "dependencies": {"xgboost": 3}},
+    ],
+    ids=[
+        "not_an_object",
+        "no_code_version",
+        "no_seed",
+        "no_python",
+        "text_seed",
+        "malformed_fold",
+        "cutoff_differs_from_training_cutoff",
+        "malformed_dependencies",
+    ],
 )
 def test_malformed_lineage_is_corrupt(run, tmp_path, lineage):
     provider, path, _, document = _saved(run, tmp_path)
     _rewrite(path, document, lineage=lineage(document["payload"]["lineage"]))
     with pytest.raises(ArtifactCorrupt):
         load_artifact(path, provider.features)
+
+
+def test_loading_and_saving_again_keeps_the_digest(run, tmp_path):
+    for name in ("logistic_calibrated", "boosted_calibrated"):
+        provider, path, digest, _ = _saved(run, tmp_path, name)
+        loaded = load_artifact(path, provider.features)
+        again = save_artifact(loaded, tmp_path / f"{name}-again.json", code_version="test")
+        assert again == digest
+        assert (tmp_path / f"{name}-again.json").read_bytes() == path.read_bytes()
+
+
+def test_older_schema_artifacts_are_incompatible_not_corrupt(run, tmp_path):
+    provider, path, _, document = _saved(run, tmp_path)
+    path.write_text(json.dumps({**document, "schema": "match_candidate_artifact/1"}))
+    with pytest.raises(ArtifactMismatch, match="older schema"):
+        load_artifact(path, provider.features)
+    path.write_text(
+        json.dumps({**document, "schema": "match_candidate_artifact/1", "sha256": "0" * 64})
+    )
+    with pytest.raises(ArtifactCorrupt, match="checksum"):
+        load_artifact(path, provider.features)
+
+
+def test_the_window_binding_covers_fold_cutoff_and_seed(run, dataset, policy, tmp_path):
+    provider, path, _, _ = _saved(run, tmp_path)
+    window = _window(dataset, policy, 2023)
+    rng = random.Random(16)
+    reordered = replace(window, matches=tuple(rng.sample(window.matches, len(window.matches))))
+    assert load_artifact(path, provider.features, window=reordered).trained
+    for other in (
+        replace(window, seed=window.seed + 1),
+        replace(window, cutoff=window.cutoff + timedelta(days=1)),
+        replace(window, fold=replace(window.fold, name="train-2023")),
+    ):
+        with pytest.raises(ArtifactMismatch, match="another window"):
+            load_artifact(path, provider.features, window=other)
 
 
 def test_saving_needs_lineage_and_a_code_version(run, tmp_path):
@@ -891,6 +999,49 @@ def test_release_follows_the_evidence_rule(with_baselines, dataset):
     few = release_decision(with_baselines, dataset, "logistic_calibrated", min_matches=10**6)
     assert few.reason == "insufficient_matches" and not few.released
     assert json.loads(json.dumps(decision.to_dict()))["candidate"] == "logistic_calibrated"
+
+
+def test_comparison_counts_events_only_with_the_dataset(run, dataset):
+    _, report = run
+    pairs = {"overconfident_calibrated": "overconfident"}
+    without = calibration_comparison(report, pairs)
+    with_events = calibration_comparison(report, pairs, dataset=dataset)
+    for fold, entries in without.items():
+        entry, counted = entries["overconfident_calibrated"], with_events[fold]["overconfident_calibrated"]
+        assert entry["before"]["events"] is None and entry["after"]["events"] is None
+        assert 1 < counted["before"]["events"] == counted["after"]["events"] < counted["shared"]
+        assert {**counted["after"], "events": None} == entry["after"]
+    other = synthetic_dataset(first_season=2014, events_per_season=4, seed=99)
+    with pytest.raises(ValueError, match="dataset"):
+        calibration_comparison(report, pairs, dataset=other)
+
+
+def test_a_single_event_has_no_standard_error_and_keeps_the_baseline(with_baselines, dataset):
+    events = {match.match_id: match.event_id for match in dataset.matches}
+    fold = with_baselines.folds[0]
+    first = events[fold.providers[0].predictions[0][0]]
+    single = replace(
+        with_baselines,
+        folds=(
+            replace(
+                fold,
+                providers=tuple(
+                    replace(
+                        item,
+                        predictions=tuple(
+                            row for row in item.predictions if events[row[0]] == first
+                        ),
+                    )
+                    for item in fold.providers
+                ),
+            ),
+        ),
+    )
+    decision = release_decision(single, dataset, "logistic_calibrated", min_z=0.0, min_matches=1)
+    assert decision.events == 1 and decision.standard_error is None
+    assert decision.reason == "uncertainty_unavailable" and not decision.released
+    assert decision.selected == decision.stronger_baseline
+    json.dumps(decision.to_dict(), allow_nan=False)
 
 
 def test_release_decisions_refuse_holdout_reports_and_other_datasets(with_baselines, dataset):

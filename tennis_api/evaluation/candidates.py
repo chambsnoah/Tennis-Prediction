@@ -67,6 +67,7 @@ from tennis_api.evaluation.calibration import (
     CalibrationDecision,
     calibrator_from_dict,
     select_calibration,
+    sigmoid,
 )
 from tennis_api.evaluation.data import CUTOFF_POLICY, digest_json, event_cutoff
 from tennis_api.evaluation.elo import RATED_STATUSES, EloFactory, EloParameters, result_release
@@ -93,6 +94,8 @@ LOGISTIC_MODEL = "logistic_candidate/1"
 BOOSTED_MODEL = "boosted_tree_candidate/1"
 BLEND_MODEL = "blend_candidate/1"
 ARTIFACT_SCHEMA = "match_candidate_artifact/2"
+# Earlier schemas: recognised, checksummed files that this code cannot load.
+OLDER_ARTIFACT_SCHEMAS = ("match_candidate_artifact/1",)
 _BOOSTED_MODULE = "tennis_api.evaluation.boosted"
 Vector = tuple[float, ...]
 
@@ -120,13 +123,6 @@ class ArtifactUntrained(ArtifactError):
 
 class ArtifactMismatch(ArtifactError):
     """The artifact was trained with other features than the ones supplied."""
-
-
-def sigmoid(value: float) -> float:
-    if value >= 0:
-        return 1 / (1 + math.exp(-value))
-    exp = math.exp(value)
-    return exp / (1 + exp)
 
 
 def margin_log_loss(margin: float, outcome: int) -> float:
@@ -1167,7 +1163,7 @@ def _calibration_record(calibration: Calibration | None) -> dict[str, Any] | Non
         "status": decision.status,
         "rows": decision.rows,
         "version": calibration.version,
-        "decision": decision.to_dict(),
+        "decision": calibration.decision_record(),
     }
 
 
@@ -1233,12 +1229,82 @@ def _read_document(path: Path) -> tuple[str, dict[str, Any]]:
         document = json.loads(text)
     except ValueError as exc:
         raise ArtifactCorrupt(f"candidate artifact at {path} is not JSON") from exc
-    if not isinstance(document, dict) or document.get("schema") != ARTIFACT_SCHEMA:
+    schema = document.get("schema") if isinstance(document, dict) else None
+    if schema != ARTIFACT_SCHEMA and schema not in OLDER_ARTIFACT_SCHEMAS:
         raise ArtifactCorrupt(f"candidate artifact at {path} has an unknown schema")
+    assert isinstance(document, dict)
     payload = document.get("payload")
     if not isinstance(payload, dict) or document.get("sha256") != _payload_digest(payload):
         raise ArtifactCorrupt(f"candidate artifact at {path} fails its checksum")
+    if schema != ARTIFACT_SCHEMA:
+        raise ArtifactMismatch(
+            f"candidate artifact at {path} uses the older schema {schema}; "
+            f"retrain and save it as {ARTIFACT_SCHEMA}"
+        )
     return str(document["sha256"]), payload
+
+
+def _number(value: object) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise ValueError("expected a finite number")
+    return float(value)
+
+
+def _integer(value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError("expected an integer")
+    return value
+
+
+def _pairs(value: object, width: int) -> list[list[Any]]:
+    if not isinstance(value, list) or not all(
+        isinstance(item, list) and len(item) == width for item in value
+    ):
+        raise ValueError("malformed calibration decision")
+    return value
+
+
+def _stored_decision(
+    record: object, status: str, rows: int, method: str, config: CalibrationConfig
+) -> CalibrationDecision:
+    """Decode and check the stored decision; ``ValueError`` when malformed or
+    inconsistent with the calibrator, status, rows or configuration."""
+    if not isinstance(record, dict) or set(record) != set(
+        CalibrationDecision("fitted", None, 0).to_dict()
+    ):
+        raise ValueError("malformed calibration decision")
+    if record["status"] != status or record["rows"] != rows or record["method"] != method:
+        raise ValueError("calibration decision does not match its calibrator")
+    season_methods = tuple(
+        (_integer(season), str(item)) for season, item in _pairs(record["season_methods"], 2)
+    )
+    season_losses = tuple(
+        (_integer(season), _number(before), _number(after))
+        for season, before, after in _pairs(record["season_losses"], 3)
+    )
+    method_losses = tuple(
+        (str(item), _number(loss)) for item, loss in _pairs(record["method_losses"], 2)
+    )
+    compared = {item for item, _ in method_losses}
+    if (
+        not season_methods
+        or [season for season, _ in season_methods] != [season for season, _, _ in season_losses]
+        or not compared <= set(config.methods)
+        or not {item for _, item in season_methods} <= compared
+        or (status == "fitted" and method not in compared)
+        or not all(isinstance(record[key], dict) for key in ("pre", "post"))
+    ):
+        raise ValueError("calibration decision is inconsistent")
+    return CalibrationDecision(
+        status,
+        method,
+        rows,
+        _number(record["gain"]),
+        _number(record["standard_error"]),
+        season_methods,
+        season_losses,
+        method_losses,
+    )
 
 
 def _stored_calibration(stored: object) -> Calibration | None:
@@ -1263,24 +1329,70 @@ def _stored_calibration(stored: object) -> Calibration | None:
     if config.to_dict() != raw:
         raise ValueError("malformed calibration configuration")
     calibrator = calibrator_from_dict(stored["calibrator"])
-    status, rows, decision = stored["status"], stored["rows"], stored["decision"]
+    status, rows = stored["status"], stored["rows"]
     if status not in ("fitted", "identity_retained") or (status == "fitted") == (
         calibrator.method == "identity"
     ):
         raise ValueError("calibration status does not match its calibrator")
+    if status == "fitted" and calibrator.method not in config.methods:
+        raise ValueError("the fitted method is not one the configuration allows")
     if isinstance(rows, bool) or not isinstance(rows, int) or rows < config.min_rows:
         raise ValueError("calibration rows are below the configured minimum")
-    if (
-        not isinstance(decision, dict)
-        or decision.get("status") != status
-        or decision.get("rows") != rows
-        or decision.get("method") != calibrator.method
-    ):
-        raise ValueError("calibration decision does not match its calibrator")
-    calibration = Calibration(calibrator, CalibrationDecision(status, calibrator.method, rows), config)
+    decision = _stored_decision(stored["decision"], status, rows, calibrator.method, config)
+    calibration = Calibration(calibrator, decision, config, record=dict(stored["decision"]))
     if stored["version"] != calibration.version:
         raise ValueError("calibration version does not match its calibrator")
     return calibration
+
+
+_LINEAGE_STRINGS = (
+    "training_data_digest",
+    "code_version",
+    "config_digest",
+    "cutoff_policy",
+    "window_cutoff",
+    "python",
+)
+
+
+def _stored_lineage(lineage: object, training_cutoff: datetime) -> dict[str, Any]:
+    """Check every lineage field's presence and type; ``ValueError`` if not."""
+    if not isinstance(lineage, dict) or set(lineage) != {
+        *_LINEAGE_STRINGS,
+        "fold",
+        "seed",
+        "schemas",
+        "dependencies",
+    }:
+        raise ValueError("malformed lineage")
+    if not all(isinstance(lineage[key], str) for key in _LINEAGE_STRINGS):
+        raise ValueError("malformed lineage")
+    _integer(lineage["seed"])
+    fold = lineage["fold"]
+    if (
+        not isinstance(fold, dict)
+        or set(fold) != {"name", "partition", "train_seasons", "eval_season"}
+        or not isinstance(fold["name"], str)
+        or not isinstance(fold["partition"], str)
+        or not isinstance(fold["train_seasons"], list)
+        or len(fold["train_seasons"]) != 2
+        or not all(isinstance(item, int) for item in fold["train_seasons"])
+    ):
+        raise ValueError("malformed lineage fold")
+    _integer(fold["eval_season"])
+    schemas, dependencies = lineage["schemas"], lineage["dependencies"]
+    if not isinstance(schemas, dict) or not all(
+        isinstance(key, str) and isinstance(value, str) for key, value in schemas.items()
+    ):
+        raise ValueError("malformed lineage schemas")
+    if not isinstance(dependencies, dict) or not all(
+        isinstance(key, str) and (value is None or isinstance(value, str))
+        for key, value in dependencies.items()
+    ):
+        raise ValueError("malformed lineage dependencies")
+    if datetime.fromisoformat(lineage["window_cutoff"]) != training_cutoff:
+        raise ValueError("lineage window cutoff differs from the training cutoff")
+    return lineage
 
 
 def load_artifact(
@@ -1333,12 +1445,7 @@ def load_artifact(
         if len(matches) != rows or len(set(matches)) != rows:
             raise ValueError("training matches must name each training row once")
         stored_calibration = _stored_calibration(payload["calibration"])
-        lineage = payload["lineage"]
-        if not isinstance(lineage, dict) or not all(
-            isinstance(lineage.get(key), str)
-            for key in ("training_data_digest", "code_version", "config_digest", "cutoff_policy")
-        ):
-            raise ValueError("malformed lineage")
+        lineage = _stored_lineage(payload["lineage"], cutoff)
         dependencies = lineage["dependencies"]
         schemas = lineage["schemas"]
     except (KeyError, TypeError, ValueError, OverflowError) as exc:
@@ -1364,8 +1471,15 @@ def load_artifact(
             )
     if code_version is not None and lineage["code_version"] != code_version:
         raise ArtifactMismatch(f"candidate artifact at {path} was built by other code")
-    if window is not None and lineage["training_data_digest"] != window_digest(window):
-        raise ArtifactMismatch(f"candidate artifact at {path} was trained on other data")
+    if window is not None and (
+        lineage["training_data_digest"] != window_digest(window)
+        or lineage["fold"] != window.fold.to_dict()
+        or datetime.fromisoformat(lineage["window_cutoff"]) != window.cutoff
+        or lineage["seed"] != window.seed
+    ):
+        raise ArtifactMismatch(
+            f"candidate artifact at {path} was trained on another window or other data"
+        )
     if features.as_of < cutoff:
         raise ArtifactMismatch(
             f"candidate artifact at {path} was trained through {cutoff.isoformat()}, "

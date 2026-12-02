@@ -584,14 +584,15 @@ calibration and the lineage described under "Calibration and Artifacts"; it
 refuses an untrained or declining candidate (`ArtifactUntrained`).
 `load_artifact(path, features)` raises `ArtifactMissing` for an absent file,
 `ArtifactCorrupt` for an unreadable, malformed or tampered one (checksum,
-schema, widths, non-finite values, unknown model kind, unreadable booster),
+unknown schema, widths, non-finite values, unknown model kind, unreadable
+booster),
 `ArtifactUntrained` when it records no trained model or training rows, and
 `ArtifactMismatch` when its preprocessor, feature configuration or Elo
 parameters differ from the supplied feature state, or when that state's clock
-precedes the artifact's recorded training cutoff (so a restored model never
-predicts matches it was fitted on), and for the lineage checks below. Every candidate, fitted or restored,
-declines a context whose target is one of its training matches
-(`target_in_training_data`). Overflowing numbers are `ArtifactCorrupt`. A boosted artifact needs
+precedes the artifact's recorded training cutoff, and for the lineage checks
+below. A restored model never predicts the matches it was fitted on because
+every candidate, fitted or restored, declines a context whose target is one of
+its training matches (`target_in_training_data`). Overflowing numbers are `ArtifactCorrupt`. A boosted artifact needs
 the `ml` extra to load (`CandidateUnavailable`).
 
 **Legacy predictors.** `tennis_api/ml/prediction_models.py` no longer defines
@@ -642,11 +643,13 @@ still gets the complement:
 | Method | Map |
 | --- | --- |
 | `identity` | `sigmoid(m)` |
-| `platt` | `sigmoid(a * m)` with `a >= 0` and no intercept. Beta calibration restricted to swap symmetry (equal exponents, no offset) is this map, so it is not a separate method. |
+| `platt` | `sigmoid(a * m)` with `a >= 0` and no intercept, the slope found by bisection on the log-loss derivative (so saturated probabilities cannot stall it). Beta calibration restricted to swap symmetry (equal exponents, no offset) is this map, so it is not a separate method. |
 | `isotonic` | Pool-adjacent-violators of "the side the margin favoured won" on `abs(m)`, clamped to `[0.5, 1 - floor]` and anchored at `h(0) = 0.5`; `p(m) = h(m)` for `m >= 0`, `1 - h(-m)` otherwise. For an odd map this is the least-squares fit over both orientations of every row. |
 
-Fits sort or exactly sum their rows, so record order never changes a
-calibrator.
+Rows of one margin magnitude are pooled before adjacent blocks merge. The
+negative side of `sigmoid` is computed as `1 - sigmoid(-m)`, so complements
+are exact bit for bit. Fits sort or exactly sum their rows, so record order
+never changes a calibrator.
 
 **Fitting inside the window.** Calibration reads only the tuning
 out-of-fold margins: each tuning season's margins for every grid setting,
@@ -659,8 +662,9 @@ seasons. Only their rows whose results were released before the scored
 season started count (the rows its split trained on), so a late final
 published after that cutoff is not yet known. The method for the first scored season is `default_method`
 (`platt`); later seasons use the method with the lowest forward log loss so
-far. Isotonic is compared only when the first out-of-fold season has
-`isotonic_min_rows` (500) rows. A fitted map is kept only when its mean
+far. A method is compared only if it can be fitted for every scored season,
+and isotonic only if each of those fits has `isotonic_min_rows` (500) known
+earlier rows, so every method is scored on the same rows. A fitted map is kept only when its mean
 per-row log-loss gain over the identity is more than `min_z` (1) standard
 errors above zero. The final method is then the one with the lowest forward
 log loss, refitted on every out-of-fold row with the final grid setting.
@@ -673,21 +677,25 @@ method and losses. The out-of-fold models are fitted on fewer seasons than
 the final model, so the map is an estimate for it, not a guarantee.
 
 **Explicit failures.** With fewer than two tuning seasons, fewer than
-`min_rows` (200) scored rows, or an untuned model, a calibrated candidate
-declines every prediction (`calibration_insufficient_seasons`,
-`calibration_insufficient_rows`, `calibration_untuned_model`). It never
+`min_rows` (200) scored rows, an untuned model, or no method that can be
+fitted (all margins zero, separable margins, or too few rows for isotonic),
+a calibrated candidate declines every prediction
+(`calibration_insufficient_seasons`, `calibration_insufficient_rows`,
+`calibration_untuned_model`, `calibration_no_valid_method`). It never
 answers with the uncalibrated probability, and it cannot be saved.
 
 **Reports.** `calibration_comparison(report, {calibrated: uncalibrated})`
 gives each fold's log loss, Brier score, ECE, calibration-in-the-large and
 reliability curve before and after calibration on the matches both
-predicted. `release_decision(report, dataset, candidate)` reads a
+predicted. Event counts appear only when the report's `dataset` is passed;
+otherwise `events` is `null`. `release_decision(report, dataset, candidate)` reads a
 development report only (a holdout report is refused). On the matches the
 candidate and every baseline predicted, the stronger baseline is the one with
 the lowest pooled log loss. The candidate is released only with at least
 `min_matches` (200) such matches and a mean per-match gain over that baseline
-more than `min_z` (1) standard errors above zero, clustered by event.
-Otherwise `selected` stays the stronger baseline; nothing promotes a
+more than `min_z` (1) standard errors above zero, clustered by event. With a
+single event there is no clustered estimate (`standard_error: null`,
+`uncertainty_unavailable`). Otherwise `selected` stays the stronger baseline; nothing promotes a
 candidate by default.
 
 **Artifacts.** Schema `match_candidate_artifact/2` adds two records to the
@@ -706,15 +714,20 @@ version and forward decision, or `null` for an uncalibrated candidate.
 - the installed versions of the packages the model needs (NumPy and XGBoost
   for a tree).
 
-Nothing time-dependent is stored, so equal inputs give an equal digest.
-`load_artifact` raises:
+Nothing time-dependent is stored, so equal inputs give an equal digest. A
+loaded calibration keeps its full decision record, so loading and saving
+again with the same code version gives the same digest. `load_artifact`
+raises:
 
 - `ArtifactCorrupt` for a missing, malformed or inconsistent calibration
-  record or lineage (an unknown method, a negative or non-finite slope,
-  decreasing knots, a version that does not match the calibrator, or an
-  identity labelled `fitted`);
-- `ArtifactMismatch` for other schema versions, another cutoff policy, or
-  package versions that differ from those installed.
+  record or lineage. Examples: an unknown method, a negative or non-finite
+  slope, decreasing knots, a version that does not match the calibrator, an
+  identity labelled `fitted`, a fitted method the configuration excludes, a
+  decision that disagrees with the calibrator, a missing lineage field, or a
+  lineage window cutoff that differs from the training cutoff;
+- `ArtifactMismatch` for a checksummed schema `/1` file, other schema
+  versions, another cutoff policy, or package versions that differ from
+  those installed.
 
 Callers can also bind more:
 
@@ -722,7 +735,8 @@ Callers can also bind more:
   `artifact_sha256`. Any other file, even a re-signed one, mismatches.
 - `calibration`, a configuration or `None` for an uncalibrated candidate.
   An artifact calibrated otherwise, or not at all, mismatches.
-- `code_version` and the training `window`.
+- `code_version`, and the training `window`: its record digest, fold, cutoff
+  and seed. A reordered copy of the same window still loads.
 
 All of these raise `ArtifactMismatch`.
 

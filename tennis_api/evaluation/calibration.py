@@ -25,8 +25,11 @@ results released before it started (the first scored season uses
 per-row log-loss gain over the identity is more than ``min_z`` standard
 errors above zero; the final method is the one with the lowest forward log
 loss, refitted on every out-of-fold row with the final grid label. Otherwise
-the identity is retained and says so in its version. Too few seasons or rows
-is an explicit failure (``CalibrationDecision.failed``): the candidate then
+the identity is retained and says so in its version. A method is compared
+only if it can be fitted for every scored season (isotonic only with
+``isotonic_min_rows`` known rows each time). Too few seasons or rows, or no
+method that can be fitted, is an explicit failure
+(``CalibrationDecision.failed``): the candidate then
 declines rather than answering uncalibrated under a calibrated label. The
 evaluation season, holdout and shadow are never read.
 """
@@ -34,19 +37,19 @@ evaluation season, holdout and shadow are never read.
 from __future__ import annotations
 
 from bisect import bisect_right
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import math
 from typing import Any, Collection, Mapping, Protocol, Sequence
 
 from tennis_api.evaluation.data import digest_json
-from tennis_api.evaluation.metrics import MetricSummary, summarize
+from tennis_api.evaluation.metrics import EPSILON, MetricSummary, summarize
 
 CALIBRATION_VERSION = "margin_calibration/1"
 IDENTITY = "identity"
 PLATT = "platt"
 ISOTONIC = "isotonic"
 METHODS = (PLATT, ISOTONIC)
-FAILURES = ("untuned_model", "insufficient_seasons", "insufficient_rows")
+FAILURES = ("untuned_model", "insufficient_seasons", "insufficient_rows", "no_valid_method")
 
 
 class CalibrationError(ValueError):
@@ -54,15 +57,18 @@ class CalibrationError(ValueError):
 
 
 def sigmoid(value: float) -> float:
+    """Logistic function with exact complements: the negative side is
+    ``1 - sigmoid(-value)``, so ``sigmoid(-m) == 1 - sigmoid(m)`` holds
+    bit for bit (and ``sigmoid(0) == 0.5``)."""
     if value >= 0:
         return 1 / (1 + math.exp(-value))
-    exp = math.exp(value)
-    return exp / (1 + exp)
+    return 1 - 1 / (1 + math.exp(value))
 
 
 def probability_log_loss(probability: float, outcome: int) -> float:
+    """Log loss clipped like the harness metrics (``EPSILON``)."""
     chosen = probability if outcome else 1 - probability
-    return -math.log(max(chosen, 1e-300))
+    return -math.log(max(chosen, EPSILON))
 
 
 def _margin_log_loss(margin: float, outcome: int) -> float:
@@ -204,10 +210,10 @@ class CalibrationConfig:
     """Methods compared against the identity and their evidence requirements.
 
     ``min_rows`` scored out-of-fold rows (every tuning season but the first)
-    are needed to calibrate at all; isotonic is compared only when the first
-    out-of-fold season, the smallest set it is ever fitted on, has
-    ``isotonic_min_rows`` rows. ``floor`` bounds isotonic probabilities away
-    from 0 and 1.
+    are needed to calibrate at all; isotonic is compared only when every
+    forward fit has ``isotonic_min_rows`` known earlier rows. ``floor``
+    bounds isotonic probabilities away from 0 and 1 (``1 - floor`` must stay
+    below one). ``iterations`` caps the bisection steps of the Platt slope.
     """
 
     methods: tuple[str, ...] = METHODS
@@ -229,6 +235,7 @@ class CalibrationConfig:
             or not math.isfinite(self.min_z)
             or self.min_z < 0
             or not 0 < self.floor < 0.5
+            or not 1 - self.floor < 1  # the isotonic upper bound must stay below one
             or self.iterations < 1
         ):
             raise ValueError("invalid calibration configuration")
@@ -250,8 +257,9 @@ class CalibrationConfig:
         return digest_json(self.to_dict())
 
 
-def _platt_loss(slope: float, margins: Sequence[float], outcomes: Sequence[int]) -> float:
-    return math.fsum(_margin_log_loss(slope * m, y) for m, y in zip(margins, outcomes))
+def _platt_derivative(slope: float, margins: Sequence[float], outcomes: Sequence[int]) -> float:
+    """Derivative of the summed log loss of ``sigmoid(slope * m)`` in ``slope``."""
+    return math.fsum((sigmoid(slope * m) - y) * m for m, y in zip(margins, outcomes))
 
 
 def fit_platt(
@@ -259,35 +267,37 @@ def fit_platt(
 ) -> PlattCalibrator:
     """Maximum-likelihood slope ``a >= 0`` of ``sigmoid(a * m)``.
 
-    The log loss is convex in ``a``; a non-positive optimum gives ``a = 0``
-    (constant 0.5), the constrained maximum for a monotone map.
+    The log loss is convex in ``a``, so its derivative is non-decreasing. A
+    non-negative derivative at ``a = 0`` gives ``a = 0`` (constant 0.5), the
+    constrained maximum for a monotone map. Otherwise the root is bracketed
+    by doubling and found by bisection on the derivative's sign, which keeps
+    working where probabilities saturate. Margins every row of which the
+    favoured side won (separable) have no finite slope and raise
+    ``CalibrationError``. Sums are exact (``fsum``), so row order never
+    changes the slope.
     """
     if not margins or len(margins) != len(outcomes):
         raise CalibrationError("Platt scaling needs aligned, non-empty rows")
     if not any(m != 0 for m in margins):
         raise CalibrationError("Platt scaling needs a non-zero margin")
-    # Derivative of the loss at a = 0: sum((0.5 - y) * m).
-    if math.fsum((0.5 - y) * m for m, y in zip(margins, outcomes)) >= 0:
+    if _platt_derivative(0.0, margins, outcomes) >= 0:
         return PlattCalibrator(0.0)
-    slope = 1.0
-    loss = _platt_loss(slope, margins, outcomes)
+    if all((m > 0) == bool(y) for m, y in zip(margins, outcomes) if m != 0):
+        raise CalibrationError("separable margins have no finite Platt slope")
+    low, high = 0.0, 1.0
+    while _platt_derivative(high, margins, outcomes) < 0:
+        low, high = high, high * 2
+        if high > 1e12:
+            raise CalibrationError("separable margins have no finite Platt slope")
     for _ in range(iterations):
-        probabilities = [sigmoid(slope * m) for m in margins]
-        gradient = math.fsum((p - y) * m for p, y, m in zip(probabilities, outcomes, margins))
-        hessian = math.fsum(p * (1 - p) * m * m for p, m in zip(probabilities, margins))
-        if hessian <= 0 or not math.isfinite(hessian):
+        middle = (low + high) / 2
+        if middle in (low, high):
             break
-        step = gradient / hessian
-        candidate = max(0.0, slope - step)
-        candidate_loss = _platt_loss(candidate, margins, outcomes)
-        while candidate_loss > loss and abs(candidate - slope) > 1e-15:
-            candidate = (candidate + slope) / 2
-            candidate_loss = _platt_loss(candidate, margins, outcomes)
-        if abs(candidate - slope) <= 1e-12 * max(1.0, slope):
-            slope = candidate
-            break
-        slope, loss = candidate, candidate_loss
-    return PlattCalibrator(slope)
+        if _platt_derivative(middle, margins, outcomes) < 0:
+            low = middle
+        else:
+            high = middle
+    return PlattCalibrator(high)
 
 
 def fit_isotonic(
@@ -305,14 +315,19 @@ def fit_isotonic(
         (abs(m), 0.5 if m == 0 else float(y if m > 0 else 1 - y))
         for m, y in zip(margins, outcomes)
     )
-    # Blocks: [total z, count, smallest |m|, largest |m|]; equal |m| pooled.
-    blocks: list[list[float]] = []
+    # Pool every row of one magnitude first: [total z, count, |m|].
+    levels: list[list[float]] = []
     for magnitude, target in folded:
-        if blocks and blocks[-1][3] == magnitude:
-            blocks[-1][0] += target
-            blocks[-1][1] += 1
+        if levels and levels[-1][2] == magnitude:
+            levels[-1][0] += target
+            levels[-1][1] += 1
         else:
-            blocks.append([target, 1.0, magnitude, magnitude])
+            levels.append([target, 1.0, magnitude])
+    # Then merge adjacent violators, weighted by their counts:
+    # [total z, count, smallest |m|, largest |m|].
+    blocks: list[list[float]] = []
+    for total, count, magnitude in levels:
+        blocks.append([total, count, magnitude, magnitude])
         while len(blocks) > 1 and blocks[-2][0] / blocks[-2][1] >= blocks[-1][0] / blocks[-1][1]:
             total, count, _, high = blocks.pop()
             blocks[-1][0] += total
@@ -388,6 +403,12 @@ class Calibration:
     calibrator: Calibrator
     decision: CalibrationDecision
     config: CalibrationConfig
+    record: Mapping[str, Any] | None = field(default=None, compare=False)
+    """The validated decision record a calibration was loaded with; saved
+    again unchanged, so a load and re-save keeps the artifact digest."""
+
+    def decision_record(self) -> dict[str, Any]:
+        return dict(self.record) if self.record is not None else self.decision.to_dict()
 
     @property
     def version(self) -> str:
@@ -467,26 +488,22 @@ def select_calibration(
     scored = [i for i, season in enumerate(seasons) if season > ordered[0]]
     if len(scored) < config.min_rows:
         return CalibrationDecision("insufficient_rows", None, len(scored))
-    first_rows = len(seasons) - len(scored)
-    methods = tuple(
-        method
-        for method in config.methods
-        if method != ISOTONIC or first_rows >= config.isotonic_min_rows
-    )
-    default = config.default_method if config.default_method in methods else methods[0]
-    losses: dict[str, list[float]] = {method: [] for method in methods}
-    probabilities: dict[str, list[float]] = {method: [] for method in methods}
+    # Pass 1: every season's forward fits. A method is compared only if it
+    # can be fitted for every scored season, and isotonic only if each of
+    # those fits has ``isotonic_min_rows`` known earlier rows, so all methods
+    # are scored on the same rows.
+    valid = {method: True for method in config.methods}
+    losses: dict[str, list[float]] = {method: [] for method in config.methods}
+    probabilities: dict[str, list[float]] = {method: [] for method in config.methods}
     identity_losses: list[float] = []
     identity_probabilities: list[float] = []
-    procedure_losses: list[float] = []
-    procedure_probabilities: list[float] = []
     held_outcomes: list[int] = []
     held_seasons: list[int] = []
     held_rows: list[int] = []
-    season_methods: list[tuple[int, str]] = []
-    season_losses: list[tuple[int, float, float]] = []
+    allowed_by_season: dict[int, set[int] | None] = {}
     for season in ordered[1:]:
         allowed = None if known is None else set(known.get(season, ()))
+        allowed_by_season[season] = allowed
         earlier = [
             i
             for i, item in enumerate(seasons)
@@ -495,39 +512,63 @@ def select_calibration(
         held = [i for i, item in enumerate(seasons) if item == season]
         if not earlier:
             return CalibrationDecision("insufficient_rows", None, len(scored))
-        # Method for this season: lowest forward loss on earlier scored rows
-        # whose results were known by its cutoff.
-        evidence = [k for k, row in enumerate(held_rows) if allowed is None or row in allowed]
+        label = _select_label(grid, outcomes, earlier)
+        margins = grid[label]
+        for method in config.methods:
+            if not valid[method]:
+                continue
+            if method == ISOTONIC and len(earlier) < config.isotonic_min_rows:
+                valid[method] = False
+                continue
+            try:
+                fitted = fit_calibrator(
+                    method, [margins[i] for i in earlier], [outcomes[i] for i in earlier], config
+                )
+            except CalibrationError:
+                valid[method] = False
+                continue
+            for i in held:
+                p = fitted.probability(margins[i])
+                probabilities[method].append(p)
+                losses[method].append(probability_log_loss(p, outcomes[i]))
+        for i in held:
+            p = sigmoid(margins[i])
+            identity_probabilities.append(p)
+            identity_losses.append(probability_log_loss(p, outcomes[i]))
+            held_outcomes.append(outcomes[i])
+            held_seasons.append(season)
+            held_rows.append(i)
+    methods = tuple(method for method in config.methods if valid[method])
+    if not methods:
+        return CalibrationDecision("no_valid_method", None, len(scored))
+    default = config.default_method if config.default_method in methods else methods[0]
+    # Pass 2: the method scoring each season is the one with the lowest
+    # forward loss on earlier scored rows whose results were known by then.
+    procedure_losses: list[float] = []
+    procedure_probabilities: list[float] = []
+    season_methods: list[tuple[int, str]] = []
+    season_losses: list[tuple[int, float, float]] = []
+    for season in ordered[1:]:
+        allowed = allowed_by_season[season]
+        evidence = [
+            k
+            for k, row in enumerate(held_rows)
+            if held_seasons[k] < season and (allowed is None or row in allowed)
+        ]
         chosen = (
             _best(methods, {method: [losses[method][k] for k in evidence] for method in methods})
             if evidence
             else default
         )
-        label = _select_label(grid, outcomes, earlier)
-        margins = grid[label]
-        for method in methods:
-            fitted = fit_calibrator(
-                method, [margins[i] for i in earlier], [outcomes[i] for i in earlier], config
-            )
-            for i in held:
-                p = fitted.probability(margins[i])
-                probabilities[method].append(p)
-                losses[method].append(probability_log_loss(p, outcomes[i]))
-        start = len(identity_losses)
-        for i in held:
-            identity_probabilities.append(sigmoid(margins[i]))
-            identity_losses.append(_margin_log_loss(margins[i], outcomes[i]))
-            held_outcomes.append(outcomes[i])
-            held_seasons.append(season)
-            held_rows.append(i)
-        procedure_losses.extend(losses[chosen][start:])
-        procedure_probabilities.extend(probabilities[chosen][start:])
+        rows = [k for k, item in enumerate(held_seasons) if item == season]
+        procedure_losses.extend(losses[chosen][k] for k in rows)
+        procedure_probabilities.extend(probabilities[chosen][k] for k in rows)
         season_methods.append((season, chosen))
         season_losses.append(
             (
                 season,
-                math.fsum(identity_losses[start:]) / len(held),
-                math.fsum(procedure_losses[start:]) / len(held),
+                math.fsum(identity_losses[k] for k in rows) / len(rows),
+                math.fsum(losses[chosen][k] for k in rows) / len(rows),
             )
         )
     gains = [base - own for base, own in zip(identity_losses, procedure_losses)]
@@ -541,8 +582,10 @@ def select_calibration(
     post = _summary(procedure_probabilities, held_outcomes, held_seasons)
     if mean > config.min_z * error:
         final = _best(methods, losses)
-        margins = grid[final_label]
-        calibrator: Calibrator = fit_calibrator(final, margins, outcomes, config)
+        try:
+            calibrator: Calibrator = fit_calibrator(final, grid[final_label], outcomes, config)
+        except CalibrationError:
+            return CalibrationDecision("no_valid_method", None, len(scored))
         status = "fitted"
     else:
         final = IDENTITY

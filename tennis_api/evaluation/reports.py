@@ -161,8 +161,19 @@ def _by_provider(report: EvaluationReport) -> dict[str, dict[str, dict[str, tupl
     }
 
 
+def _require_dataset(report: EvaluationReport, dataset: EvaluationDataset) -> dict[str, str]:
+    """Match ID to event ID, from the dataset the report was run on."""
+    if report.lineage.get("dataset_digest") != dataset.digest:
+        raise ValueError("the dataset is not the one the report was run on")
+    return {str(match.match_id): str(match.event_id) for match in dataset.matches}
+
+
 def calibration_comparison(
-    report: EvaluationReport, pairs: Mapping[str, str], *, bins: int = 10
+    report: EvaluationReport,
+    pairs: Mapping[str, str],
+    *,
+    dataset: EvaluationDataset | None = None,
+    bins: int = 10,
 ) -> dict[str, dict[str, dict[str, Any]]]:
     """Pre/post calibration metrics per fold.
 
@@ -171,7 +182,10 @@ def calibration_comparison(
     both predicted, ``before`` and ``after`` give log loss, Brier score,
     accuracy, ECE, calibration-in-the-large and the reliability curve, and
     ``calibration_versions`` lists the calibrated provider's versions.
+    ``events`` counts events only when the report's ``dataset`` is given;
+    otherwise it is ``None`` (the report holds match IDs, not events).
     """
+    events = None if dataset is None else _require_dataset(report, dataset)
     versions = {
         (fold.fold.name, item.provider): list(item.calibration_versions)
         for fold in report.folds
@@ -185,16 +199,21 @@ def calibration_comparison(
             shared = sorted(set(after) & set(before))
             outcomes = [after[match_id][1] for match_id in shared]
 
+            clusters = shared if events is None else [events[match_id] for match_id in shared]
+
             def scored(predictions: Mapping[str, tuple[float, int]]) -> dict[str, Any]:
-                return summarize(
+                summary = summarize(
                     [predictions[match_id][0] for match_id in shared],
                     outcomes,
-                    shared,
+                    clusters,
                     bins=bins,
                     replicates=0,
                     seed=0,
                     min_matches=0,
                 ).to_dict()
+                if events is None:
+                    summary["events"] = None
+                return summary
 
             entries[calibrated] = {
                 "uncalibrated": raw,
@@ -268,11 +287,9 @@ def release_decision(
     """
     if report.kind != "development":
         raise ValueError("release decisions use development reports only, never the holdout")
-    if report.lineage.get("dataset_digest") != dataset.digest:
-        raise ValueError("the dataset is not the one the report was run on")
+    events = _require_dataset(report, dataset)
     if not baselines or candidate in baselines or not math.isfinite(min_z) or min_z < 0:
         raise ValueError("invalid release decision request")
-    events = {str(match.match_id): str(match.event_id) for match in dataset.matches}
     rows: list[tuple[str, int, float, dict[str, float]]] = []
     for fold, providers in sorted(_by_provider(report).items()):
         own = providers.get(candidate, {})
@@ -305,14 +322,17 @@ def release_decision(
     for row, gain in zip(rows, gains):
         clusters[row[0]] = clusters.get(row[0], 0.0) + gain - mean
     count = len(clusters)
+    # Unavailable (None) with a single event: no clustered estimate exists.
     error = (
         math.sqrt(math.fsum(total**2 for total in clusters.values()) * count / (count - 1))
         / len(gains)
         if count > 1
-        else math.inf
+        else None
     )
     if len(rows) < min_matches:
         released, reason = False, "insufficient_matches"
+    elif error is None or not math.isfinite(error):
+        released, reason = False, "uncertainty_unavailable"
     elif mean > min_z * error:
         released, reason = True, "improvement_established"
     else:
