@@ -12,7 +12,9 @@ fold's ``TrainingWindow`` and queries it only through ``predict``.
   supports it (``forward_gate``): each scored tuning season uses component
   settings, a blend weight and a single-component comparator chosen on
   earlier tuning seasons' results released before it started. Otherwise it
-  declines every prediction.
+  declines every prediction. With ``calibration``, a kept blend's margin is
+  calibrated on out-of-fold blended margins built with those same forward
+  choices (``calibrate_blend``).
 - The boosted tree lives in ``tennis_api.evaluation.boosted`` because it needs
   NumPy and XGBoost (the ``ml`` extra); this module stays pure Python.
 
@@ -35,7 +37,8 @@ so a swapped context gets the exact complement.
 **Calibration.** With ``calibration`` in its configuration, a candidate maps
 its margin through a swap-exact calibrator fitted on the tuning seasons'
 out-of-fold margins (``tennis_api.evaluation.calibration``) and declines with
-``calibration_<status>`` when that cannot be validated.
+``calibration_<status>`` when that cannot be validated. A blend is calibrated
+only once its gate keeps it.
 
 **Artifacts.** ``save_artifact`` writes a checksummed JSON file holding the
 model, the fitted preprocessor, the feature configuration, the exact Elo
@@ -287,8 +290,8 @@ class BlendModel:
         return BLEND_MODEL
 
     def margin(self, x: Sequence[float], context: Sequence[float]) -> float:
-        return self.weight * self.first.margin(x, context) + (1 - self.weight) * self.second.margin(
-            x, context
+        return blended_margin(
+            self.weight, self.first.margin(x, context), self.second.margin(x, context)
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -934,6 +937,69 @@ def _select(grid: Mapping[str, Sequence[float]], outcomes: Sequence[int], rows: 
     return label
 
 
+@dataclass(frozen=True)
+class BlendChoice:
+    """The settings one scored tuning season is scored with: each learner's
+    grid label, the blend weight and the better single learner (weight 0 or
+    1), all chosen on earlier seasons' known rows."""
+
+    labels: tuple[str, str]
+    weight: float
+    single: float
+
+
+def _known_earlier(
+    seasons: Sequence[int], season: int, known: Mapping[int, Collection[int]] | None
+) -> list[int]:
+    """Rows of seasons before ``season`` whose results were released before it
+    started (every earlier row without ``known``)."""
+    allowed = None if known is None else set(known.get(season, ()))
+    return [
+        i for i, item in enumerate(seasons) if item < season and (allowed is None or i in allowed)
+    ]
+
+
+def forward_choices(
+    seasons: Sequence[int],
+    outcomes: Sequence[int],
+    first: Mapping[str, Sequence[float]],
+    second: Mapping[str, Sequence[float]],
+    config: BlendConfig = BlendConfig(),
+    *,
+    known: Mapping[int, Collection[int]] | None = None,
+) -> dict[int, BlendChoice | None]:
+    """Each tuning season after the first, mapped to the ``BlendChoice`` made on
+    its known earlier rows only (``None`` when it has none).
+
+    Both ``forward_gate`` and ``calibrate_blend`` score a season with these
+    choices, so the calibration of a scored season sees exactly the settings
+    the gate scored it with. Every loss is an exact sum, so row order never
+    changes a choice; ties go to the earlier grid entry.
+    """
+    # The two single components, in grid order, so ties break as the weights do.
+    singles = tuple(dict.fromkeys((*(w for w in config.weights if w in (0.0, 1.0)), 0.0, 1.0)))
+    choices: dict[int, BlendChoice | None] = {}
+    for season in sorted(set(seasons))[1:]:
+        earlier = _known_earlier(seasons, season, known)
+        if not earlier:
+            choices[season] = None
+            continue
+        labels = (_select(first, outcomes, earlier), _select(second, outcomes, earlier))
+        history = [
+            BlendRow(seasons[i], outcomes[i], first[labels[0]][i], second[labels[1]][i])
+            for i in earlier
+        ]
+        choices[season] = BlendChoice(
+            labels, _best_weight(history, config.weights), _best_weight(history, singles)
+        )
+    return choices
+
+
+def blended_margin(weight: float, first: float, second: float) -> float:
+    """The blend's logit margin, computed exactly as ``BlendModel.margin``."""
+    return weight * first + (1 - weight) * second
+
+
 def forward_gate(
     seasons: Sequence[int],
     outcomes: Sequence[int],
@@ -950,16 +1016,16 @@ def forward_gate(
     out-of-fold margins, aligned with ``seasons`` and ``outcomes``. Every tuning
     season after the first is scored with each component's grid label, the
     blend weight and the better single component, all chosen on the rows of
-    earlier tuning seasons only. Those rows' margins come from models fitted
-    before them, so no outcome of the scored season or a later one reaches a
-    choice it is scored with. ``known`` maps a scored season to the row
-    indices whose results were released before it started (a late final
-    published after the cutoff is not known yet); without it every
-    earlier-season row counts. A scored season with no known earlier row
-    drops the blend (``dropped_insufficient_rows``). The blend is kept only if
-    the mean per-row gain is more than ``min_z`` standard errors above zero;
-    the final weight is then chosen on all rows with the ``final`` labels the
-    components use.
+    earlier tuning seasons only (``forward_choices``). Those rows' margins come
+    from models fitted before them, so no outcome of the scored season or a
+    later one reaches a choice it is scored with. ``known`` maps a scored
+    season to the row indices whose results were released before it started
+    (a late final published after the cutoff is not known yet); without it
+    every earlier-season row counts. A scored season with no known earlier
+    row drops the blend (``dropped_insufficient_rows``). The blend is kept
+    only if the mean per-row gain is more than ``min_z`` standard errors above
+    zero; the final weight is then chosen on all rows with the ``final``
+    labels the components use.
     """
     ordered = sorted(set(seasons))
     if len(ordered) < 2:
@@ -967,34 +1033,19 @@ def forward_gate(
     scored = [i for i, season in enumerate(seasons) if season > ordered[0]]
     if len(scored) < config.min_rows:
         return BlendDecision("dropped_insufficient_rows", None, len(scored))
-    # The two single components, in grid order, so ties break as the weights do.
-    singles = tuple(dict.fromkeys((*(w for w in config.weights if w in (0.0, 1.0)), 0.0, 1.0)))
-
-    def rows(indices: Sequence[int], labels: tuple[str, str]) -> list[BlendRow]:
-        return [
-            BlendRow(seasons[i], outcomes[i], first[labels[0]][i], second[labels[1]][i])
-            for i in indices
-        ]
-
+    choices = forward_choices(seasons, outcomes, first, second, config, known=known)
     gains: list[float] = []
     season_gains: list[tuple[int, float]] = []
     for season in ordered[1:]:
-        allowed = None if known is None else set(known.get(season, ()))
-        earlier = [
-            i
-            for i, item in enumerate(seasons)
-            if item < season and (allowed is None or i in allowed)
-        ]
-        if not earlier:
+        choice = choices[season]
+        if choice is None:
             return BlendDecision("dropped_insufficient_rows", None, len(scored))
-        labels = (_select(first, outcomes, earlier), _select(second, outcomes, earlier))
-        history = rows(earlier, labels)
-        weight = _best_weight(history, config.weights)
-        single = _best_weight(history, singles)
+        a, b = first[choice.labels[0]], second[choice.labels[1]]
         held = [
-            margin_log_loss(single * row.first + (1 - single) * row.second, row.outcome)
-            - margin_log_loss(weight * row.first + (1 - weight) * row.second, row.outcome)
-            for row in rows([i for i, item in enumerate(seasons) if item == season], labels)
+            margin_log_loss(blended_margin(choice.single, a[i], b[i]), outcomes[i])
+            - margin_log_loss(blended_margin(choice.weight, a[i], b[i]), outcomes[i])
+            for i, item in enumerate(seasons)
+            if item == season
         ]
         gains.extend(held)
         season_gains.append((season, math.fsum(held) / len(held)))
@@ -1005,8 +1056,71 @@ def forward_gate(
         return BlendDecision(
             "dropped_not_validated", None, len(gains), mean, error, tuple(season_gains)
         )
-    weight = _best_weight(rows(range(len(seasons)), final), config.weights)
+    final_rows = [
+        BlendRow(seasons[i], outcomes[i], first[final[0]][i], second[final[1]][i])
+        for i in range(len(seasons))
+    ]
+    weight = _best_weight(final_rows, config.weights)
     return BlendDecision("kept", weight, len(gains), mean, error, tuple(season_gains))
+
+
+def _blend_label(labels: tuple[str, str], weight: float) -> str:
+    """An exact, unambiguous grid label for one blend setting."""
+    return json.dumps([labels[0], labels[1], float(weight).hex()])
+
+
+def calibrate_blend(
+    seasons: Sequence[int],
+    outcomes: Sequence[int],
+    first: Mapping[str, Sequence[float]],
+    second: Mapping[str, Sequence[float]],
+    final: tuple[str, str],
+    weight: float,
+    config: CalibrationConfig,
+    blend: BlendConfig = BlendConfig(),
+    *,
+    known: Mapping[int, Collection[int]] | None = None,
+) -> Calibration | CalibrationDecision:
+    """Calibrate a kept blend's margin on out-of-fold blended margins, forward only.
+
+    Each scored tuning season's calibrator is fitted on, and applied to, the
+    blended margins with the learner labels and blend weight
+    ``forward_choices`` chose for that season: on earlier seasons' rows whose
+    results were released before it started (``known``), never on its own
+    season or a later one. ``select_calibration`` then validates forward on
+    those margins with the same ``known`` rows. The final calibrator is fitted
+    on every out-of-fold row's blended margin with the ``final`` labels and
+    ``weight`` the fitted blend uses, so it maps the final blend margin. A
+    season without known earlier rows fails (``insufficient_rows``).
+    """
+    choices = forward_choices(seasons, outcomes, first, second, blend, known=known)
+    settings: dict[str, tuple[tuple[str, str], float]] = {
+        _blend_label(final, weight): (final, weight)
+    }
+    season_labels: dict[int, str] = {}
+    for season, choice in choices.items():
+        if choice is None:
+            scored = sum(1 for item in seasons if item > min(seasons))
+            return CalibrationDecision("insufficient_rows", None, scored)
+        label = _blend_label(choice.labels, choice.weight)
+        settings[label] = (choice.labels, choice.weight)
+        season_labels[season] = label
+    grid = {
+        label: [
+            blended_margin(chosen, a, b)
+            for a, b in zip(first[labels[0]], second[labels[1]])
+        ]
+        for label, (labels, chosen) in settings.items()
+    }
+    return select_calibration(
+        seasons,
+        outcomes,
+        grid,
+        _blend_label(final, weight),
+        config,
+        known=known,
+        season_labels=season_labels,
+    )
 
 
 def blend_gate(rows: Sequence[BlendRow], config: BlendConfig = BlendConfig()) -> BlendDecision:
@@ -1036,6 +1150,7 @@ class BlendFactory:
     features: FeatureConfig = FeatureConfig()
     tuning: TuningConfig = TuningConfig()
     blend: BlendConfig = BlendConfig()
+    calibration: CalibrationConfig | None = None
 
     @property
     def config_digest(self) -> str:
@@ -1046,6 +1161,7 @@ class BlendFactory:
                 "tuning": self.tuning.to_dict(),
                 "blend": self.blend.to_dict(),
                 "learners": [learner.to_dict() for learner in self.learners],
+                **calibration_dict(self.calibration),
             }
         )
 
@@ -1066,6 +1182,9 @@ class BlendFactory:
             )
         splits = chronological_splits(features, window, self.tuning)
         first, second = (tune(learner, splits, train, self.tuning) for learner in self.learners)
+        seasons = [row.season for row in first.out_of_fold]
+        outcomes = [row.outcome for row in first.out_of_fold]
+        known = released_rows(first, splits)
         if not (first.tuned and second.tuned):
             decision = BlendDecision("dropped_untuned_component", None, 0)
         else:
@@ -1074,19 +1193,38 @@ class BlendFactory:
                 row.match_id for row in second.out_of_fold
             ]
             decision = forward_gate(
-                [row.season for row in first.out_of_fold],
-                [row.outcome for row in first.out_of_fold],
+                seasons,
+                outcomes,
                 first.grid,
                 second.grid,
                 (first.label, second.label),
                 self.blend,
-                known=released_rows(first, splits),
+                known=known,
             )
         model = None
         weight = "none"
+        fitted: Calibration | None = None
+        refusal: str | None = f"blend_{decision.status}"
         if decision.kept and decision.weight is not None:
             model = BlendModel(first.model, second.model, decision.weight)
             weight = f"{decision.weight:g}"
+            refusal = None
+            if self.calibration is not None:
+                result = calibrate_blend(
+                    seasons,
+                    outcomes,
+                    first.grid,
+                    second.grid,
+                    (first.label, second.label),
+                    decision.weight,
+                    self.calibration,
+                    self.blend,
+                    known=known,
+                )
+                if isinstance(result, CalibrationDecision):
+                    refusal = f"calibration_{result.status}"
+                else:
+                    fitted = result
         detail = (
             f"[{self.learners[0].kind}:{first.label}]+[{self.learners[1].kind}:{second.label}]"
             f":weight={weight}:{decision.status}"
@@ -1099,10 +1237,11 @@ class BlendFactory:
             model_version=_version(BLEND_MODEL, features, detail),
             training_rows=len(train),
             warnings=_warnings(features, (first, second)),
-            refusal=None if model is not None else f"blend_{decision.status}",
+            refusal=refusal,
             tuned=(first, second),
             training_design=train,
             gate=decision,
+            calibration=fitted,
             lineage=lineage,
         )
 

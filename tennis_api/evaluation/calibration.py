@@ -465,6 +465,7 @@ def select_calibration(
     config: CalibrationConfig = CalibrationConfig(),
     *,
     known: Mapping[int, Collection[int]] | None = None,
+    season_labels: Mapping[int, str] | None = None,
 ) -> Calibration | CalibrationDecision:
     """Choose and fit a calibration forward only; see the module docstring.
 
@@ -474,8 +475,11 @@ def select_calibration(
     results were released before it started; only those earlier rows choose
     its grid label, method and calibrator (a late final published after the
     cutoff is not yet known). Without it every earlier-season row counts.
-    Returns a ``Calibration`` or, when calibration cannot be validated at
-    all, a failed ``CalibrationDecision``.
+    ``season_labels`` replaces the lowest-loss label choice: it names the
+    grid label each scored season uses, which the caller must have chosen on
+    that season's known earlier rows only (the blend chooses its component
+    settings and weight that way). Returns a ``Calibration`` or, when
+    calibration cannot be validated at all, a failed ``CalibrationDecision``.
     """
     if not grid or final_label not in grid:
         return CalibrationDecision("untuned_model", None, 0)
@@ -484,6 +488,10 @@ def select_calibration(
     ):
         raise CalibrationError("out-of-fold margins, seasons and outcomes must align")
     ordered = sorted(set(seasons))
+    if season_labels is not None and (
+        set(season_labels) != set(ordered[1:]) or not set(season_labels.values()) <= set(grid)
+    ):
+        raise CalibrationError("season labels must name a grid label for every scored season")
     if len(ordered) < 2:
         return CalibrationDecision("insufficient_seasons", None, 0)
     scored = [i for i, season in enumerate(seasons) if season > ordered[0]]
@@ -512,7 +520,11 @@ def select_calibration(
         held = [i for i, item in enumerate(seasons) if item == season]
         if not earlier:
             return CalibrationDecision("insufficient_rows", None, len(scored))
-        label = _select_label(grid, outcomes, earlier)
+        label = (
+            _select_label(grid, outcomes, earlier)
+            if season_labels is None
+            else season_labels[season]
+        )
         margins = grid[label]
         start = len(identity_losses)
         valid_at[season] = set()

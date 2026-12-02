@@ -561,8 +561,9 @@ the tuning rows for every grid setting. It validates forward only: every
 tuning season after the first is scored with each learner's grid setting, the
 blend weight (grid 0 to 1 in steps of 0.1) and the better single learner, all
 chosen on the earlier tuning seasons' results released before it started (the
-rows its split trained on, as for calibration). Ties go to the earlier grid
-entry. An earlier season's margins come from models fitted before it, so no
+rows its split trained on, as for calibration). `forward_choices` makes these
+per-season choices, and the blend's calibration reuses them. Ties go to the
+earlier grid entry. An earlier season's margins come from models fitted before it, so no
 outcome of the scored season, of a later one, or released after it started
 reaches any choice it is scored with. A scored season with no such earlier
 row drops the blend (`blend_dropped_insufficient_rows`).
@@ -573,7 +574,8 @@ rows with the settings the learners use. Each scored season's mean gain is
 reported (`season_gains`). Otherwise the fitted blend declines every
 prediction with `blend_dropped_insufficient_rows`, `blend_dropped_unvalidated`,
 `blend_dropped_not_validated` or `blend_dropped_untuned_component`. It never
-substitutes one of its learners.
+substitutes one of its learners. A kept blend with `calibration` set is then
+calibrated as described under "Calibration and Artifacts".
 
 **Explicit failures.** A candidate without training rows declines every
 prediction (`untrained_candidate`) instead of answering 0.5.
@@ -638,7 +640,9 @@ candidate's margin. `LogisticConfig` and `BoostedConfig` take
 `calibration=CalibrationConfig()`; without it a candidate stays uncalibrated
 and answers `calibration_version=None`. Run a calibrated factory under its
 own name (for example `logistic_calibrated`) next to the uncalibrated one, so
-one report scores both on identical folds. The blend is not calibrated.
+one report scores both on identical folds. `BlendFactory` takes
+`calibration=` too. Its `config_digest` includes the calibration only when
+one is set, so uncalibrated digests are unchanged.
 
 **Swap-exact maps.** Every map is odd in the margin, so a swapped context
 still gets the complement:
@@ -683,6 +687,24 @@ loss and ECE before and after (`pre`, `post`), and each scored season's
 method and losses. The out-of-fold models are fitted on fewer seasons than
 the final model, so the map is an estimate for it, not a guarantee.
 
+**Calibrating the blend.** Only a blend the gate keeps is calibrated
+(`calibrate_blend`), and it reads the same out-of-fold rows and the same
+`known` released rows as the gate. Each scored tuning season uses the learner
+settings and blend weight that `forward_choices` chose for it on earlier
+seasons' known rows, never on its own season or a later one. The weight is
+itself a forward choice, not the final weight. The season's calibrator is
+fitted on those earlier rows' blended margins with that weight and applied
+to the season's own blended margins (`select_calibration` with
+`season_labels`). The same forward rule as above then keeps a map or the
+identity. The final calibrator is refitted on every out-of-fold row's blended
+margin with the final settings and weight, so it maps exactly the margin the
+fitted blend predicts with (`blended_margin`, shared with `BlendModel`). A
+blended margin is a convex combination of odd margins and every map is odd,
+so swapped contexts still get exact complements. A failed calibration
+declines every prediction with `calibration_<status>`; the blend never
+answers uncalibrated under a calibrated label. A season with no known earlier
+row fails with `calibration_insufficient_rows`.
+
 **Explicit failures.** With fewer than two tuning seasons, fewer than
 `min_rows` (200) scored rows, an untuned model, or no method fitted at every
 scored season (all margins zero, separable margins, or too few rows for
@@ -709,7 +731,9 @@ candidate by default.
 **Artifacts.** Schema `match_candidate_artifact/2` adds two records to the
 payload. `calibration` holds the calibrator, its configuration, status, rows,
 version and forward decision, or `null` for an uncalibrated candidate.
-`lineage` holds:
+Blend artifacts (a `blend_candidate/1` model holding both learners' models
+and the weight) were already supported and now store the blend's calibration
+the same way. `lineage` holds:
 
 - the fold and window cutoff;
 - the seed;
@@ -758,11 +782,20 @@ Tests on synthetic data with statistics cover:
 - explicit declines without evidence;
 - reproducible digests, round trips to identical predictions, and every
   missing, corrupt or mismatched calibration and lineage error;
-- release decisions that leave the stronger baseline selected.
+- release decisions that leave the stronger baseline selected;
+- for the blend: each scored season calibrated with the gate's forward
+  settings and weight, later and late-released outcomes never reaching an
+  earlier season, row order not mattering, explicit declines, exact
+  complements, and blend artifacts that round-trip with the same digest
+  after loading and saving again.
 
 On those folds the gate keeps the identity for the logistic and boosted
 candidates, and fits Platt scaling to a deliberately overconfident learner
-(the logistic margin times four). That more than halves its ECE. This shows
+(the logistic margin times four). That more than halves its ECE. With the
+gate relaxed for the small fixture (`min_rows=1`, `min_z=0`), a blend of
+two logistic learners on disjoint halves of the feature vector, both margins
+times eight, is calibrated on every fold and its ECE falls. A blend of
+unscaled logistic learners keeps the identity, so its ECE is unchanged. This shows
 the procedure works on invented data; it promises nothing on real matches.
 Calibrated real-data reports and any release decision on real data wait on
 historical ingestion and its gates.
