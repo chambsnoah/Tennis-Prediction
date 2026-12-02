@@ -764,6 +764,52 @@ def test_a_season_score_never_depends_on_its_own_or_later_outcomes():
     assert reference.season_gains[2] != changed.season_gains[2]
 
 
+def test_blend_season_choices_ignore_results_released_after_it_started():
+    """A third of 2021's results are released only after 2022 starts: rewriting
+    them leaves 2022's choices and score unchanged, while 2021 itself is still
+    scored on them. Without ``known`` the rewrite reaches 2022."""
+    rows = _rows(1.0, 1.0, seasons=(2020, 2021, 2022), per_season=300)
+    seasons = [row.season for row in rows]
+    late = {i for i, season in enumerate(seasons) if season == 2021 and i % 3 == 0}
+    known = {
+        2021: [i for i, season in enumerate(seasons) if season < 2021],
+        2022: [i for i, season in enumerate(seasons) if season < 2022 and i not in late],
+    }
+
+    def gate(rows, known):
+        return forward_gate(
+            [row.season for row in rows],
+            [row.outcome for row in rows],
+            {"a": [row.first for row in rows], "b": [-row.first for row in rows]},
+            {"c": [row.second for row in rows]},
+            ("a", "c"),
+            BlendConfig(min_rows=1),
+            known=known,
+        )
+
+    rewritten = [
+        replace(row, outcome=1 - row.outcome) if i in late else row
+        for i, row in enumerate(rows)
+    ]
+    reference, changed = gate(rows, known), gate(rewritten, known)
+    assert reference.season_gains[1] == changed.season_gains[1]
+    assert reference.season_gains[0] != changed.season_gains[0]
+    assert gate(rows, None).season_gains[1] != gate(rewritten, None).season_gains[1]
+
+
+def test_a_season_without_released_earlier_rows_drops_the_blend():
+    rows = _rows(1.0, 1.0)
+    decision = forward_gate(
+        [row.season for row in rows],
+        [row.outcome for row in rows],
+        {"": [row.first for row in rows]},
+        {"": [row.second for row in rows]},
+        ("", ""),
+        known={2021: range(500), 2022: []},
+    )
+    assert decision.status == "dropped_insufficient_rows" and decision.weight is None
+
+
 def test_blend_season_scores_ignore_later_tuning_results(window):
     factory = BlendFactory(
         (LogisticLearner(), BoostedLearner(QUICK_BOOSTED)), blend=BlendConfig(min_rows=1)
@@ -786,7 +832,7 @@ def test_a_kept_blend_predicts_the_convex_logit_blend(monkeypatch, window, recor
     monkeypatch.setattr(
         candidates,
         "forward_gate",
-        lambda seasons, outcomes, first, second, final, config: BlendDecision(
+        lambda seasons, outcomes, first, second, final, config, *, known: BlendDecision(
             "kept", 0.25, len(seasons)
         ),
     )

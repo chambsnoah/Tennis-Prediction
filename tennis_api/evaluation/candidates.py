@@ -11,7 +11,8 @@ fold's ``TrainingWindow`` and queries it only through ``predict``.
   when forward-validated out-of-fold evidence inside the training window
   supports it (``forward_gate``): each scored tuning season uses component
   settings, a blend weight and a single-component comparator chosen on
-  earlier tuning seasons only. Otherwise it declines every prediction.
+  earlier tuning seasons' results released before it started. Otherwise it
+  declines every prediction.
 - The boosted tree lives in ``tennis_api.evaluation.boosted`` because it needs
   NumPy and XGBoost (the ``ml`` extra); this module stays pure Python.
 
@@ -58,7 +59,7 @@ import json
 import math
 from pathlib import Path
 import platform
-from typing import Any, Callable, Final, Iterable, Mapping, Protocol, Sequence
+from typing import Any, Callable, Collection, Final, Iterable, Mapping, Protocol, Sequence
 
 from tennis_api.evaluation.calibration import (
     CALIBRATION_VERSION,
@@ -724,6 +725,18 @@ def training_lineage(window: TrainingWindow, config_digest: str) -> dict[str, An
     }
 
 
+def released_rows(tuned: TunedModel, splits: Sequence[Split]) -> dict[int, list[int]]:
+    """For each tuning season, the indices of ``tuned``'s out-of-fold rows its
+    split trained on: earlier-season results released before it started."""
+    known = {}
+    for split in splits:
+        released = {row.match_id for row in split.train}
+        known[split.season] = [
+            index for index, row in enumerate(tuned.out_of_fold) if row.match_id in released
+        ]
+    return known
+
+
 def calibrate(
     tuned: TunedModel, splits: Sequence[Split], config: CalibrationConfig
 ) -> Calibration | CalibrationDecision:
@@ -735,19 +748,13 @@ def calibrate(
     """
     if not tuned.tuned:
         return CalibrationDecision("untuned_model", None, 0)
-    known = {}
-    for split in splits:
-        released = {row.match_id for row in split.train}
-        known[split.season] = [
-            index for index, row in enumerate(tuned.out_of_fold) if row.match_id in released
-        ]
     return select_calibration(
         [row.season for row in tuned.out_of_fold],
         [row.outcome for row in tuned.out_of_fold],
         tuned.grid,
         tuned.label,
         config,
-        known=known,
+        known=released_rows(tuned, splits),
     )
 
 
@@ -934,6 +941,8 @@ def forward_gate(
     second: Mapping[str, Sequence[float]],
     final: tuple[str, str],
     config: BlendConfig = BlendConfig(),
+    *,
+    known: Mapping[int, Collection[int]] | None = None,
 ) -> BlendDecision:
     """Decide from out-of-fold margins whether a blend helps, forward only.
 
@@ -943,9 +952,14 @@ def forward_gate(
     blend weight and the better single component, all chosen on the rows of
     earlier tuning seasons only. Those rows' margins come from models fitted
     before them, so no outcome of the scored season or a later one reaches a
-    choice it is scored with. The blend is kept only if the mean per-row gain
-    is more than ``min_z`` standard errors above zero; the final weight is
-    then chosen on all rows with the ``final`` labels the components use.
+    choice it is scored with. ``known`` maps a scored season to the row
+    indices whose results were released before it started (a late final
+    published after the cutoff is not known yet); without it every
+    earlier-season row counts. A scored season with no known earlier row
+    drops the blend (``dropped_insufficient_rows``). The blend is kept only if
+    the mean per-row gain is more than ``min_z`` standard errors above zero;
+    the final weight is then chosen on all rows with the ``final`` labels the
+    components use.
     """
     ordered = sorted(set(seasons))
     if len(ordered) < 2:
@@ -965,11 +979,18 @@ def forward_gate(
     gains: list[float] = []
     season_gains: list[tuple[int, float]] = []
     for season in ordered[1:]:
-        earlier = [i for i, item in enumerate(seasons) if item < season]
+        allowed = None if known is None else set(known.get(season, ()))
+        earlier = [
+            i
+            for i, item in enumerate(seasons)
+            if item < season and (allowed is None or i in allowed)
+        ]
+        if not earlier:
+            return BlendDecision("dropped_insufficient_rows", None, len(scored))
         labels = (_select(first, outcomes, earlier), _select(second, outcomes, earlier))
-        known = rows(earlier, labels)
-        weight = _best_weight(known, config.weights)
-        single = _best_weight(known, singles)
+        history = rows(earlier, labels)
+        weight = _best_weight(history, config.weights)
+        single = _best_weight(history, singles)
         held = [
             margin_log_loss(single * row.first + (1 - single) * row.second, row.outcome)
             - margin_log_loss(weight * row.first + (1 - weight) * row.second, row.outcome)
@@ -1059,6 +1080,7 @@ class BlendFactory:
                 second.grid,
                 (first.label, second.label),
                 self.blend,
+                known=released_rows(first, splits),
             )
         model = None
         weight = "none"
