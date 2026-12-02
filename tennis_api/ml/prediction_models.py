@@ -16,7 +16,9 @@ from enum import Enum
 import pickle
 import joblib
 
-# ML imports with fallbacks
+# ML imports. There are no stand-in models: without scikit-learn and XGBoost
+# nothing here trains or predicts, and callers get an explicit error instead of
+# random or ranking-derived output presented as a model.
 try:
     from sklearn.ensemble import RandomForestClassifier, RandomForestRegressor, IsolationForest
     from sklearn.linear_model import LogisticRegression, LinearRegression
@@ -25,29 +27,19 @@ try:
     from sklearn.metrics import accuracy_score, precision_score, recall_score, f1_score
     from sklearn.metrics import mean_squared_error, mean_absolute_error, r2_score
     from sklearn.preprocessing import StandardScaler
+    from sklearn.utils.validation import check_is_fitted
     import xgboost as xgb
     ML_AVAILABLE = True
 except ImportError:
-    print("Warning: ML libraries not available. Using fallback implementations.")
     ML_AVAILABLE = False
-    
-    # Fallback classes
-    class RandomForestClassifier:
-        def __init__(self, **kwargs): pass
-        def fit(self, X, y): pass
-        def predict(self, X): return np.zeros(len(X))
-        def predict_proba(self, X): return np.random.rand(len(X), 2)
-    
-    class RandomForestRegressor:
-        def __init__(self, **kwargs): pass
-        def fit(self, X, y): pass
-        def predict(self, X): return np.zeros(len(X))
-    
-    class LogisticRegression:
-        def __init__(self, **kwargs): pass
-        def fit(self, X, y): pass
-        def predict(self, X): return np.zeros(len(X))
-        def predict_proba(self, X): return np.random.rand(len(X), 2)
+
+
+class ModelNotTrained(RuntimeError):
+    """The legacy outcome model has not been trained; no fallback is produced."""
+
+
+class ModelArtifactError(ValueError):
+    """A saved legacy outcome model is corrupt or holds no trained model."""
 
 
 class ModelType(Enum):
@@ -176,8 +168,10 @@ class OutcomePredictor:
         Returns:
             Training performance metrics
         """
-        if not ML_AVAILABLE or not X or not y:
-            return {'accuracy': 0.5, 'precision': 0.5, 'recall': 0.5, 'f1': 0.5}
+        if not ML_AVAILABLE:
+            raise ModelNotTrained("training the outcome model needs scikit-learn and xgboost")
+        if not X or not y:
+            raise ValueError("training the outcome model needs features and outcomes")
         
         X_array = np.array(X)
         y_array = np.array(y)
@@ -213,6 +207,8 @@ class OutcomePredictor:
                 metrics[f'{model_name}_cv_std'] = cv_scores.std()
                 
             except Exception as e:
+                if model_name == 'primary':
+                    raise ModelNotTrained(f"the primary outcome model failed to train: {e}") from e
                 print(f"Warning: Failed to train {model_name}: {e}")
                 continue
         
@@ -239,15 +235,8 @@ class OutcomePredictor:
         Returns:
             PredictionResult with winner prediction and confidence
         """
-        if not self.is_trained or not ML_AVAILABLE:
-            # Fallback prediction
-            return PredictionResult(
-                prediction=1,  # Player 1 wins
-                confidence=0.5,
-                model_type=ModelType.OUTCOME,
-                features_used=self.feature_names,
-                explanation={'method': 'fallback', 'reason': 'model_not_trained'}
-            )
+        if not self.is_trained or not ML_AVAILABLE or 'primary' not in self.models:
+            raise ModelNotTrained("the outcome model is not trained; no fallback is produced")
         
         X = np.array([features])
         
@@ -267,19 +256,11 @@ class OutcomePredictor:
                 print(f"Warning: Prediction failed for {model_name}: {e}")
                 continue
         
-        if not predictions:
-            # Fallback if all models fail
-            return PredictionResult(
-                prediction=1,
-                confidence=0.5,
-                model_type=ModelType.OUTCOME,
-                features_used=self.feature_names,
-                explanation={'method': 'fallback', 'reason': 'prediction_failed'}
-            )
+        if 'primary' not in predictions:
+            raise ModelNotTrained("the primary outcome model could not predict")
         
-        # Ensemble prediction (majority vote)
-        primary_prediction = predictions.get('primary', 1)
-        primary_proba = probabilities.get('primary', [0.5, 0.5])
+        primary_prediction = predictions['primary']
+        primary_proba = probabilities['primary']
         
         # Calculate confidence as the maximum probability
         confidence = max(primary_proba)
@@ -301,45 +282,52 @@ class OutcomePredictor:
         )
     
     def save_model(self, file_path: str) -> None:
-        """Save trained model to file"""
+        """Save a trained model; an untrained one is refused, not stored."""
+        if not ML_AVAILABLE or not self.is_trained or 'primary' not in self.models:
+            raise ModelNotTrained("only a trained outcome model can be saved")
         model_data = {
             'config': self.config.to_dict(),
             'feature_names': self.feature_names,
             'training_scores': self.training_scores,
             'feature_importance': self.feature_importance,
-            'is_trained': self.is_trained
+            'is_trained': True
         }
-        
-        if ML_AVAILABLE:
-            # Save sklearn models using joblib
-            joblib.dump({
-                'models': self.models,
-                'metadata': model_data
-            }, file_path)
-        else:
-            # Save metadata only
-            with open(file_path, 'w') as f:
-                json.dump(model_data, f, indent=2)
+        joblib.dump({'models': self.models, 'metadata': model_data}, file_path)
     
     def load_model(self, file_path: str) -> None:
-        """Load trained model from file"""
-        if ML_AVAILABLE:
-            try:
-                data = joblib.load(file_path)
-                self.models = data['models']
-                metadata = data['metadata']
-            except:
-                # Fallback to JSON
-                with open(file_path, 'r') as f:
-                    metadata = json.load(f)
-        else:
-            with open(file_path, 'r') as f:
-                metadata = json.load(f)
-        
-        self.feature_names = metadata['feature_names']
-        self.training_scores = metadata['training_scores']
-        self.feature_importance = metadata['feature_importance']
-        self.is_trained = metadata['is_trained']
+        """Load a trusted local artifact written by ``save_model``.
+
+        A missing file raises ``FileNotFoundError``; an unreadable, malformed or
+        untrained artifact raises ``ModelArtifactError``. Nothing falls back.
+        """
+        if not ML_AVAILABLE:
+            raise ModelNotTrained("loading the outcome model needs scikit-learn and xgboost")
+        try:
+            data = joblib.load(file_path)
+        except FileNotFoundError:
+            raise
+        except Exception as exc:
+            raise ModelArtifactError(f"corrupt outcome model artifact: {file_path}") from exc
+        if not isinstance(data, dict) or not isinstance(data.get('models'), dict) \
+                or not isinstance(data.get('metadata'), dict):
+            raise ModelArtifactError(f"malformed outcome model artifact: {file_path}")
+        models, metadata = data['models'], data['metadata']
+        if metadata.get('is_trained') is not True or 'primary' not in models:
+            raise ModelArtifactError(f"outcome model artifact holds no trained model: {file_path}")
+        try:
+            check_is_fitted(models['primary'])
+        except Exception as exc:
+            raise ModelArtifactError(
+                f"outcome model artifact holds an unfitted model: {file_path}"
+            ) from exc
+        try:
+            self.feature_names = list(metadata['feature_names'])
+            self.training_scores = dict(metadata['training_scores'])
+            self.feature_importance = dict(metadata['feature_importance'])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ModelArtifactError(f"malformed outcome model metadata: {file_path}") from exc
+        self.models = models
+        self.is_trained = True
 
 
 class ScorePredictor:

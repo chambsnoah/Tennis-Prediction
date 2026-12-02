@@ -257,10 +257,12 @@ class PredictionEnsemble:
         # Transform features
         feature_vector = self.feature_extractor.transform_features(features_dict)
         
-        # Get individual model predictions
+        # Get individual model predictions. A ranking heuristic standing in for
+        # an untrained model is recorded under ``fallbacks``, never as a model.
         predictions = {}
         confidences = {}
         explanations = {}
+        fallbacks = []
         
         # Outcome prediction
         if self.outcome_predictor.is_trained:
@@ -277,9 +279,10 @@ class PredictionEnsemble:
                 confidence=0.6,
                 model_type=ModelType.OUTCOME,
                 features_used=list(features_dict.keys()),
-                explanation={'method': 'ranking_fallback'}
+                explanation={'method': 'ranking_fallback', 'trained_ml': False}
             )
             confidences['outcome'] = 0.6
+            fallbacks.append('outcome')
         
         # Unvalidated score models neither emit details nor affect confidence.
         
@@ -298,9 +301,10 @@ class PredictionEnsemble:
                 confidence=0.5,
                 model_type=ModelType.UPSET,
                 features_used=list(features_dict.keys()),
-                explanation={'method': 'ranking_fallback'}
+                explanation={'method': 'ranking_fallback', 'trained_ml': False}
             )
             confidences['upset'] = 0.5
+            fallbacks.append('upset')
         
         # Combine predictions using ensemble method
         ensemble_result = self._combine_predictions(predictions, confidences, explanations)
@@ -325,9 +329,11 @@ class PredictionEnsemble:
             upset_factors=ensemble_result['upset_factors'],
             overall_confidence=ensemble_result['overall_confidence'],
             prediction_timestamp=datetime.now(),
-            models_used=list(predictions.keys()),
+            models_used=[name for name in predictions if name not in fallbacks],
             feature_importance=feature_importance,
             explanation={**ensemble_result['explanation'],
+                         'fallbacks': {name: 'ranking_fallback' for name in fallbacks},
+                         'trained_ml': self.outcome_predictor.is_trained,
                          'missing_features': self.feature_extractor.missing_features.copy(),
                          'imputation_policy': self.feature_extractor.config.handle_missing_values
                          if self.feature_extractor.is_fitted else None},
@@ -532,14 +538,16 @@ class PredictionEnsemble:
         import joblib
 
         joblib.dump(self.feature_extractor, f"{file_path}_features.joblib")
-        # Save individual models
-        self.outcome_predictor.save_model(f"{file_path}_outcome.joblib")
+        # Save individual models; an untrained outcome model is not stored.
+        if self.outcome_predictor.is_trained:
+            self.outcome_predictor.save_model(f"{file_path}_outcome.joblib")
         
         # Save ensemble metadata
         ensemble_data = {
             'config': self.config.to_dict(),
             'model_performances': self.model_performances,
             'is_trained': self.is_trained,
+            'outcome_trained': self.outcome_predictor.is_trained,
             'feature_names': self.feature_extractor.feature_names,
             'preprocessing_version': 1,
             'ensemble_statistics': self.get_ensemble_statistics()
@@ -559,12 +567,15 @@ class PredictionEnsemble:
         extractor = joblib.load(f"{file_path}_features.joblib")
         if not isinstance(extractor, FeatureExtractor) or (ensemble_data.get('is_trained') and not extractor.is_fitted):
             raise ValueError("Trained ensemble requires fitted feature preprocessing")
+        # A trained outcome model must load (missing, corrupt or untrained
+        # artifacts raise); an older file without the flag is taken as trained.
+        # Load into a fresh predictor first, so a failure changes nothing here;
+        # a state saved untrained never keeps a previously loaded model.
+        outcome = OutcomePredictor()
+        if ensemble_data.get('outcome_trained', ensemble_data.get('is_trained', False)):
+            outcome.load_model(f"{file_path}_outcome.joblib")
         self.feature_extractor = extractor
-        # Load individual models
-        try:
-            self.outcome_predictor.load_model(f"{file_path}_outcome.joblib")
-        except FileNotFoundError:
-            print("Warning: Outcome model file not found")
+        self.outcome_predictor = outcome
         
         self.model_performances = ensemble_data.get('model_performances', {})
         self.is_trained = ensemble_data.get('is_trained', False)

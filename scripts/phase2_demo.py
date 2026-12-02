@@ -18,7 +18,7 @@ from tennis_api.models.enhanced_player import PlayerEnhanced, ContextualFactors
 from tennis_api.models.ai_player import PlayerAI, PerformanceContext
 from tennis_api.models.player_stats import PlayerStats, ServeStatistics, ReturnStatistics, SurfaceStats
 from tennis_api.ml.feature_engineering import FeatureExtractor, FeatureConfig
-from tennis_api.ml.prediction_models import OutcomePredictor, ScorePredictor, UpsetDetector
+from tennis_api.ml.prediction_models import ModelNotTrained, OutcomePredictor, ScorePredictor, UpsetDetector
 from tennis_api.ml.ensemble import PredictionEnsemble, EnsembleConfig
 
 
@@ -265,10 +265,15 @@ def demonstrate_ml_predictions():
     score_predictor = ScorePredictor()
     upset_detector = UpsetDetector()
     
-    # Outcome prediction
-    outcome_result = outcome_predictor.predict(features)
-    winner_name = "Nadal" if outcome_result.prediction == 1 else "Djokovic"
-    print(f"   Match Winner: {winner_name} (Confidence: {outcome_result.confidence:.3f})")
+    # Outcome prediction: an untrained model refuses rather than guessing.
+    try:
+        outcome_result = outcome_predictor.predict(features)
+    except ModelNotTrained as exc:
+        outcome_result = None
+        print(f"   Match Winner: unavailable ({exc})")
+    else:
+        winner_name = "Nadal" if outcome_result.prediction == 1 else "Djokovic"
+        print(f"   Match Winner: {winner_name} (Confidence: {outcome_result.confidence:.3f})")
     
     # Score prediction
     score_result = score_predictor.predict(features)
