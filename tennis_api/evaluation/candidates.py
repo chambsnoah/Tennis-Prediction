@@ -31,9 +31,16 @@ Every model's margin is antisymmetric in the feature vector (no intercept for
 the logistic, explicit antisymmetrisation for the tree, convex logit blends),
 so a swapped context gets the exact complement.
 
+**Calibration.** With ``calibration`` in its configuration, a candidate maps
+its margin through a swap-exact calibrator fitted on the tuning seasons'
+out-of-fold margins (``tennis_api.evaluation.calibration``) and declines with
+``calibration_<status>`` when that cannot be validated.
+
 **Artifacts.** ``save_artifact`` writes a checksummed JSON file holding the
 model, the fitted preprocessor, the feature configuration, the exact Elo
-settings, the training cutoff and the training match IDs it was trained with;
+settings, the calibration, the lineage (training-data digest, seed, code,
+configuration, schema and package versions), the training cutoff and the
+training match IDs it was trained with;
 a candidate refuses to predict a match it was trained on. ``load_artifact`` raises ``ArtifactMissing``, ``ArtifactCorrupt``,
 ``ArtifactUntrained`` or ``ArtifactMismatch`` (also for a feature state
 before the artifact's training cutoff); it never falls back to a ranking
@@ -46,12 +53,23 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime
 import importlib
+from importlib import metadata
 import json
 import math
 from pathlib import Path
-from typing import Any, Callable, Iterable, Mapping, Protocol, Sequence
+import platform
+from typing import Any, Callable, Final, Iterable, Mapping, Protocol, Sequence
 
-from tennis_api.evaluation.data import digest_json, event_cutoff
+from tennis_api.evaluation.calibration import (
+    CALIBRATION_VERSION,
+    Calibration,
+    CalibrationConfig,
+    CalibrationDecision,
+    calibrator_from_dict,
+    select_calibration,
+    sigmoid,
+)
+from tennis_api.evaluation.data import CUTOFF_POLICY, digest_json, event_cutoff
 from tennis_api.evaluation.elo import RATED_STATUSES, EloFactory, EloParameters, result_release
 from tennis_api.evaluation.features import (
     FEATURE_VERSION,
@@ -63,7 +81,7 @@ from tennis_api.evaluation.features import (
     fit_features,
     fit_ridge_logistic,
 )
-from tennis_api.evaluation.harness import PredictionUnavailable, TrainingWindow
+from tennis_api.evaluation.harness import HARNESS_VERSION, PredictionUnavailable, TrainingWindow
 from tennis_api.models.canonical import (
     Match,
     MatchId,
@@ -75,7 +93,9 @@ from tennis_api.models.canonical import (
 LOGISTIC_MODEL = "logistic_candidate/1"
 BOOSTED_MODEL = "boosted_tree_candidate/1"
 BLEND_MODEL = "blend_candidate/1"
-ARTIFACT_SCHEMA = "match_candidate_artifact/1"
+ARTIFACT_SCHEMA = "match_candidate_artifact/2"
+# Earlier schemas: recognised, checksummed files that this code cannot load.
+OLDER_ARTIFACT_SCHEMAS = ("match_candidate_artifact/1",)
 _BOOSTED_MODULE = "tennis_api.evaluation.boosted"
 Vector = tuple[float, ...]
 
@@ -103,13 +123,6 @@ class ArtifactUntrained(ArtifactError):
 
 class ArtifactMismatch(ArtifactError):
     """The artifact was trained with other features than the ones supplied."""
-
-
-def sigmoid(value: float) -> float:
-    if value >= 0:
-        return 1 / (1 + math.exp(-value))
-    exp = math.exp(value)
-    return exp / (1 + exp)
 
 
 def margin_log_loss(margin: float, outcome: int) -> float:
@@ -305,6 +318,7 @@ class LogisticConfig:
     ridge_grid: tuple[float, ...] = (0.03, 0.1, 0.3, 1.0, 3.0, 10.0, 30.0, 100.0)
     default_ridge: float = 1.0
     iterations: int = 50
+    calibration: CalibrationConfig | None = None
 
     def __post_init__(self) -> None:
         if (
@@ -323,7 +337,14 @@ class LogisticConfig:
             "ridge_grid": list(self.ridge_grid),
             "default_ridge": self.default_ridge,
             "iterations": self.iterations,
+            **calibration_dict(self.calibration),
         }
+
+
+def calibration_dict(config: CalibrationConfig | None) -> dict[str, Any]:
+    """The calibration entry of a factory configuration; absent when the
+    candidate is uncalibrated, so uncalibrated digests are unchanged."""
+    return {} if config is None else {"calibration": config.to_dict()}
 
 
 def _ridge_label(ridge: float) -> str:
@@ -573,6 +594,8 @@ class CandidateProvider:
         gate: BlendDecision | None = None,
         training_cutoff: datetime | None = None,
         training_matches: Iterable[MatchId] | None = None,
+        calibration: Calibration | None = None,
+        lineage: Mapping[str, Any] | None = None,
     ) -> None:
         if training_cutoff is None:
             training_cutoff = features.as_of
@@ -604,6 +627,13 @@ class CandidateProvider:
             if training_matches is None
             else training_matches
         )
+        self.calibration = calibration
+        self.lineage = None if lineage is None else dict(lineage)
+
+    @property
+    def calibration_version(self) -> str | None:
+        """``None`` only for a candidate built without calibration."""
+        return None if self.calibration is None else self.calibration.version
 
     @property
     def trained(self) -> bool:
@@ -630,12 +660,17 @@ class CandidateProvider:
         margin = self.model.margin(x, block)
         if not math.isfinite(margin):
             raise PredictionUnavailable("non_finite_margin")
+        probability = (
+            sigmoid(margin)
+            if self.calibration is None
+            else self.calibration.calibrator.probability(margin)
+        )
         return MatchProbability(
             player1_id=context.player1_id,
             player2_id=context.player2_id,
-            player1_win_probability=sigmoid(margin),
+            player1_win_probability=probability,
             model_version=self.model_version,
-            calibration_version=None,
+            calibration_version=self.calibration_version,
             cutoff=context.cutoff,
             context_digest=context.digest,
             coverage=self.preprocessor.coverage(features),
@@ -660,14 +695,78 @@ def _version(kind: str, features: AsOfFeatures, detail: str) -> str:
     )
 
 
+def window_digest(window: TrainingWindow) -> str:
+    """Order-independent SHA-256 of every record a fit could read."""
+
+    def records(items: Iterable[Any]) -> list[Any]:
+        return sorted((item.to_dict() for item in items), key=digest_json)
+
+    return digest_json(
+        {
+            "events": records(window.events),
+            "matches": records(window.matches),
+            "rankings": records(window.rankings),
+            "statistics": records(window.statistics),
+        }
+    )
+
+
+def training_lineage(window: TrainingWindow, config_digest: str) -> dict[str, Any]:
+    """What a fit was trained on and with: fold, window cutoff, seed, data
+    digest, cutoff policy and the factory's configuration digest."""
+    return {
+        "fold": window.fold.to_dict(),
+        "window_cutoff": window.cutoff.isoformat(),
+        "seed": window.seed,
+        "training_data_digest": window_digest(window),
+        "cutoff_policy": CUTOFF_POLICY,
+        "config_digest": config_digest,
+    }
+
+
+def calibrate(
+    tuned: TunedModel, splits: Sequence[Split], config: CalibrationConfig
+) -> Calibration | CalibrationDecision:
+    """Calibrate on ``tuned``'s out-of-fold margins only (tuning seasons of the
+    training window); a failed decision when there is no such evidence.
+
+    Each scored season sees only the earlier out-of-fold rows its split
+    trained on, i.e. results released before that season started.
+    """
+    if not tuned.tuned:
+        return CalibrationDecision("untuned_model", None, 0)
+    known = {}
+    for split in splits:
+        released = {row.match_id for row in split.train}
+        known[split.season] = [
+            index for index, row in enumerate(tuned.out_of_fold) if row.match_id in released
+        ]
+    return select_calibration(
+        [row.season for row in tuned.out_of_fold],
+        [row.outcome for row in tuned.out_of_fold],
+        tuned.grid,
+        tuned.label,
+        config,
+        known=known,
+    )
+
+
 def fit_candidate(
     learner: Learner,
     window: TrainingWindow,
     feature_config: FeatureConfig,
     tuning: TuningConfig,
+    calibration: CalibrationConfig | None = None,
+    config_digest: str = "",
 ) -> CandidateProvider:
-    """Fit features, tune ``learner`` inside the window and refit on all rows."""
+    """Fit features, tune ``learner`` inside the window, refit on all rows and,
+    with ``calibration``, calibrate on the out-of-fold tuning margins.
+
+    A calibration that cannot be validated makes the candidate decline
+    (``calibration_<status>``); it never answers uncalibrated instead.
+    """
     features = fit_features(window, feature_config)
+    lineage = training_lineage(window, config_digest)
     train = design(features.preprocessor, features.training_rows)
     if not train:
         return CandidateProvider(
@@ -678,9 +777,19 @@ def fit_candidate(
             model_version=_version(learner.kind, features, "untrained"),
             training_rows=0,
             refusal="untrained_candidate",
+            lineage=lineage,
         )
-    tuned = tune(learner, chronological_splits(features, window, tuning), train, tuning)
+    splits = chronological_splits(features, window, tuning)
+    tuned = tune(learner, splits, train, tuning)
     status = "tuned" if tuned.tuned else "untuned_defaults"
+    fitted: Calibration | None = None
+    refusal: str | None = None
+    if calibration is not None:
+        result = calibrate(tuned, splits, calibration)
+        if isinstance(result, CalibrationDecision):
+            refusal = f"calibration_{result.status}"
+        else:
+            fitted = result
     return CandidateProvider(
         features=features,
         preprocessor=features.preprocessor,
@@ -689,8 +798,11 @@ def fit_candidate(
         model_version=_version(learner.kind, features, f"{tuned.label}:{status}"),
         training_rows=len(train),
         warnings=_warnings(features, (tuned,)),
+        refusal=refusal,
         tuned=(tuned,),
         training_design=train,
+        calibration=fitted,
+        lineage=lineage,
     )
 
 
@@ -711,7 +823,15 @@ class LogisticCandidateFactory:
         return digest_json(self.config.to_dict())
 
     def fit(self, window: TrainingWindow) -> CandidateProvider:
-        return fit_candidate(self.learner, window, self.config.features, self.config.tuning)
+        config = self.config
+        return fit_candidate(
+            self.learner,
+            window,
+            config.features,
+            config.tuning,
+            config.calibration,
+            self.config_digest,
+        )
 
 
 # --- blend ----------------------------------------------------------------------
@@ -910,6 +1030,7 @@ class BlendFactory:
 
     def fit(self, window: TrainingWindow) -> CandidateProvider:
         features = fit_features(window, self.features)
+        lineage = training_lineage(window, self.config_digest)
         train = design(features.preprocessor, features.training_rows)
         if not train:
             return CandidateProvider(
@@ -920,6 +1041,7 @@ class BlendFactory:
                 model_version=_version(BLEND_MODEL, features, "untrained"),
                 training_rows=0,
                 refusal="untrained_candidate",
+                lineage=lineage,
             )
         splits = chronological_splits(features, window, self.tuning)
         first, second = (tune(learner, splits, train, self.tuning) for learner in self.learners)
@@ -959,6 +1081,7 @@ class BlendFactory:
             tuned=(first, second),
             training_design=train,
             gate=decision,
+            lineage=lineage,
         )
 
 
@@ -990,17 +1113,83 @@ def _payload_digest(payload: Mapping[str, Any]) -> str:
     return digest_json(payload)
 
 
-def save_artifact(provider: CandidateProvider, path: Path) -> str:
+SCHEMAS: Final[Mapping[str, str]] = {
+    "artifact": ARTIFACT_SCHEMA,
+    "features": FEATURE_VERSION,
+    "calibration": CALIBRATION_VERSION,
+    "harness": HARNESS_VERSION,
+}
+# Packages whose version can change a stored model's predictions, by model kind.
+_MODEL_PACKAGES: Final[Mapping[str, tuple[str, ...]]] = {BOOSTED_MODEL: ("numpy", "xgboost")}
+
+
+class _Unchecked:
+    """Sentinel: ``load_artifact`` does not compare the calibration config."""
+
+
+UNCHECKED: Final = _Unchecked()
+
+
+def _model_kinds(stored: Mapping[str, Any]) -> set[str]:
+    kinds = {str(stored.get("kind"))}
+    for component in stored.get("components", ()) or ():
+        if isinstance(component, Mapping):
+            kinds |= _model_kinds(component)
+    return kinds
+
+
+def model_dependencies(stored: Mapping[str, Any]) -> dict[str, str | None]:
+    """Installed versions of the packages the stored model's kinds need
+    (``None`` when absent); pure-Python models need none."""
+    packages = sorted(
+        {package for kind in _model_kinds(stored) for package in _MODEL_PACKAGES.get(kind, ())}
+    )
+    result: dict[str, str | None] = {}
+    for package in packages:
+        try:
+            result[package] = metadata.version(package)
+        except metadata.PackageNotFoundError:
+            result[package] = None
+    return result
+
+
+def _calibration_record(calibration: Calibration | None) -> dict[str, Any] | None:
+    if calibration is None:
+        return None
+    decision = calibration.decision
+    return {
+        "config": calibration.config.to_dict(),
+        "calibrator": calibration.calibrator.to_dict(),
+        "status": decision.status,
+        "rows": decision.rows,
+        "version": calibration.version,
+        "decision": calibration.decision_record(),
+    }
+
+
+def save_artifact(provider: CandidateProvider, path: Path, *, code_version: str) -> str:
     """Write a checksummed artifact; returns the payload digest.
 
-    Refuses (``ArtifactUntrained``) a candidate that declines predictions, so
-    no stored file can stand for a model that was never trained.
+    The payload binds the model, preprocessor, feature configuration, exact
+    Elo settings, calibrator (with its configuration and decision), training
+    cutoff and match IDs, and the lineage: fold, window cutoff, seed,
+    training-data digest, cutoff policy, factory configuration digest,
+    ``code_version``, schema versions and the package versions the model
+    needs. Nothing time-dependent is stored, so equal inputs give an equal
+    digest. Refuses (``ArtifactUntrained``) a candidate that declines
+    predictions, so no stored file can stand for a model that was never
+    trained or a calibration that failed.
     """
     if not provider.trained or provider.model is None:
         raise ArtifactUntrained(
             f"candidate has no trained model ({provider.refusal or 'untrained_candidate'})"
         )
+    if provider.lineage is None:
+        raise ArtifactError("candidate has no training lineage")
+    if not code_version.strip():
+        raise ValueError("a code version is required")
     features = provider.features
+    model = provider.model.to_dict()
     payload = {
         "kind": provider.kind,
         "model_version": provider.model_version,
@@ -1013,7 +1202,15 @@ def save_artifact(provider: CandidateProvider, path: Path) -> str:
         "training_cutoff": provider.training_cutoff.isoformat(),
         "training_matches": sorted(provider.training_matches),
         "preprocessor": provider.preprocessor.to_dict(),
-        "model": provider.model.to_dict(),
+        "model": model,
+        "calibration": _calibration_record(provider.calibration),
+        "lineage": {
+            **provider.lineage,
+            "code_version": code_version,
+            "schemas": dict(SCHEMAS),
+            "python": platform.python_version(),
+            "dependencies": model_dependencies(model),
+        },
     }
     digest = _payload_digest(payload)
     document = {"schema": ARTIFACT_SCHEMA, "sha256": digest, "payload": payload}
@@ -1021,7 +1218,7 @@ def save_artifact(provider: CandidateProvider, path: Path) -> str:
     return digest
 
 
-def _read_payload(path: Path) -> dict[str, Any]:
+def _read_document(path: Path) -> tuple[str, dict[str, Any]]:
     try:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError as exc:
@@ -1032,22 +1229,199 @@ def _read_payload(path: Path) -> dict[str, Any]:
         document = json.loads(text)
     except ValueError as exc:
         raise ArtifactCorrupt(f"candidate artifact at {path} is not JSON") from exc
-    if not isinstance(document, dict) or document.get("schema") != ARTIFACT_SCHEMA:
+    schema = document.get("schema") if isinstance(document, dict) else None
+    if schema != ARTIFACT_SCHEMA and schema not in OLDER_ARTIFACT_SCHEMAS:
         raise ArtifactCorrupt(f"candidate artifact at {path} has an unknown schema")
+    assert isinstance(document, dict)
     payload = document.get("payload")
     if not isinstance(payload, dict) or document.get("sha256") != _payload_digest(payload):
         raise ArtifactCorrupt(f"candidate artifact at {path} fails its checksum")
-    return payload
+    if schema != ARTIFACT_SCHEMA:
+        raise ArtifactMismatch(
+            f"candidate artifact at {path} uses the older schema {schema}; "
+            f"retrain and save it as {ARTIFACT_SCHEMA}"
+        )
+    return str(document["sha256"]), payload
 
 
-def load_artifact(path: Path, features: AsOfFeatures) -> CandidateProvider:
+def _number(value: object) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise ValueError("expected a finite number")
+    return float(value)
+
+
+def _integer(value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError("expected an integer")
+    return value
+
+
+def _pairs(value: object, width: int) -> list[list[Any]]:
+    if not isinstance(value, list) or not all(
+        isinstance(item, list) and len(item) == width for item in value
+    ):
+        raise ValueError("malformed calibration decision")
+    return value
+
+
+def _stored_decision(
+    record: object, status: str, rows: int, method: str, config: CalibrationConfig
+) -> CalibrationDecision:
+    """Decode and check the stored decision; ``ValueError`` when malformed or
+    inconsistent with the calibrator, status, rows or configuration."""
+    if not isinstance(record, dict) or set(record) != set(
+        CalibrationDecision("fitted", None, 0).to_dict()
+    ):
+        raise ValueError("malformed calibration decision")
+    if record["status"] != status or record["rows"] != rows or record["method"] != method:
+        raise ValueError("calibration decision does not match its calibrator")
+    season_methods = tuple(
+        (_integer(season), str(item)) for season, item in _pairs(record["season_methods"], 2)
+    )
+    season_losses = tuple(
+        (_integer(season), _number(before), _number(after))
+        for season, before, after in _pairs(record["season_losses"], 3)
+    )
+    method_losses = tuple(
+        (str(item), _number(loss)) for item, loss in _pairs(record["method_losses"], 2)
+    )
+    compared = {item for item, _ in method_losses}
+    if (
+        not season_methods
+        or [season for season, _ in season_methods] != [season for season, _, _ in season_losses]
+        or not compared <= set(config.methods)
+        or not {item for _, item in season_methods} <= {*config.methods, "identity"}
+        or (status == "fitted" and method not in compared)
+        or not all(isinstance(record[key], dict) for key in ("pre", "post"))
+    ):
+        raise ValueError("calibration decision is inconsistent")
+    return CalibrationDecision(
+        status,
+        method,
+        rows,
+        _number(record["gain"]),
+        _number(record["standard_error"]),
+        season_methods,
+        season_losses,
+        method_losses,
+    )
+
+
+def _stored_calibration(stored: object) -> Calibration | None:
+    """Rebuild a stored calibration; ``ValueError`` when it is malformed or
+    its version does not match its calibrator, configuration and decision."""
+    if stored is None:
+        return None
+    if not isinstance(stored, dict):
+        raise ValueError("calibration must be an object or null")
+    raw = stored["config"]
+    if not isinstance(raw, dict) or not isinstance(raw.get("methods"), list):
+        raise ValueError("malformed calibration configuration")
+    config = CalibrationConfig(
+        methods=tuple(raw["methods"]),
+        default_method=raw["default_method"],
+        min_rows=raw["min_rows"],
+        isotonic_min_rows=raw["isotonic_min_rows"],
+        min_z=raw["min_z"],
+        floor=raw["floor"],
+        iterations=raw["iterations"],
+    )
+    if config.to_dict() != raw:
+        raise ValueError("malformed calibration configuration")
+    calibrator = calibrator_from_dict(stored["calibrator"])
+    status, rows = stored["status"], stored["rows"]
+    if status not in ("fitted", "identity_retained") or (status == "fitted") == (
+        calibrator.method == "identity"
+    ):
+        raise ValueError("calibration status does not match its calibrator")
+    if status == "fitted" and calibrator.method not in config.methods:
+        raise ValueError("the fitted method is not one the configuration allows")
+    if isinstance(rows, bool) or not isinstance(rows, int) or rows < config.min_rows:
+        raise ValueError("calibration rows are below the configured minimum")
+    decision = _stored_decision(stored["decision"], status, rows, calibrator.method, config)
+    calibration = Calibration(calibrator, decision, config, record=dict(stored["decision"]))
+    if stored["version"] != calibration.version:
+        raise ValueError("calibration version does not match its calibrator")
+    return calibration
+
+
+_LINEAGE_STRINGS = (
+    "training_data_digest",
+    "code_version",
+    "config_digest",
+    "cutoff_policy",
+    "window_cutoff",
+    "python",
+)
+
+
+def _stored_lineage(lineage: object, training_cutoff: datetime) -> dict[str, Any]:
+    """Check every lineage field's presence and type; ``ValueError`` if not."""
+    if not isinstance(lineage, dict) or set(lineage) != {
+        *_LINEAGE_STRINGS,
+        "fold",
+        "seed",
+        "schemas",
+        "dependencies",
+    }:
+        raise ValueError("malformed lineage")
+    if not all(isinstance(lineage[key], str) for key in _LINEAGE_STRINGS):
+        raise ValueError("malformed lineage")
+    _integer(lineage["seed"])
+    fold = lineage["fold"]
+    if (
+        not isinstance(fold, dict)
+        or set(fold) != {"name", "partition", "train_seasons", "eval_season"}
+        or not isinstance(fold["name"], str)
+        or not isinstance(fold["partition"], str)
+        or not isinstance(fold["train_seasons"], list)
+        or len(fold["train_seasons"]) != 2
+        or not all(
+            isinstance(item, int) and not isinstance(item, bool) for item in fold["train_seasons"]
+        )
+    ):
+        raise ValueError("malformed lineage fold")
+    _integer(fold["eval_season"])
+    schemas, dependencies = lineage["schemas"], lineage["dependencies"]
+    if not isinstance(schemas, dict) or not all(
+        isinstance(key, str) and isinstance(value, str) for key, value in schemas.items()
+    ):
+        raise ValueError("malformed lineage schemas")
+    if not isinstance(dependencies, dict) or not all(
+        isinstance(key, str) and (value is None or isinstance(value, str))
+        for key, value in dependencies.items()
+    ):
+        raise ValueError("malformed lineage dependencies")
+    if datetime.fromisoformat(lineage["window_cutoff"]) != training_cutoff:
+        raise ValueError("lineage window cutoff differs from the training cutoff")
+    return lineage
+
+
+def load_artifact(
+    path: Path,
+    features: AsOfFeatures,
+    *,
+    expected_digest: str | None = None,
+    calibration: CalibrationConfig | None | _Unchecked = UNCHECKED,
+    code_version: str | None = None,
+    window: TrainingWindow | None = None,
+) -> CandidateProvider:
     """Load a stored candidate onto ``features`` (the fold's feature state).
 
     The stored preprocessor, feature configuration and Elo parameters must
     equal the supplied ones, so predictions are encoded exactly as training
-    rows were.
+    rows were. The trust boundary is the digest: pass ``expected_digest``
+    from a trusted record (the model registry's ``artifact_sha256``) and any
+    other file, even a re-signed one, raises ``ArtifactMismatch``. Passing
+    ``calibration`` (a configuration, or ``None`` for an uncalibrated
+    candidate), ``code_version`` or the training ``window`` also raises
+    ``ArtifactMismatch`` when the artifact was built otherwise. A model whose
+    packages (NumPy, XGBoost) are installed at other versions than recorded
+    raises ``ArtifactMismatch`` too, since its predictions could differ.
     """
-    payload = _read_payload(path)
+    digest, payload = _read_document(path)
+    if expected_digest is not None and digest != expected_digest:
+        raise ArtifactMismatch(f"candidate artifact at {path} is not the expected artifact")
     if payload.get("trained") is not True:
         raise ArtifactUntrained(f"candidate artifact at {path} holds no trained model")
     rows = payload.get("training_rows")
@@ -1072,8 +1446,42 @@ def load_artifact(path: Path, features: AsOfFeatures) -> CandidateProvider:
             raise ValueError("training matches must be a list of match IDs")
         if len(matches) != rows or len(set(matches)) != rows:
             raise ValueError("training matches must name each training row once")
+        stored_calibration = _stored_calibration(payload["calibration"])
+        lineage = _stored_lineage(payload["lineage"], cutoff)
+        dependencies = lineage["dependencies"]
+        schemas = lineage["schemas"]
     except (KeyError, TypeError, ValueError, OverflowError) as exc:
+        # CalibrationError is a ValueError: a malformed calibrator is corrupt.
         raise ArtifactCorrupt(f"candidate artifact at {path} is malformed: {exc}") from exc
+    if schemas != dict(SCHEMAS) or lineage["cutoff_policy"] != CUTOFF_POLICY:
+        raise ArtifactMismatch(
+            f"candidate artifact at {path} was built under other schema versions or cutoff policy"
+        )
+    if dependencies != model_dependencies(payload["model"]):
+        raise ArtifactMismatch(
+            f"candidate artifact at {path} needs package versions {dependencies}, "
+            f"installed {model_dependencies(payload['model'])}"
+        )
+    if not isinstance(calibration, _Unchecked):
+        expected = None if calibration is None else calibration.to_dict()
+        found = None if stored_calibration is None else stored_calibration.config.to_dict()
+        if expected != found:
+            raise ArtifactMismatch(
+                f"candidate artifact at {path} is "
+                + ("uncalibrated" if found is None else "calibrated otherwise")
+                + " than expected"
+            )
+    if code_version is not None and lineage["code_version"] != code_version:
+        raise ArtifactMismatch(f"candidate artifact at {path} was built by other code")
+    if window is not None and (
+        lineage["training_data_digest"] != window_digest(window)
+        or lineage["fold"] != window.fold.to_dict()
+        or datetime.fromisoformat(lineage["window_cutoff"]) != window.cutoff
+        or lineage["seed"] != window.seed
+    ):
+        raise ArtifactMismatch(
+            f"candidate artifact at {path} was trained on another window or other data"
+        )
     if features.as_of < cutoff:
         raise ArtifactMismatch(
             f"candidate artifact at {path} was trained through {cutoff.isoformat()}, "
@@ -1098,4 +1506,10 @@ def load_artifact(path: Path, features: AsOfFeatures) -> CandidateProvider:
         warnings=tuple(warnings),
         training_cutoff=cutoff,
         training_matches=(MatchId(item) for item in matches),
+        calibration=stored_calibration,
+        lineage={
+            key: value
+            for key, value in lineage.items()
+            if key not in ("code_version", "schemas", "python", "dependencies")
+        },
     )
