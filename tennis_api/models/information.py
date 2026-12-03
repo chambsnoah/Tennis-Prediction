@@ -35,10 +35,23 @@ class InformationKind(str, Enum):
 
 
 class AdjustmentUnit(str, Enum):
-    """Signed changes to match-win probability, not multipliers or predictions."""
+    """Signed adjustments, not multipliers or predictions.
+
+    Probability and percentage points change match-win probability. Elo points
+    change a player's rating; they never convert to a probability, so an Elo
+    adjustment never agrees with a probability adjustment.
+    """
 
     PROBABILITY_POINTS = "probability_points"
     PERCENTAGE_POINTS = "percentage_points"
+    ELO_POINTS = "elo_points"
+
+
+_UNIT_LIMITS = {
+    AdjustmentUnit.PROBABILITY_POINTS: 1,
+    AdjustmentUnit.PERCENTAGE_POINTS: 100,
+    AdjustmentUnit.ELO_POINTS: 400,
+}
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -49,9 +62,9 @@ class MarketAdjustment(Contract):
 
     def __post_init__(self) -> None:
         super().__post_init__()
-        limit = 1 if self.unit == AdjustmentUnit.PROBABILITY_POINTS else 100
+        limit = _UNIT_LIMITS[AdjustmentUnit(self.unit)]
         if not -limit <= self.value <= limit:
-            raise ValueError("Adjustment outside declared probability units")
+            raise ValueError("Adjustment outside its declared unit's range")
         object.__setattr__(self, "value", float(self.value) or 0.0)
         object.__setattr__(self, "provenance", _utc_provenance(self.provenance))
 
@@ -271,6 +284,9 @@ class InformationState(Contract):
             if isinstance(payload, MarketAdjustment):
                 # Compare declared decimal values without binary unit-conversion noise.
                 value = Fraction(str(payload.value))
+                if payload.unit == AdjustmentUnit.ELO_POINTS:
+                    values.add(f"elo_points:{value}")
+                    continue
                 if payload.unit == AdjustmentUnit.PERCENTAGE_POINTS:
                     value /= 100
                 values.add(str(value))

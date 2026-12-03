@@ -450,6 +450,9 @@ def window_before(window: TrainingWindow, cutoff: datetime) -> TrainingWindow:
             for stats in window.statistics
             if stats.match_id in kept and stats.provenance.available_at < cutoff
         ),
+        information=tuple(
+            snapshot for snapshot in window.information if snapshot.event_id in kept_events
+        ),
     )
 
 
@@ -705,14 +708,16 @@ def window_digest(window: TrainingWindow) -> str:
     def records(items: Iterable[Any]) -> list[Any]:
         return sorted((item.to_dict() for item in items), key=digest_json)
 
-    return digest_json(
-        {
-            "events": records(window.events),
-            "matches": records(window.matches),
-            "rankings": records(window.rankings),
-            "statistics": records(window.statistics),
-        }
-    )
+    payload = {
+        "events": records(window.events),
+        "matches": records(window.matches),
+        "rankings": records(window.rankings),
+        "statistics": records(window.statistics),
+    }
+    if window.information:
+        # Only when present, so windows without information keep their digest.
+        payload["information"] = records(window.information)
+    return digest_json(payload)
 
 
 def training_lineage(window: TrainingWindow, config_digest: str) -> dict[str, Any]:

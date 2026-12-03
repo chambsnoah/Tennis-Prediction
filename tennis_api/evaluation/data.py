@@ -3,7 +3,9 @@
 Events are assigned whole to a partition by their start season. Records that
 cannot be placed unambiguously are quarantined with a reason, never guessed.
 A dataset that is not synthetic is refused unless the historical source policy's
-evidence-derived gates allow both ingestion and paid-prize-pool use.
+evidence-derived gates allow both ingestion and paid-prize-pool use. Cited
+information observations may travel with a dataset; the harness hands them to
+candidates only through historical as-of snapshots (see ``harness``).
 """
 
 from __future__ import annotations
@@ -27,6 +29,11 @@ from tennis_api.models.canonical import (
     PlayerMatchStats,
     RankingSnapshot,
     Tour,
+)
+from tennis_api.models.information import (
+    InformationCollection,
+    MarketAdjustment,
+    Observation,
 )
 from tennis_api.source_policy import evaluate_gates
 
@@ -155,6 +162,13 @@ class EvaluationDataset:
     Every record's provenance source must equal ``source_id``. A synthetic
     dataset's ``source_id`` must start with ``synthetic`` so a real extract
     cannot be relabelled past the data gate.
+
+    ``information`` is an optional collection of cited observations (news,
+    injuries, withdrawals, analyst and market adjustments). It is part of the
+    digest, so a holdout registration binds it. In a synthetic dataset every
+    source it cites (observation, adjustment method and archive) must be
+    synthetic too; a non-synthetic dataset carrying information is refused by
+    ``require_data_permission`` until information sources have their own gate.
     """
 
     origin: DatasetOrigin
@@ -164,6 +178,7 @@ class EvaluationDataset:
     matches: tuple[Match, ...]
     rankings: tuple[RankingSnapshot, ...] = ()
     statistics: tuple[PlayerMatchStats, ...] = ()
+    information: InformationCollection | None = None
 
     def __post_init__(self) -> None:
         if not self.source_id.strip() or not self.source_version.strip():
@@ -179,9 +194,16 @@ class EvaluationDataset:
         )
         if any(record.provenance.source != self.source_id for record in records):
             raise ValueError("every record's provenance must name the dataset source")
+        if self.origin is DatasetOrigin.SYNTHETIC and self.information is not None:
+            if not all(
+                source.startswith(_SYNTHETIC_PREFIX)
+                for item in self.information.observations
+                for source in _information_sources(item)
+            ):
+                raise ValueError("synthetic datasets may only cite synthetic information")
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "origin": self.origin.value,
             "source_id": self.source_id,
             "source_version": self.source_version,
@@ -198,11 +220,24 @@ class EvaluationDataset:
                 (item.to_dict() for item in self.statistics), key=_canonical_json
             ),
         }
+        if self.information is not None:
+            # Only when present, so datasets without information keep their digest.
+            payload["information"] = self.information.to_dict()
+        return payload
 
     @property
     def digest(self) -> str:
         """Order-independent SHA-256 of every record and the declared origin."""
         return digest_json(self.to_dict())
+
+
+def _information_sources(item: Observation) -> tuple[str, ...]:
+    sources = [item.provenance.source]
+    if item.historical_snapshot is not None:
+        sources.append(item.historical_snapshot.source)
+    if isinstance(item.payload, MarketAdjustment):
+        sources.append(item.payload.provenance.source)
+    return tuple(sources)
 
 
 def require_data_permission(
@@ -212,11 +247,15 @@ def require_data_permission(
 
     Synthetic fixtures need no source permission. Anything else must name the
     policy's selected source at its recorded revision, and ``evaluate_gates``
-    must allow both automated ingestion and paid-prize-pool use.
+    must allow both automated ingestion and paid-prize-pool use. Information
+    observations in a non-synthetic dataset are refused outright: no gate
+    covers their sources yet.
     """
     if dataset.origin is DatasetOrigin.SYNTHETIC:
         return
     unmet: list[str] = []
+    if dataset.information is not None:
+        unmet.append("information_sources_not_gated")
     source = policy.get("source")
     source = source if isinstance(source, Mapping) else {}
     if dataset.source_id != source.get("id"):
@@ -310,6 +349,7 @@ class PreparedData:
     rankings: tuple[RankingSnapshot, ...]
     statistics: Mapping[MatchId, tuple[PlayerMatchStats, ...]]
     quarantined: Mapping[str, int] = field(default_factory=dict)
+    information: InformationCollection | None = None
     ranking_index: RankingIndex = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -438,4 +478,5 @@ def prepare(dataset: EvaluationDataset, splits: SeasonSplits) -> PreparedData:
         rankings=rankings,
         statistics={key: tuple(value) for key, value in statistics.items()},
         quarantined=dict(sorted(quarantine.items())),
+        information=dataset.information,
     )

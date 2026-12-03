@@ -34,7 +34,9 @@ from pool.parsers import (
 from pool.optimize import enumerate_sets, evaluate, filter_contrarian, rival_threshold
 from pool.results import score_tournament
 from pool.simulate import simulate
-from pool.strength import SEASON, StrengthModel, build_model, load_withdrawals
+from pool.strength import (
+    SEASON, StrengthModel, build_model, current_information,
+)
 
 DATA = Path(__file__).resolve().parent / "data"
 REPORTS = Path(__file__).resolve().parent / "reports"
@@ -162,7 +164,7 @@ def usage_and_quota_from_history(history, upto: str):
 
 
 def run_pipeline(entries, kind, tournament, n_sims, exclude_event=None,
-                 usage=None, banks=None, history=None, quiet=False,
+                 usage=None, banks=None, history=None, quiet=False, info=None,
                  quota_cap=None, top_nf=10):
     """history, usage, banks must already be sliced to the eve of the
     tournament when back-testing (see cmd_backtest)."""
@@ -170,15 +172,24 @@ def run_pipeline(entries, kind, tournament, n_sims, exclude_event=None,
     # rankings, use only earlier events for form, ignore today's overrides
     anchor = None if exclude_event else {
         e.name: e.atp_rank for e in entries if not e.is_bye}
-    model = build_model(DATA, target_surface="hard", upto=exclude_event,
+    # today's typed information for this tournament (never in backtests)
+    # info: the command's one read of today's typed information, shared with
+    # its withdrawal filter; read here only when the caller has none
+    if exclude_event:
+        if info is not None:
+            raise ValueError("today's information never applies to backtests")
+    elif info is None:
+        info = current_information(DATA, tournament)
+    model = build_model(DATA, target_surface="hard", upto=exclude_event, information=info,
                         anchor_ranks=anchor)
 
-    from pool.strength import (EVENT_CLASS, UPSET_FACTOR, load_h2h,
-                               load_injury_risk)
+    from pool.strength import EVENT_CLASS, UPSET_FACTOR, load_h2h
     uf = UPSET_FACTOR[EVENT_CLASS.get(tournament, "chalk")]
     # injury flags and h2h tilts describe TODAY's knowledge — never backtests
-    inj = {} if exclude_event else load_injury_risk(DATA)
+    inj = {} if info is None else dict(info.injury_risk)
     h2h = [] if exclude_event else load_h2h(DATA)
+    if info is not None and not quiet:
+        report_information(info, entries)
     names, points = simulate(entries, model, kind, n_sims=n_sims,
                              upset_factor=uf, injury_risk=inj, h2h=h2h)
     seeds = [e.seed for e in entries if not e.is_bye]
@@ -447,7 +458,12 @@ def cmd_preview(args):
     kind = kind_of(tournament)
     latest = tournament_file(LATEST_EVENT)
     rankings = load_rankings(str(latest))
-    withdrawals = load_withdrawals(DATA)
+    info = current_information(DATA, tournament)  # one read for every draw
+    withdrawals = set(info.withdrawals)
+    unmatched = sorted(withdrawals - set(rankings))  # rankings are norm()-keyed
+    if unmatched:
+        print(f"withdrawals matching nobody in the rankings (check spellings): "
+              f"{', '.join(unmatched)}", file=sys.stderr)
     seed_order = None
     proj = DATA / "projected_seeds.json"
     if proj.exists():
@@ -466,8 +482,10 @@ def cmd_preview(args):
     for d in range(n_draws):
         entries = placeholder_draw(rankings, withdrawals, rng,
                                    seed_order=seed_order)
+        if d == 0:  # the simulations stay quiet; the information report does not
+            report_information(info, entries)
         names, points, rival_scores, (ranked, ranked_contra), model, field = run_pipeline(
-            entries, kind, tournament, sims_per, quiet=True)
+            entries, kind, tournament, sims_per, quiet=True, info=info)
         seeds = [e.seed for e in entries if not e.is_bye]
         for r in ranked:
             key = tuple(sorted(names[j] for j in r.players))
@@ -513,7 +531,8 @@ def cmd_analyze(args):
         entries = load_draw(args.workbook).entries
     else:
         raise SystemExit("analyze needs a workbook or --draw-json")
-    entries = apply_withdrawals(entries, load_withdrawals(DATA))
+    info = current_information(DATA, tournament)  # one read for the whole command
+    entries = apply_withdrawals(entries, set(info.withdrawals))
     cap = None
     if args.quota:
         vals = [int(x) for x in args.quota.split(",")]
@@ -521,7 +540,8 @@ def cmd_analyze(args):
             raise SystemExit("--quota needs 4 values: 1-4,5-8,9-16,17-32")
         cap = dict(zip(("1-4", "5-8", "9-16", "17-32"), vals))
     names, points, rival_scores, (ranked, ranked_contra), model, field = run_pipeline(
-        entries, kind, tournament, args.sims, quota_cap=cap, top_nf=args.top_nf)
+        entries, kind, tournament, args.sims, quota_cap=cap, top_nf=args.top_nf,
+        info=info)
     seeds = [e.seed for e in entries if not e.is_bye]
     usage = load_player_usage(str(summary_file(tournament)))
     u = {norm(p): c for p, c in usage[ME].items()}
@@ -543,6 +563,22 @@ def cmd_analyze(args):
             print(f"   {line}")
 
 
+def report_information(info, entries: list[DrawEntry]) -> None:
+    """Show what typed information applies, what is stale/pending/missing,
+    and which applied names match nobody in this draw (a spelling mismatch
+    between the registry and the draw would otherwise apply nothing).
+    Withdrawals are checked by apply_withdrawals, before their slots go to
+    lucky losers."""
+    for line in info.describe():
+        print(line, file=sys.stderr)
+    # withdrawn players have already been replaced by lucky losers
+    drawn = {norm(e.name) for e in entries if not e.is_bye}
+    unmatched = sorted((info.applied_names() - info.withdrawals) - drawn)
+    if unmatched:
+        print(f"information for players not in this draw (check spellings): "
+              f"{', '.join(unmatched)}", file=sys.stderr)
+
+
 def apply_withdrawals(entries: list[DrawEntry], withdrawn: set[str]) -> list[DrawEntry]:
     """Post-draw withdrawals: the slot goes to an unseeded lucky loser
     (rank ~110), so the bracket keeps its shape and the withdrawn player can
@@ -556,6 +592,11 @@ def apply_withdrawals(entries: list[DrawEntry], withdrawn: set[str]) -> list[Dra
             out.append(DrawEntry(e.position, f"Lucky Loser {k}", 110, None))
         else:
             out.append(e)
+    drawn = {norm(e.name) for e in entries if not e.is_bye}
+    unmatched = sorted(withdrawn - drawn)
+    if unmatched:
+        print(f"withdrawals matching nobody in this draw (withdrew before it, or "
+              f"check spellings): {', '.join(unmatched)}", file=sys.stderr)
     return out
 
 

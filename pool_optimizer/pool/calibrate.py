@@ -2,6 +2,10 @@
 betting market. Writes the resulting deltas into data/form_overrides.json.
 
 Usage: .venv/bin/python -m pool.calibrate
+
+Retired until migrated (issue #17): the strength model now reads market
+deltas only as typed observations in data/information.json, so ``main``
+refuses instead of writing deltas nobody reads.
 """
 
 from __future__ import annotations
@@ -16,6 +20,13 @@ import numpy as np
 from .parsers import norm
 
 DATA = Path(__file__).resolve().parents[1] / "data"
+
+RETIRED = (
+    "pool.calibrate writes name-keyed Elo deltas and withdrawals into "
+    "form_overrides.json, which the strength model no longer reads (issue #17). "
+    "Until it emits typed elo_points MarketAdjustment observations, record "
+    "market fits in data/information.json by hand."
+)
 
 # vig-normalized title probabilities — Paris 2026, post-draw (filled from the
 # 2026-10-31 odds sweep; see data/research_paris.json for sources). Calibrated
@@ -72,7 +83,7 @@ def simulate_title_probs(deltas: dict[str, float], n_draws: int, sims: int):
         e.name: e.atp_rank for e in entries if not e.is_bye})
     # calibrate under the SAME hazards, h2h and upset factor as live runs,
     # else market-priced injured players get double-penalized
-    inj = load_injury_risk(DATA)
+    inj = load_injury_risk(DATA, TOURNAMENT)
     h2h = load_h2h(DATA)
     uf = UPSET_FACTOR[EVENT_CLASS.get(TOURNAMENT, "chalk")]
 
@@ -92,6 +103,7 @@ def simulate_title_probs(deltas: dict[str, float], n_draws: int, sims: int):
 
 
 def main():
+    raise SystemExit(RETIRED)
     if not MARKET:
         raise SystemExit("MARKET is empty — fill it from the odds sweep first")
     path = DATA / "form_overrides.json"
