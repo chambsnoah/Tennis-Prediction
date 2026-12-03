@@ -127,7 +127,8 @@ fetched and legacy name-based APIs are unchanged until their adapters migrate.
 
 `tennis_api.models.information` is a local, reporting-only replacement
 contract for name-keyed form overrides. The legacy pool tool now reads it (see
-"Legacy pool tool" below); its writer scripts and data files are not migrated.
+"Legacy pool tool" below), and so do its writer scripts; its data files are not
+migrated.
 An `Observation` has a canonical player/event/tour scope, citation,
 certainty in `[0, 1]`, positive `record_version`, registry revision/digest, and
 `Provenance` containing the source, pinned source revision (`source_version`),
@@ -237,13 +238,40 @@ Without the file nothing is applied, and the run says so.
 `form_overrides.json` keeps only `_h2h`, `_ownership_floor` and `_`-prefixed
 notes. Any name-keyed delta (`"name"` or `"name="`), `_withdrawals` or
 `_injury_risk`, a duplicate JSON key, or two spellings of one ownership floor
-refuses the run. `pool.calibrate` and `pool.merge_research` still write the
-retired format, so they refuse to run until they are migrated to emit typed
-observations. To produce the file, build a reviewed `IdentityRegistry`, import
-each cited note with `Observation.import_local(..., registry=registry,
-name=...)`, collect them in an `InformationCollection`, and cut
-`collection.as_of(cutoff=..., event_id=..., tour=Tour.ATP, player_ids=...)`
-at the decision time.
+refuses the run.
+
+Two writers produce the file through `write_information`. `pool.calibrate`
+records each market player's fitted delta as an `elo_points`
+`MarketAdjustment` whose own provenance cites the odds sweep; the observation's
+source is `pool.calibrate`, its source version describes the fit, its certainty
+is how closely the simulated title probability matched the market's (the
+smaller over the larger) and it expires after `FIT_VALID_FOR` (seven days).
+`pool.merge_research` turns each cited research record into a
+`VerifiedWithdrawal` or `InjuryRisk` observation (format in
+`pool_optimizer/README.md`); its source version is the research file's name
+and SHA-256 prefix. Research `elo_delta`, bare name lists, name -> hazard
+maps and unknown block fields are refused: only market fits move Elo. Names resolve to the one registry
+player whose `display_name` matches up to `norm()`, the rule the reader uses
+for the draw; unknown or ambiguous names are refused, never guessed. The file's
+registry is reused (`--registry` creates the file; another registry is
+refused). Each fit or research item is one source record
+(`<tournament>/market-fit/<player>` or `<tournament>/<scope>/<kind>/<player>`):
+rewriting it with new content supersedes it as the next `record_version`, and
+unchanged content keeps the existing record. New records are ingested at the
+write time and the snapshot is re-cut just after it, keeping the file's roster
+and records. The result is read back as the strength model reads it, so a
+conflict with any record already in the file, a duplicate record or a record
+not yet available refuses the write and nothing is saved. Files are replaced atomically, and each writer holds a lock
+(`.pool-writers.lock` beside the files) from reading its files to replacing
+them, so concurrent runs never drop each other's records. `merge_research`
+still merges `h2h` tilts into `form_overrides.json` `_h2h` as before (an
+`h2h`-only merge needs no typed file); it stages both files before replacing
+either, puts back what was replaced if a replacement fails, and names the
+kept backup if even that fails. `calibrate` fits on the draw after active withdrawals.
+Alternatively, build the file by hand: import each cited note with
+`Observation.import_local(..., registry=registry, name=...)`, collect them in an
+`InformationCollection`, and cut `collection.as_of(cutoff=..., event_id=...,
+tour=Tour.ATP, player_ids=...)` at the decision time.
 
 **No live provider is approved for this workflow.** The
 [historical source policy](data/historical_source_policy.json) remains
