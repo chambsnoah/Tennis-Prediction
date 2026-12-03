@@ -319,7 +319,8 @@ def test_a_failed_replacement_leaves_both_files_or_names_the_backup(data, monkey
     assert (data / "form_overrides.json").read_text() == '{"_h2h": []}'
     assert not [item for item in data.iterdir() if item.name.startswith(".")]
 
-    # Putting information.json back fails too: its backup is kept and named.
+    # Putting information.json back fails too, and so does every cleanup:
+    # the error still says how to finish by hand.
     fail.add("information.json")
     calls = []
 
@@ -329,12 +330,27 @@ def test_a_failed_replacement_leaves_both_files_or_names_the_backup(data, monkey
             return real(source, target)
         return replace_file(source, target)
 
+    def no_unlink(self, missing_ok=False):
+        raise OSError("read-only")
+
     monkeypatch.setattr(information.os, "replace", replace_once)
-    with pytest.raises(RuntimeError, match="restore .*information.json.*bak by hand") as error:
-        merge_research.merge(path, TOURNAMENT, data, now=NOW + timedelta(hours=2))
-    backup = Path(str(error.value).split("restore ")[1].split(" by hand")[0])
+    with monkeypatch.context() as frozen:
+        frozen.setattr(Path, "unlink", no_unlink)
+        with pytest.raises(RuntimeError, match=r"by hand: copy .*\.bak over .*information\.json") \
+                as error:
+            merge_research.merge(path, TOURNAMENT, data, now=NOW + timedelta(hours=2))
+    backup = Path(str(error.value).split("by hand: copy ")[1].split(" over ")[0])
     assert backup.read_text() == before
     assert isinstance(error.value.__cause__, OSError)
+
+    # A file that did not exist before and cannot be removed is named too.
+    (data / "information.json").unlink()
+    with monkeypatch.context() as frozen:
+        frozen.setattr(Path, "unlink", no_unlink)
+        calls.clear()
+        with pytest.raises(RuntimeError, match=r"remove .*information\.json \(it did not exist"):
+            merge_research.merge(path, TOURNAMENT, data, registry=registry(),
+                                 now=NOW + timedelta(hours=3))
 
 
 def test_research_needs_a_registry_binding_and_clean_overrides(data):

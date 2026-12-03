@@ -38,6 +38,7 @@ with the same reader before anything is saved.
 
 from __future__ import annotations
 
+import contextlib
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 import json
@@ -322,21 +323,29 @@ def write_text_atomic(path: Path, text: str) -> None:
     replace_together(((path, text),))
 
 
+def _discard(*paths: Path | None) -> None:
+    """Best-effort removal of temporary files; a leftover never hides an error."""
+    for path in paths:
+        if path is not None:
+            with contextlib.suppress(OSError):
+                path.unlink(missing_ok=True)
+
+
 def replace_together(writes: Sequence[tuple[Path, str]]) -> None:
     """Replace several files (UTF-8) so that either all change or none do.
 
     Every new file is staged beside its destination before any is replaced,
     and each existing file is first copied to a backup. If a replacement
-    fails, the files already replaced are put back. If putting them back fails
-    too, the backups are kept and the error names them for recovery.
+    fails, the files already replaced are put back. Whatever cannot be put
+    back is named in the error with the step to finish by hand (copy a kept
+    backup over the file, or remove a file that did not exist before).
     """
     staged: list[tuple[Path, Path]] = []
     try:
         for path, text in writes:
             staged.append((path, _stage(path, text.encode("utf-8"), ".new")))
     except BaseException:
-        for _, temporary in staged:
-            temporary.unlink(missing_ok=True)
+        _discard(*(temporary for _, temporary in staged))
         raise
     replaced: list[tuple[Path, Path | None]] = []
     try:
@@ -345,30 +354,29 @@ def replace_together(writes: Sequence[tuple[Path, str]]) -> None:
             try:
                 os.replace(temporary, path)
             except BaseException:
-                if backup is not None:  # this file is unchanged
-                    backup.unlink(missing_ok=True)
+                _discard(backup)  # this file is unchanged
                 raise
             replaced.append((path, backup))
     except BaseException as error:
-        try:
-            for path, backup in reversed(replaced):
+        _discard(*(temporary for _, temporary in staged))
+        steps: list[str] = []
+        first: BaseException | None = None
+        for path, backup in reversed(replaced):
+            try:
                 if backup is None:
                     path.unlink(missing_ok=True)
                 else:
                     os.replace(backup, path)
-        except BaseException as restore_error:
-            kept = [str(backup) for _, backup in replaced if backup is not None and backup.exists()]
+            except BaseException as restore_error:
+                first = first or restore_error
+                steps.append(f"remove {path} (it did not exist before)" if backup is None
+                             else f"copy {backup} over {path}")
+        if first is not None:
             raise RuntimeError(
-                f"could not undo a partial write after {error!r}: restore "
-                f"{', '.join(kept) or 'nothing'} by hand"
-            ) from restore_error
-        finally:
-            for _, temporary in staged:
-                temporary.unlink(missing_ok=True)
+                f"could not undo a partial write after {error!r}; by hand: " + "; ".join(steps)
+            ) from first
         raise
-    for _, backup in replaced:
-        if backup is not None:
-            backup.unlink(missing_ok=True)
+    _discard(*(backup for _, backup in replaced))
 
 
 def _same_record(new: Observation, old: Observation) -> bool:
