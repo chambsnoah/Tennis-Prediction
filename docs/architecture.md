@@ -267,6 +267,31 @@ statistics record itself was published strictly before. Contexts carry the `max_
 results of the two players (by match time, not publication order). Player1 is the smaller canonical ID, so orientation never
 reveals the winner.
 
+**Information.** A dataset may carry an `InformationCollection` of cited
+observations (`information=`). It is part of the dataset digest, so a holdout
+registration binds it, and the report lineage records its revision and digest.
+A synthetic dataset may cite only `synthetic*` sources (observation, adjustment
+method and archive); `require_data_permission` refuses any non-synthetic dataset
+that carries information (`information_sources_not_gated`) until those sources
+have a gate of their own. Candidates never read the collection itself. The
+harness cuts one snapshot per event with `InformationCollection.as_of` in
+`historical_reconstruction` mode at the event's UTC start, scoped to that
+event's players. An observation therefore counts only if it was available
+strictly before the start and an archived snapshot record, itself available
+strictly before the start, evidences it. Present-day imports, records that only
+claim early availability, and records ingested early but never archived are all
+left out, so a backtest cannot see today's news. Fitting, tuning and calibration
+read `TrainingWindow.information` (one snapshot per training event, through
+`information_for(match)`). A window refuses any snapshot that is not in this
+mode, not cut at its event's start, cut after the window cutoff, or for an event
+outside the window, so the narrower windows built for tuning (`window_before`)
+cannot carry later information either. Information about evaluation events
+reaches a fitted provider only through `observe_information(snapshot)`, just
+before that event's matches are predicted. Each snapshot keeps conflicting,
+stale, pending and missing evidence visible through `state(player, kind)`; the
+harness applies nothing itself. `synthetic_observation` in
+`tennis_api.evaluation.synthetic` builds invented observations for tests.
+
 Ambiguous records are quarantined with a reason and counted in the report:
 duplicate event or match IDs (every copy), non-ATP events, seasons outside the
 plan, unknown events, unknown match times, and matches dated outside their

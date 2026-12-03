@@ -11,10 +11,18 @@ resembles or is derived from real match data.
 from __future__ import annotations
 
 from datetime import date, datetime, time, timedelta, timezone
+import hashlib
 import math
 import random
 
 from tennis_api.evaluation.data import DatasetOrigin, EvaluationDataset
+from tennis_api.models.information import (
+    AnalystOpinion,
+    InjuryRisk,
+    MarketAdjustment,
+    Observation,
+    VerifiedWithdrawal,
+)
 from tennis_api.models.canonical import (
     Event,
     EventId,
@@ -31,6 +39,9 @@ from tennis_api.models.canonical import (
 )
 
 SOURCE = "synthetic-fixture"
+INFORMATION_SOURCE = "synthetic-information"
+ARCHIVE_SOURCE = "synthetic-archive"
+_REGISTRY_REVISION = "synthetic-registry"
 _LEVELS = (
     ("grand_slam", 5, Surface.HARD),
     ("masters", 3, Surface.CLAY),
@@ -264,4 +275,60 @@ def _match(
         score=None if walkover else _score(rng, event.best_of, player1 == winner),
         provenance=_provenance(available, event.start_date + timedelta(days=round_number)),
         withdrawn_player_id=loser if walkover else None,
+    )
+
+
+def synthetic_observation(
+    event: Event,
+    player_id: PlayerId,
+    *,
+    record_id: str,
+    available_at: datetime,
+    archived_at: datetime | None = None,
+    ingested_at: datetime | None = None,
+    payload: MarketAdjustment | AnalystOpinion | VerifiedWithdrawal | InjuryRisk | None = None,
+    version: int = 1,
+    effective_at: datetime | None = None,
+    expires_at: datetime | None = None,
+) -> Observation:
+    """An invented, cited observation about ``player_id`` at ``event``.
+
+    It was observed an hour before ``available_at``. ``archived_at`` adds an
+    archived snapshot record available at that instant, the evidence a
+    historical reconstruction needs; without it the record is present-day
+    news as far as a backtest is concerned. Ingestion defaults to a day after
+    the archive (or the availability), and validity runs from availability
+    until 30 days later unless given.
+    """
+    ingested = ingested_at or (archived_at or available_at) + timedelta(days=1)
+    return Observation(
+        player_id=player_id,
+        event_id=event.event_id,
+        tour=event.tour,
+        record_version=version,
+        provenance=Provenance(
+            source=INFORMATION_SOURCE,
+            source_version="1",
+            source_record_id=record_id,
+            observed_at=available_at - timedelta(hours=1),
+            available_at=available_at,
+            ingested_at=ingested,
+        ),
+        citation=f"synthetic://information/{record_id}",
+        certainty=0.5,
+        effective_at=effective_at or available_at,
+        expires_at=expires_at or available_at + timedelta(days=30),
+        payload=payload or AnalystOpinion(text="Invented note, not a measurement"),
+        registry_revision=_REGISTRY_REVISION,
+        registry_digest=hashlib.sha256(_REGISTRY_REVISION.encode()).hexdigest(),
+        historical_snapshot=None
+        if archived_at is None
+        else Provenance(
+            source=ARCHIVE_SOURCE,
+            source_version="1",
+            source_record_id=f"archive-{record_id}",
+            observed_at=archived_at,
+            available_at=archived_at,
+            ingested_at=ingested,
+        ),
     )

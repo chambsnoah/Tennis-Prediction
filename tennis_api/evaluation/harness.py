@@ -10,6 +10,15 @@ receive later results through ``observe`` under the same rule, and their
 statistics through ``observe_statistics`` once both the result and the
 statistics record are known.
 
+Cited information (news, injuries, withdrawals, analyst and market notes)
+reaches candidates only as ``InformationSnapshot``s the harness cuts itself, in
+historical-reconstruction mode at each event's start: an observation counts
+only if it was available before then and an archived snapshot available before
+then evidences it. Present-day imports without such evidence never qualify, so
+backtests cannot see today's news. Fitting, tuning and calibration read
+snapshots of training events only (``TrainingWindow.information``); evaluation
+events reach ``observe_information`` just before they are predicted.
+
 ``evaluate_development`` covers training and validation seasons only.
 ``evaluate_holdout`` needs a ledger registration made beforehand and refuses a
 repeated run unless a reason is recorded. The shadow season is never evaluated
@@ -49,6 +58,7 @@ from tennis_api.evaluation.registry import (
 )
 from tennis_api.models.canonical import (
     Event,
+    EventId,
     Match,
     MatchId,
     MatchProbability,
@@ -58,6 +68,11 @@ from tennis_api.models.canonical import (
     PlayerMatchStats,
     PredictionContext,
     RankingSnapshot,
+)
+from tennis_api.models.information import (
+    InformationCollection,
+    InformationSnapshot,
+    SnapshotMode,
 )
 
 HARNESS_VERSION = "evaluation-harness/1"
@@ -178,6 +193,11 @@ class TrainingWindow:
     Preprocessing (imputation values, scaling, coefficients) must be derived
     from this window alone. ``ranking_as_of`` applies the same availability
     rule to training examples.
+
+    ``information`` holds at most one historical-reconstruction snapshot per
+    training event, cut at that event's start and never after ``cutoff``;
+    anything else is refused at construction, so a narrower window (for
+    tuning or calibration) cannot carry later information either.
     """
 
     fold: Fold
@@ -187,12 +207,36 @@ class TrainingWindow:
     matches: tuple[Match, ...]
     rankings: tuple[RankingSnapshot, ...]
     statistics: tuple[PlayerMatchStats, ...]
+    information: tuple[InformationSnapshot, ...] = ()
     _index: RankingIndex = field(init=False, repr=False, compare=False)
     _events: dict[str, Event] = field(init=False, repr=False, compare=False)
+    _information: dict[EventId, InformationSnapshot] = field(
+        init=False, repr=False, compare=False
+    )
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "_index", RankingIndex(self.rankings))
         object.__setattr__(self, "_events", {event.event_id: event for event in self.events})
+        snapshots: dict[EventId, InformationSnapshot] = {}
+        for snapshot in self.information:
+            event = (
+                self._events.get(snapshot.event_id)
+                if isinstance(snapshot, InformationSnapshot)
+                else None
+            )
+            if (
+                event is None
+                or snapshot.mode is not SnapshotMode.HISTORICAL_RECONSTRUCTION
+                or snapshot.cutoff != event_cutoff(event)
+                or snapshot.cutoff > self.cutoff
+                or snapshot.event_id in snapshots
+            ):
+                raise ValueError(
+                    "training information must be one historical as-of snapshot per "
+                    "training event, cut at its start and no later than the window cutoff"
+                )
+            snapshots[snapshot.event_id] = snapshot
+        object.__setattr__(self, "_information", snapshots)
 
     def event(self, match: Match) -> Event:
         return self._events[match.event_id]
@@ -201,6 +245,11 @@ class TrainingWindow:
         """The player's ranking known before that match's event started."""
         event = self.event(match)
         return self._index.as_of(player_id, event.tour, event_cutoff(event))
+
+    def information_for(self, match: Match) -> InformationSnapshot | None:
+        """The information known before that match's event started, or
+        ``None`` when the run has no information collection."""
+        return self._information.get(match.event_id)
 
 
 class ProviderFactory(Protocol):
@@ -214,6 +263,9 @@ class ProviderFactory(Protocol):
     statistics of results delivered to it (or fitted on), each record once, at
     the first evaluated event start at which the result is known under the
     prior-event rule and the record itself was published strictly before.
+    A provider that defines ``observe_information(snapshot)`` receives, when the
+    dataset carries information, each evaluation event's historical snapshot
+    (cut at its start) just before that event's matches are predicted.
 
     A factory whose own settings change its predictions should also expose a
     ``config_digest`` string; it is recorded in the lineage
@@ -295,6 +347,7 @@ class _EventStep:
     newly_known: tuple[Match, ...]
     newly_known_statistics: tuple[PlayerMatchStats, ...]
     targets: tuple[_Target, ...]
+    information: InformationSnapshot | None = None
 
 
 @dataclass(frozen=True)
@@ -480,6 +533,20 @@ class _HistoryIndex:
         return history, statistics
 
 
+def _historical_snapshot(
+    collection: InformationCollection, event: Event, players: Iterable[PlayerId]
+) -> InformationSnapshot:
+    """The only way the harness reads information: archived evidence available
+    strictly before the event starts, for that event and roster only."""
+    return collection.as_of(
+        cutoff=event_cutoff(event),
+        event_id=event.event_id,
+        tour=event.tour,
+        player_ids=tuple(sorted(set(players))),
+        mode=SnapshotMode.HISTORICAL_RECONSTRUCTION,
+    )
+
+
 def _build_steps(
     data: PreparedData, fold: Fold, config: EvaluationConfig
 ) -> tuple[datetime | None, TrainingWindow | None, tuple[_EventStep, ...], Counter[str]]:
@@ -521,6 +588,17 @@ def _build_steps(
     )
     train_ids = {match.match_id for match in train_matches}
     train_event_ids = {match.event_id for match in train_matches}
+    collection = data.information
+    roster: dict[EventId, set[PlayerId]] = {}
+    for item in data.matches:
+        roster.setdefault(item.event.event_id, set()).update(
+            (item.match.player1_id, item.match.player2_id)
+        )
+    train_roster: dict[EventId, set[PlayerId]] = {}
+    for match in train_matches:
+        train_roster.setdefault(match.event_id, set()).update(
+            (match.player1_id, match.player2_id)
+        )
     window = TrainingWindow(
         fold=fold,
         cutoff=fold_cutoff,
@@ -537,6 +615,12 @@ def _build_steps(
             for match_id in sorted(train_ids)
             for stats in data.statistics.get(match_id, ())
             if stats.provenance.available_at < fold_cutoff
+        ),
+        information=()
+        if collection is None
+        else tuple(
+            _historical_snapshot(collection, data.events[event_id], players)
+            for event_id, players in sorted(train_roster.items())
         ),
     )
     history = _HistoryIndex(data, allowed)
@@ -615,6 +699,9 @@ def _build_steps(
                 newly_known=tuple(item.match for item in released),
                 newly_known_statistics=newly_known_statistics,
                 targets=tuple(targets),
+                information=None
+                if collection is None
+                else _historical_snapshot(collection, event, roster[event.event_id]),
             )
         )
     return fold_cutoff, window, tuple(steps), exclusions
@@ -654,6 +741,7 @@ def _run_provider(
     provider = factory.fit(window)
     observe = getattr(provider, "observe", None)
     observe_statistics = getattr(provider, "observe_statistics", None)
+    observe_information = getattr(provider, "observe_information", None)
     gaps: Counter[str] = Counter()
     warnings: Counter[str] = Counter()
     models: set[str] = set()
@@ -665,6 +753,8 @@ def _run_provider(
             observe(step.newly_known, step.cutoff)
         if callable(observe_statistics):
             observe_statistics(step.newly_known_statistics, step.cutoff)
+        if callable(observe_information) and step.information is not None:
+            observe_information(step.information)
         for target in step.targets:
             eligible += 1
             if target.context is None:
@@ -819,7 +909,7 @@ def _lineage(
     thresholds: EvaluationThresholds,
     registration: Registration | None,
 ) -> dict[str, Any]:
-    return {
+    lineage: dict[str, Any] = {
         "kind": kind,
         "run_at": run_at.isoformat(),
         "dataset_digest": dataset_digest,
@@ -851,6 +941,14 @@ def _lineage(
         if registration is None
         else bool(registration.candidate_configs),
     }
+    if dataset.information is not None:
+        # Only when present, so runs without information keep their digest.
+        lineage["information"] = {
+            "revision": dataset.information.revision,
+            "digest": dataset.information.digest,
+            "snapshot_mode": SnapshotMode.HISTORICAL_RECONSTRUCTION.value,
+        }
+    return lineage
 
 
 def _run(
