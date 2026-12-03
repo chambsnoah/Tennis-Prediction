@@ -44,7 +44,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Mapping, Sequence
 
 from tennis_api.models.canonical import EventId, PlayerId, Tour
 from tennis_api.models.identity import IdentityRegistry
@@ -305,17 +305,70 @@ def resolve_player(
     return matches[0]
 
 
+def _stage(path: Path, data: bytes, kind: str) -> Path:
+    handle, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=kind)
+    try:
+        with os.fdopen(handle, "wb") as stream:
+            stream.write(data)
+    except BaseException:
+        Path(name).unlink(missing_ok=True)
+        raise
+    return Path(name)
+
+
 def write_text_atomic(path: Path, text: str) -> None:
     """Replace ``path`` with ``text`` (UTF-8) without ever leaving it half
     written: write a sibling temporary file, then rename it over ``path``."""
-    handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    replace_together(((path, text),))
+
+
+def replace_together(writes: Sequence[tuple[Path, str]]) -> None:
+    """Replace several files (UTF-8) so that either all change or none do.
+
+    Every new file is staged beside its destination before any is replaced,
+    and each existing file is first copied to a backup. If a replacement
+    fails, the files already replaced are put back. If putting them back fails
+    too, the backups are kept and the error names them for recovery.
+    """
+    staged: list[tuple[Path, Path]] = []
     try:
-        with os.fdopen(handle, "w", encoding="utf-8") as stream:
-            stream.write(text)
-        os.replace(temporary, path)
+        for path, text in writes:
+            staged.append((path, _stage(path, text.encode("utf-8"), ".new")))
     except BaseException:
-        Path(temporary).unlink(missing_ok=True)
+        for _, temporary in staged:
+            temporary.unlink(missing_ok=True)
         raise
+    replaced: list[tuple[Path, Path | None]] = []
+    try:
+        for path, temporary in staged:
+            backup = _stage(path, path.read_bytes(), ".bak") if path.exists() else None
+            try:
+                os.replace(temporary, path)
+            except BaseException:
+                if backup is not None:  # this file is unchanged
+                    backup.unlink(missing_ok=True)
+                raise
+            replaced.append((path, backup))
+    except BaseException as error:
+        try:
+            for path, backup in reversed(replaced):
+                if backup is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    os.replace(backup, path)
+        except BaseException as restore_error:
+            kept = [str(backup) for _, backup in replaced if backup is not None and backup.exists()]
+            raise RuntimeError(
+                f"could not undo a partial write after {error!r}: restore "
+                f"{', '.join(kept) or 'nothing'} by hand"
+            ) from restore_error
+        finally:
+            for _, temporary in staged:
+                temporary.unlink(missing_ok=True)
+        raise
+    for _, backup in replaced:
+        if backup is not None:
+            backup.unlink(missing_ok=True)
 
 
 def _same_record(new: Observation, old: Observation) -> bool:
@@ -341,14 +394,33 @@ def write_information(
     now: datetime,
     revision: str,
 ) -> StrengthInformation:
-    """Add ``observations`` to ``path`` and cut a new snapshot at ``now``.
+    """Add ``observations`` to ``path``; see ``prepare_information``."""
+    text, information = prepare_information(
+        path, key, tournament=tournament, event_id=event_id, registry=registry,
+        observations=observations, now=now, revision=revision)
+    write_text_atomic(path, text)
+    return information
+
+
+def prepare_information(
+    path: Path,
+    key: Callable[[str], str],
+    *,
+    tournament: str,
+    event_id: EventId,
+    registry: IdentityRegistry,
+    observations: tuple[Observation, ...],
+    now: datetime,
+    revision: str,
+) -> tuple[str, StrengthInformation]:
+    """The text of ``path`` with ``observations`` added and a new snapshot cut
+    at ``now``, and what a run at ``now`` would apply. Nothing is written.
 
     Each new observation names a source record. A record already in the file
     with the same content is kept as it is; otherwise the new one is its next
     version and supersedes it. Every new observation must be ingested at
     ``now`` and visible in the new cut. The result is read back as the strength
-    model reads it, so conflicts and unusable units refuse the write and
-    nothing is saved. Returns what a run at ``now`` would apply.
+    model reads it, so conflicts and unusable units refuse the write.
     """
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("the write time must be timezone-aware")
@@ -420,8 +492,7 @@ def write_information(
         "registry": registry.to_dict(),
         "snapshot": snapshot.to_dict(),
     }
-    write_text_atomic(path, json.dumps(document, indent=2, ensure_ascii=False) + "\n")
-    return information
+    return json.dumps(document, indent=2, ensure_ascii=False) + "\n", information
 
 
 def load_legacy_overrides(path: Path, key: Callable[[str], str]) -> dict[str, Any]:

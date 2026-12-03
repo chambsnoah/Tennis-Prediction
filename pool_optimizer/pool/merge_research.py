@@ -23,8 +23,9 @@ the retired bare forms (a list of names, a name -> hazard map) and research
 only ``withdrawals``, ``injury_risk``, ``h2h`` and ``notes``; any other field
 refuses. ``h2h`` tilts still merge into data/form_overrides.json ``_h2h``; a
 file with only ``h2h`` needs no information.json, registry or event binding.
-Nothing is written unless everything merges, and both files are replaced
-atomically (a failed overrides write restores information.json).
+Nothing is written unless everything merges, and the two files are replaced
+together: both are staged first, and a failed replacement puts back what was
+already replaced (or keeps a named backup if even that fails).
 """
 
 from __future__ import annotations
@@ -48,9 +49,9 @@ from .information import (
     bound_event,
     information_registry,
     load_legacy_overrides,
+    prepare_information,
+    replace_together,
     resolve_player,
-    write_information,
-    write_text_atomic,
 )
 from .parsers import norm
 
@@ -196,9 +197,9 @@ def merge(
     path = data_dir / INFORMATION_FILE
     typed = any(block.get(field) for block in research_blocks(research).values()
                 for field in KINDS)
-    before = path.read_bytes() if path.exists() else None
+    exists = path.exists()
     observations: tuple[Observation, ...] = ()
-    if typed or before is not None:  # an h2h-only merge needs no typed file
+    if typed or exists:  # an h2h-only merge needs no typed file
         registry = information_registry(path, tournament, registry)
         event_id = bound_event(data_dir, tournament)
         observations = research_observations(
@@ -209,21 +210,16 @@ def merge(
     payload = load_legacy_overrides(overrides_path, norm)
     h2h = merge_h2h(research, payload)
     information = StrengthInformation()
-    if typed or before is not None:
-        information = write_information(
+    writes: list[tuple[Path, str]] = []
+    if typed or exists:
+        text, information = prepare_information(
             path, norm, tournament=tournament, event_id=event_id, registry=registry,
             observations=observations, now=now, revision=f"{SOURCE}@{now.isoformat()}")
+        writes.append((path, text))
     if h2h or "_h2h" in payload:
         payload["_h2h"] = h2h
-        try:
-            write_text_atomic(overrides_path, json.dumps(payload, indent=2, ensure_ascii=False))
-        except BaseException:
-            # Leave both files as they were: undo the typed write.
-            if before is None:
-                path.unlink(missing_ok=True)
-            else:
-                write_text_atomic(path, before.decode("utf-8"))
-            raise
+        writes.append((overrides_path, json.dumps(payload, indent=2, ensure_ascii=False)))
+    replace_together(writes)  # both files change, or neither
     print(f"merged {len(observations)} cited records -> {path}; "
           f"{len(h2h)} h2h -> {overrides_path}")
     print("\n".join(information.describe()))

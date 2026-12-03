@@ -10,13 +10,15 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import json
 import math
+import os
+from pathlib import Path
 import sys
 import types
 
 import numpy as np
 import pytest
 
-from pool_optimizer.pool import calibrate, merge_research, simulate, strength
+from pool_optimizer.pool import calibrate, information, merge_research, simulate, strength
 from pool_optimizer.pool.information import InformationRefused, write_information
 from pool_optimizer.pool.merge_research import ResearchRefused
 from pool_optimizer.pool.parsers import DrawEntry, norm
@@ -291,26 +293,48 @@ def test_h2h_only_research_needs_no_typed_file(data):
     assert overrides == {"_h2h": [["Synthetic Alpha", "Cerúndolo", 5.0]]}
 
 
-def test_a_failed_overrides_write_undoes_the_typed_write(data, monkeypatch):
+def test_a_failed_replacement_leaves_both_files_or_names_the_backup(data, monkeypatch):
     path = research(data / "research.json",
                     a={"withdrawals": [record("Synthetic Beta")],
                        "h2h": [["Synthetic Alpha", "Synthetic Beta", 5]]})
-    real = merge_research.write_text_atomic
+    real = os.replace
+    fail = {"form_overrides.json"}
 
-    def failing(target, text):
-        if target.name == "form_overrides.json":
+    def replace_file(source, target):
+        if Path(target).name in fail:
             raise OSError("read-only")
-        real(target, text)
+        real(source, target)
 
-    monkeypatch.setattr(merge_research, "write_text_atomic", failing)
+    monkeypatch.setattr(information.os, "replace", replace_file)
     with pytest.raises(OSError, match="read-only"):
         merge_research.merge(path, TOURNAMENT, data, registry=registry(), now=NOW)
-    assert not (data / "information.json").exists()
+    assert sorted(item.name for item in data.iterdir()) == ["events.json", "research.json"]
+
     fit(data, {"synthetic alpha": 40.0})
+    (data / "form_overrides.json").write_text('{"_h2h": []}')
     before = (data / "information.json").read_text()
     with pytest.raises(OSError, match="read-only"):
         merge_research.merge(path, TOURNAMENT, data, now=NOW + timedelta(hours=1))
     assert (data / "information.json").read_text() == before
+    assert (data / "form_overrides.json").read_text() == '{"_h2h": []}'
+    assert not [item for item in data.iterdir() if item.name.startswith(".")]
+
+    # Putting information.json back fails too: its backup is kept and named.
+    fail.add("information.json")
+    calls = []
+
+    def replace_once(source, target):
+        calls.append(Path(target).name)
+        if Path(target).name == "information.json" and calls.count("information.json") == 1:
+            return real(source, target)
+        return replace_file(source, target)
+
+    monkeypatch.setattr(information.os, "replace", replace_once)
+    with pytest.raises(RuntimeError, match="restore .*information.json.*bak by hand") as error:
+        merge_research.merge(path, TOURNAMENT, data, now=NOW + timedelta(hours=2))
+    backup = Path(str(error.value).split("restore ")[1].split(" by hand")[0])
+    assert backup.read_text() == before
+    assert isinstance(error.value.__cause__, OSError)
 
 
 def test_research_needs_a_registry_binding_and_clean_overrides(data):

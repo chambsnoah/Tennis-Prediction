@@ -263,8 +263,9 @@ and records. The result is read back as the strength model reads it, so a
 conflict with any record already in the file, a duplicate record or a record
 not yet available refuses the write and nothing is saved. Files are replaced atomically. `merge_research`
 still merges `h2h` tilts into `form_overrides.json` `_h2h` as before (an
-`h2h`-only merge needs no typed file) and restores `information.json` if that
-second write fails. `calibrate` fits on the draw after active withdrawals.
+`h2h`-only merge needs no typed file); it stages both files before replacing
+either, puts back what was replaced if a replacement fails, and names the
+kept backup if even that fails. `calibrate` fits on the draw after active withdrawals.
 Alternatively, build the file by hand: import each cited note with
 `Observation.import_local(..., registry=registry, name=...)`, collect them in an
 `InformationCollection`, and cut `collection.as_of(cutoff=..., event_id=...,
