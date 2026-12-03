@@ -1,0 +1,208 @@
+"""Typed information for the strength model (issue #17).
+
+Withdrawals, injury hazards and market-fitted Elo deltas reach the live tool
+only from an ``InformationSnapshot`` of cited observations, never from
+name-keyed entries in ``form_overrides.json``:
+
+- an active ``VerifiedWithdrawal`` withdraws the player;
+- an active ``InjuryRisk`` sets the player's extra per-match hazard;
+- an active ``MarketAdjustment`` in ``elo_points`` sets the player's Elo delta.
+
+Each value is applied once per canonical player: equal values from several
+records are separate citations, not deltas to add up. Conflicting values, and
+market adjustments in probability units, refuse the run until resolved.
+Stale, pending and missing information is reported and never applied.
+
+``information.json`` holds ``{"registry": IdentityRegistry, "snapshot":
+InformationSnapshot}`` as their version-1 JSON. Display names come from the
+registry and must match the pool's draw spellings up to ``norm()``.
+``form_overrides.json`` keeps only head-to-head tilts, ownership floors and
+``_``-prefixed notes; any retired key there refuses the run.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import json
+from pathlib import Path
+from typing import Any, Callable, Mapping
+
+from tennis_api.models.canonical import PlayerId
+from tennis_api.models.identity import IdentityRegistry
+from tennis_api.models.information import (
+    AdjustmentUnit,
+    InformationKind,
+    InformationSnapshot,
+    InformationStatus,
+    InjuryRisk,
+    MarketAdjustment,
+    VerifiedWithdrawal,
+)
+
+INFORMATION_FILE = "information.json"
+OVERRIDES_FILE = "form_overrides.json"
+APPLIED_KINDS = (
+    InformationKind.VERIFIED_WITHDRAWAL,
+    InformationKind.INJURY_RISK,
+    InformationKind.MARKET_ADJUSTMENT,
+)
+# Legacy keys whose information now lives in typed observations.
+RETIRED_KEYS = ("_withdrawals", "_injury_risk")
+
+
+class InformationRefused(ValueError):
+    """Information the strength model must not guess about."""
+
+    def __init__(self, reasons: tuple[str, ...]) -> None:
+        super().__init__("information refused, resolve before running: " + "; ".join(reasons))
+        self.reasons = reasons
+
+
+@dataclass(frozen=True)
+class StrengthInformation:
+    """What the strength model applies, keyed by ``norm()``-style name keys.
+
+    ``not_applied`` lists ``(name, kind, status)`` for every stale, pending or
+    missing player and kind; none of it changes a rating, hazard or the draw.
+    """
+
+    elo_deltas: Mapping[str, float] = field(default_factory=dict)
+    withdrawals: frozenset[str] = frozenset()
+    injury_risk: Mapping[str, float] = field(default_factory=dict)
+    not_applied: tuple[tuple[str, str, str], ...] = ()
+    source: str = "no typed information file: nothing applied"
+
+    def applied_names(self) -> frozenset[str]:
+        return frozenset(self.elo_deltas) | self.withdrawals | frozenset(self.injury_risk)
+
+    def describe(self) -> list[str]:
+        lines = [
+            f"information: {self.source}; {len(self.elo_deltas)} Elo deltas, "
+            f"{len(self.withdrawals)} withdrawals, {len(self.injury_risk)} hazards applied"
+        ]
+        missing = sum(1 for _, _, status in self.not_applied if status == "missing")
+        lines.extend(
+            f"not applied: {name} {kind} is {status}"
+            for name, kind, status in self.not_applied
+            if status != "missing"
+        )
+        if missing:
+            lines.append(f"not applied: {missing} player/kind pairs have no information")
+        return lines
+
+
+def read_information(
+    snapshot: InformationSnapshot,
+    names: Mapping[PlayerId, str],
+    key: Callable[[str], str],
+) -> StrengthInformation:
+    """Apply-once view of a snapshot; ``key`` is the pool's name normalizer."""
+    unnamed = [player for player in snapshot.player_ids if player not in names]
+    if unnamed:
+        raise InformationRefused(tuple(f"{player}: no display name" for player in unnamed))
+    owners: dict[str, PlayerId] = {}
+    for player in snapshot.player_ids:
+        name_key = key(names[player])
+        if not name_key or owners.setdefault(name_key, player) != player:
+            raise InformationRefused(
+                (f"{owners.get(name_key)} and {player} share the name key {name_key!r}",)
+            )
+    deltas: dict[str, float] = {}
+    hazards: dict[str, float] = {}
+    withdrawn: set[str] = set()
+    not_applied: list[tuple[str, str, str]] = []
+    refused: list[str] = []
+    for player in snapshot.player_ids:
+        name = names[player]
+        name_key = key(name)
+        for kind in APPLIED_KINDS:
+            state = snapshot.state(player, kind)
+            status = state.status
+            if status is InformationStatus.CONFLICTING:
+                refused.append(f"{name}: conflicting {kind.value}")
+                continue
+            if status is not InformationStatus.ACTIVE:
+                not_applied.append((name, kind.value, status.value))
+                continue
+            # Every active record agrees: apply the value once.
+            payload = state.active[0].payload
+            if isinstance(payload, VerifiedWithdrawal):
+                if payload.withdrawn:
+                    withdrawn.add(name_key)
+            elif isinstance(payload, InjuryRisk):
+                hazards[name_key] = payload.probability
+            elif isinstance(payload, MarketAdjustment):
+                if payload.unit is not AdjustmentUnit.ELO_POINTS:
+                    refused.append(
+                        f"{name}: market adjustment in {payload.unit.value}; "
+                        "the strength model needs elo_points"
+                    )
+                    continue
+                deltas[name_key] = payload.value
+    if refused:
+        raise InformationRefused(tuple(refused))
+    return StrengthInformation(
+        elo_deltas=dict(sorted(deltas.items())),
+        withdrawals=frozenset(withdrawn),
+        injury_risk=dict(sorted(hazards.items())),
+        not_applied=tuple(not_applied),
+        source=(
+            f"snapshot {snapshot.digest[:12]} of {snapshot.collection_revision} "
+            f"at {snapshot.cutoff.isoformat()} ({snapshot.mode.value})"
+        ),
+    )
+
+
+def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for name, value in pairs:
+        if name in result:
+            raise ValueError(f"duplicate JSON key {name!r}")
+        result[name] = value
+    return result
+
+
+def _read_json(path: Path) -> Any:
+    return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique_keys)
+
+
+def load_information(path: Path, key: Callable[[str], str]) -> StrengthInformation:
+    """Read ``information.json`` and check that its observations were resolved
+    with the registry it carries."""
+    document = _read_json(path)
+    if not isinstance(document, dict) or set(document) != {"registry", "snapshot"}:
+        raise ValueError(f"{path.name} must hold exactly 'registry' and 'snapshot'")
+    registry = IdentityRegistry.from_dict(document["registry"])
+    snapshot = InformationSnapshot.from_dict(document["snapshot"])
+    for item in snapshot.observations:
+        if (item.registry_revision, item.registry_digest) != (registry.revision, registry.digest):
+            raise ValueError(f"{path.name}: an observation was resolved with another registry")
+    names = {player.player_id: player.display_name for player in registry.players}
+    return read_information(snapshot, names, key)
+
+
+def load_legacy_overrides(path: Path, key: Callable[[str], str]) -> dict[str, Any]:
+    """The remaining legacy entries: ``_h2h``, ``_ownership_floor`` and notes.
+
+    Name-keyed Elo deltas (``"name"`` or ``"name="``), ``_withdrawals`` and
+    ``_injury_risk`` refuse the run rather than being silently ignored, as do
+    duplicate JSON keys and floors for two spellings of one name.
+    """
+    if not path.exists():
+        return {}
+    data = _read_json(path)
+    if not isinstance(data, dict):
+        raise ValueError(f"{path.name} must be a JSON object")
+    retired = sorted(name for name in data if not name.startswith("_") or name in RETIRED_KEYS)
+    if retired:
+        raise ValueError(
+            f"{path.name} still holds retired information keys {retired}: Elo deltas, "
+            f"withdrawals and injury risk are now typed observations in {INFORMATION_FILE} "
+            "(issue #17). Remove these keys."
+        )
+    floors = data.get("_ownership_floor", {})
+    seen: dict[str, str] = {}
+    for name in floors:
+        if seen.setdefault(key(name), name) != name:
+            raise ValueError(f"ownership floor given twice for {seen[key(name)]!r} and {name!r}")
+    return data

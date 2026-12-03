@@ -2,16 +2,24 @@
 
 Elo anchored on the current ATP ranking, adjusted by 2026 season results
 parsed from the tournament workbooks (recent + hard-court matches weighted
-up), with optional manual overrides from data/form_overrides.json
-(injuries, betting-odds calibration, hot streaks).
+up). Today's withdrawals, injury hazards and market-fitted Elo deltas come
+from typed, cited observations in data/information.json (see
+pool/information.py); data/form_overrides.json keeps only head-to-head tilts
+and ownership floors.
 """
 
 from __future__ import annotations
 
-import json
 import math
 from pathlib import Path
 
+from .information import (
+    INFORMATION_FILE,
+    OVERRIDES_FILE,
+    StrengthInformation,
+    load_information,
+    load_legacy_overrides,
+)
 from .parsers import load_draw, load_rankings, norm
 from .results import match_log
 
@@ -88,7 +96,7 @@ class StrengthModel:
 def build_model(
     data_dir: str | Path,
     target_surface: str = "hard",
-    overrides_file: str | None = "form_overrides.json",
+    information_file: str | None = INFORMATION_FILE,
     upto: str | None = None,
     anchor_ranks: dict[str, int] | None = None,
 ) -> StrengthModel:
@@ -139,62 +147,49 @@ def build_model(
             ratings[winner] += weight * (1.0 - pw)
             ratings[loser] -= weight * (1.0 - pw)
 
-    # manual overrides: {"player name": elo_delta} and absolute entries
-    # {"player name=": absolute_elo}; withdrawals handled by the caller.
-    # Overrides describe TODAY's news, so they never apply to backtests.
-    if upto is not None:
-        overrides_file = None
-    if overrides_file:
-        opath = data_dir / overrides_file
-        if opath.exists():
-            for player, val in json.loads(opath.read_text()).items():
-                if player.startswith("_"):
-                    continue  # metadata keys (e.g. _withdrawals)
-                if player.endswith("="):
-                    ratings[norm(player[:-1])] = float(val)
-                else:
-                    ratings[norm(player)] = ratings.get(
-                        norm(player), rank_elo(rankings.get(norm(player), 200))
-                    ) + float(val)
+    # market-fitted Elo deltas: one per canonical player from typed
+    # observations; withdrawals and hazards are applied by the caller.
+    # They describe TODAY's knowledge, so they never apply to backtests.
+    if upto is None and information_file:
+        load_legacy_overrides(data_dir / OVERRIDES_FILE, norm)  # refuse retired keys
+        for player, delta in current_information(data_dir, information_file).elo_deltas.items():
+            ratings[player] = ratings.get(player, rank_elo(rankings.get(player, 200))) + delta
 
     return StrengthModel(ratings, rankings)
 
 
-def load_withdrawals(data_dir: str | Path, overrides_file: str = "form_overrides.json") -> set[str]:
-    opath = Path(data_dir) / overrides_file
-    if not opath.exists():
-        return set()
-    data = json.loads(opath.read_text())
-    return {norm(p) for p in data.get("_withdrawals", [])}
+def current_information(
+    data_dir: str | Path, information_file: str = INFORMATION_FILE
+) -> StrengthInformation:
+    """Today's typed information; nothing is applied when the file is absent."""
+    path = Path(data_dir) / information_file
+    if not path.exists():
+        return StrengthInformation()
+    return load_information(path, norm)
 
 
-def load_h2h(data_dir: str | Path, overrides_file: str = "form_overrides.json"):
+def load_withdrawals(data_dir: str | Path, information_file: str = INFORMATION_FILE) -> set[str]:
+    """norm()'d names with an active verified withdrawal."""
+    return set(current_information(data_dir, information_file).withdrawals)
+
+
+def load_h2h(data_dir: str | Path, overrides_file: str = OVERRIDES_FILE):
     """Directional head-to-head tilts: [[a, b, elo_tilt_for_a], ...].
     Applied only in matches between that exact pair."""
-    opath = Path(data_dir) / overrides_file
-    if not opath.exists():
-        return []
-    data = json.loads(opath.read_text())
+    data = load_legacy_overrides(Path(data_dir) / overrides_file, norm)
     return [(a, b, float(t)) for a, b, t in data.get("_h2h", [])]
 
 
-def load_injury_risk(data_dir: str | Path, overrides_file: str = "form_overrides.json") -> dict[str, float]:
-    """Per-match breakdown-probability adders from the overrides file.
-    Refresh from injury news before each tournament."""
-    opath = Path(data_dir) / overrides_file
-    if not opath.exists():
-        return {}
-    data = json.loads(opath.read_text())
-    return {k: float(v) for k, v in data.get("_injury_risk", {}).items()}
+def load_injury_risk(data_dir: str | Path, information_file: str = INFORMATION_FILE) -> dict[str, float]:
+    """Per-match breakdown-probability adders from active injury-risk
+    observations. Refresh them from injury news before each tournament."""
+    return dict(current_information(data_dir, information_file).injury_risk)
 
 
-def load_ownership_floor(data_dir: str | Path, overrides_file: str = "form_overrides.json") -> dict[str, float]:
+def load_ownership_floor(data_dir: str | Path, overrides_file: str = OVERRIDES_FILE) -> dict[str, float]:
     """PLAYBOOK §6 mandatory floor: {"player": min projected field share}.
     The ownership model is backward-looking (it inverted Zverev/Alcaraz at
     the 2026 US Open); hand-audited floors for in-form stars go here.
     Today's knowledge only — never applied to backtests."""
-    opath = Path(data_dir) / overrides_file
-    if not opath.exists():
-        return {}
-    data = json.loads(opath.read_text())
+    data = load_legacy_overrides(Path(data_dir) / overrides_file, norm)
     return {k: float(v) for k, v in data.get("_ownership_floor", {}).items()}

@@ -179,6 +179,8 @@ def run_pipeline(entries, kind, tournament, n_sims, exclude_event=None,
     # injury flags and h2h tilts describe TODAY's knowledge — never backtests
     inj = {} if exclude_event else load_injury_risk(DATA)
     h2h = [] if exclude_event else load_h2h(DATA)
+    if not exclude_event and not quiet:
+        report_information(entries)
     names, points = simulate(entries, model, kind, n_sims=n_sims,
                              upset_factor=uf, injury_risk=inj, h2h=h2h)
     seeds = [e.seed for e in entries if not e.is_bye]
@@ -541,6 +543,22 @@ def cmd_analyze(args):
         for line in suggest_alternates(names, seeds, points, rival_scores,
                                        sheet, u):
             print(f"   {line}")
+
+
+def report_information(entries: list[DrawEntry]) -> None:
+    """Show what typed information applies, what is stale/pending/missing,
+    and which applied names match nobody in this draw (a spelling mismatch
+    between the registry and the draw would otherwise apply nothing)."""
+    from pool.strength import current_information
+    info = current_information(DATA)
+    for line in info.describe():
+        print(line, file=sys.stderr)
+    # withdrawn players have already been replaced by lucky losers
+    drawn = {norm(e.name) for e in entries if not e.is_bye}
+    unmatched = sorted((info.applied_names() - info.withdrawals) - drawn)
+    if unmatched:
+        print(f"information for players not in this draw (check spellings): "
+              f"{', '.join(unmatched)}", file=sys.stderr)
 
 
 def apply_withdrawals(entries: list[DrawEntry], withdrawn: set[str]) -> list[DrawEntry]:

@@ -11,6 +11,9 @@ the merge refuses until the research file is fixed.
 Market-priced players' research deltas are kept as the calibrator's
 STARTING point; `python -m pool.calibrate` then fits them to the odds, so
 re-run it after every merge.
+
+Retired until migrated (issue #17): its deltas, hazards and withdrawals now
+belong in typed observations (data/information.json), so ``merge`` refuses.
 """
 
 from __future__ import annotations
@@ -22,9 +25,15 @@ from pathlib import Path
 from .parsers import norm
 
 DATA = Path(__file__).resolve().parents[1] / "data"
+RETIRED = (
+    "pool.merge_research writes name-keyed deltas, hazards and withdrawals into "
+    "form_overrides.json, which the strength model no longer reads (issue #17). "
+    "Record them as typed observations in data/information.json instead."
+)
 
 
 def merge(research_path: Path, out_path: Path = DATA / "form_overrides.json"):
+    raise SystemExit(RETIRED)
     research = json.loads(research_path.read_text())
     payload = json.loads(out_path.read_text()) if out_path.exists() else {}
     deltas: dict[str, tuple[float, str]] = {}

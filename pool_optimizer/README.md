@@ -29,8 +29,9 @@ This README covers the code; the playbook covers the process.
 3. **Strength model** ([pool/strength.py](pool/strength.py)): Elo anchored on
    current ATP rank, updated with 2026 season results (recency- and
    hard-court-weighted), then calibrated to betting-market title odds
-   ([pool/calibrate.py](pool/calibrate.py)) and manual notes in
-   `data/form_overrides.json` (injuries, withdrawals).
+   (market fits) and cited, typed observations in `data/information.json`
+   (withdrawals, injury hazards, Elo deltas; see
+   [pool/information.py](pool/information.py)).
 4. **Simulator** ([pool/simulate.py](pool/simulate.py)): Monte Carlo over the
    actual bracket, scoring every player per simulation with path-dependent
    bonuses (a dark horse crossing a top seed early is worth 50/win at a Slam).
@@ -74,11 +75,17 @@ This README covers the code; the playbook covers the process.
 .venv/bin/python -m pool.calibrate
 ```
 
-`data/form_overrides.json`: `_withdrawals` (list of names; in `analyze` a
-withdrawn player's slot becomes a lucky loser), `_injury_risk`, `_h2h`,
-`_ownership_floor` (hand-audited minimum field share), plus per-player Elo
-deltas (`"name": +50`) or absolutes (`"name=": 1750`). None of it reaches
-backtests. Setup: `python3 -m venv .venv && .venv/bin/pip install numpy openpyxl pypdf`.
+`data/information.json` (issue #17): `{"registry": ..., "snapshot": ...}`, an
+`IdentityRegistry` and an `InformationSnapshot` of cited observations. Active
+verified withdrawals (in `analyze` a withdrawn player's slot becomes a lucky
+loser), injury risks and `elo_points` market adjustments apply once per player;
+conflicts refuse the run; stale, pending and missing information is printed and
+never applied. See "Legacy pool tool" in `docs/architecture.md` for the format.
+`data/form_overrides.json` now holds only `_h2h` and `_ownership_floor`
+(hand-audited minimum field share); name-keyed Elo deltas, `"name="`
+absolutes, `_withdrawals` and `_injury_risk` there refuse the run, and
+`pool.calibrate` / `pool.merge_research` refuse until they write typed
+observations. None of it reaches backtests. Setup: `python3 -m venv .venv && .venv/bin/pip install numpy openpyxl pypdf`.
 
 ## Strategy notes (why this beats template picking)
 

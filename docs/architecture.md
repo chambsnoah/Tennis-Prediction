@@ -126,8 +126,9 @@ fetched and legacy name-based APIs are unchanged until their adapters migrate.
 ## Cited Information Observations
 
 `tennis_api.models.information` is a local, reporting-only replacement
-contract for name-keyed form overrides. Legacy code and files are not migrated or
-modified. An `Observation` has a canonical player/event/tour scope, citation,
+contract for name-keyed form overrides. The legacy pool tool now reads it (see
+"Legacy pool tool" below); its writer scripts and data files are not migrated.
+An `Observation` has a canonical player/event/tour scope, citation,
 certainty in `[0, 1]`, positive `record_version`, registry revision/digest, and
 `Provenance` containing the source, pinned source revision (`source_version`),
 source record ID, observed/available/ingested timestamps. `effective_at` and
@@ -140,7 +141,9 @@ The payload is exactly one of `MarketAdjustment`, `AnalystOpinion`,
 payload. A market adjustment is a signed match-win probability change with explicit
 `probability_points` (range `[-1, 1]`) or `percentage_points` (`[-100, 100]`) units
 and independent, cited adjustment provenance. `0.02` probability points equals
-`2` percentage points. Analyst opinions are text, verified withdrawals require a
+`2` percentage points. An `elo_points` adjustment (`[-400, 400]`) is a rating
+change, such as a fit to betting-market odds; it never converts to a
+probability, so it never agrees with a probability adjustment. Analyst opinions are text, verified withdrawals require a
 strict boolean, and injury estimates require a probability in `[0, 1]`. Certainty
 does not turn an opinion into a measurement or replace injury probability.
 Nothing in this module adjusts model probabilities, sums deltas or activates a
@@ -201,6 +204,38 @@ backdated availability alone, or a later archive never establishes historical
 knowledge. Mode and archive lineage persist in snapshot JSON/digests. These are
 validated caller-supplied evidence declarations, not independent authentication of
 the archive or permission to retrieve it; retain and review the cited artifacts.
+
+**Legacy pool tool.** `pool_optimizer/pool/information.py` is the only path
+by which withdrawals, injury hazards and market-fitted Elo deltas reach the
+legacy strength model (`build_model`, `load_withdrawals`, `load_injury_risk`).
+It reads `pool_optimizer/data/information.json`:
+
+```json
+{"registry": <IdentityRegistry.to_dict()>, "snapshot": <InformationSnapshot.to_dict()>}
+```
+
+Every observation must name that registry's revision and digest, and every
+snapshot player needs a registry `display_name` that matches the draw spelling
+up to `norm()`; two players with the same normalized name are refused. Per
+player, an active `VerifiedWithdrawal(withdrawn=True)` withdraws them, an
+active `InjuryRisk` sets their extra per-match hazard, and an active
+`MarketAdjustment` in `elo_points` sets their Elo delta. Each value is applied
+once, however many agreeing records cite it, so duplicate name-key deltas can
+no longer add up. Conflicting values, and market adjustments in probability
+units, refuse the run (`InformationRefused`). Stale, pending and missing
+information is printed by `run_analysis.py` and never applied, as are applied
+names that match nobody in the draw. Backtests (`upto=`) read none of it.
+Without the file nothing is applied, and the run says so.
+`form_overrides.json` keeps only `_h2h`, `_ownership_floor` and `_`-prefixed
+notes. Any name-keyed delta (`"name"` or `"name="`), `_withdrawals` or
+`_injury_risk`, a duplicate JSON key, or two spellings of one ownership floor
+refuses the run. `pool.calibrate` and `pool.merge_research` still write the
+retired format, so they refuse to run until they are migrated to emit typed
+observations. To produce the file, build a reviewed `IdentityRegistry`, import
+each cited note with `Observation.import_local(..., registry=registry,
+name=...)`, collect them in an `InformationCollection`, and cut
+`collection.as_of(cutoff=..., event_id=..., tour=Tour.ATP, player_ids=...)`
+at the decision time.
 
 **No live provider is approved for this workflow.** The
 [historical source policy](data/historical_source_policy.json) remains
