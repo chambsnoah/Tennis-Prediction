@@ -4,8 +4,8 @@ market, and record each fitted delta as a cited ``elo_points``
 
 Usage: .venv/bin/python -m pool.calibrate [--registry REGISTRY.json]
 
-The fit runs under the same withdrawals, hazards, h2h and upset factor as a
-live run, starting from each market player's current Elo delta. Each player's
+The fit runs under the same withdrawals (a withdrawn player's slot goes to a
+lucky loser), hazards, h2h and upset factor as a live run, starting from each market player's current Elo delta. Each player's
 fit is one source record (``<tournament>/market-fit/<player ID>``), so a re-fit
 supersedes the previous one instead of adding to it. Market names resolve
 through the file's reviewed registry; ``--registry`` is needed only to create
@@ -147,9 +147,10 @@ def simulate_title_probs(information: StrengthInformation, deltas: dict[str, flo
     current Elo deltas; everything else is today's information."""
     from .strength import EVENT_CLASS, UPSET_FACTOR, build_model, load_h2h
     from .simulate import simulate
-    from run_analysis import load_draw_json  # run_analysis imports pool: import late
+    from run_analysis import apply_withdrawals, load_draw_json  # imports pool: import late
 
-    entries = load_draw_json(DRAW_JSON)
+    # a withdrawn player's slot goes to a lucky loser, as in live analysis
+    entries = apply_withdrawals(load_draw_json(DRAW_JSON), set(information.withdrawals))
     model = build_model(
         DATA, target_surface="hard",
         information=replace(information, elo_deltas={**information.elo_deltas, **deltas}),

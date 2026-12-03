@@ -108,8 +108,8 @@ block. Withdrawals and injury risks are lists of cited records:
   "notes": "..."}}
 ```
 
-`player` must match a registry display name up to `norm()`; times need a UTC
-offset; `effective_at` is optional and defaults to `published_at`; certainty
+A block holds only `withdrawals`, `injury_risk`, `h2h` and `notes`. `player`
+must match a registry display name up to `norm()`; times need a UTC offset; `effective_at` is optional and defaults to `published_at`; certainty
 and probability lie in `[0, 1]`. Unknown names, unknown fields, missing
 citations, the old bare forms (`"withdrawals": ["Name"]`, `"injury_risk":
 {"Name": 0.1}`) and any `elo_delta` refuse the merge: only `pool.calibrate`
@@ -117,8 +117,10 @@ market fits move Elo. Scopes that agree are separate citations applied once;
 scopes that disagree refuse. Re-merging an edited file supersedes each changed
 record. `pool.calibrate` writes one record per market player (fitted delta,
 cited odds sweep `MARKET_CITATION`, valid seven days); a re-fit supersedes it.
-Both writers check the result as a live run would read it and write nothing on
-a refusal. `data/events.json` must bind the tournament first. Setup: `python3 -m venv .venv && .venv/bin/pip install numpy openpyxl pypdf`.
+An `h2h`-only file needs no `information.json`. `pool.calibrate` simulates the
+draw after active withdrawals, as `analyze` does. Both writers check the result
+as a live run would read it, write nothing on a refusal and replace files
+atomically. `data/events.json` must bind the tournament first. Setup: `python3 -m venv .venv && .venv/bin/pip install numpy openpyxl pypdf`.
 
 ## Strategy notes (why this beats template picking)
 

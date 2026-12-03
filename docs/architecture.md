@@ -249,8 +249,8 @@ smaller over the larger) and it expires after `FIT_VALID_FOR` (seven days).
 `pool.merge_research` turns each cited research record into a
 `VerifiedWithdrawal` or `InjuryRisk` observation (format in
 `pool_optimizer/README.md`); its source version is the research file's name
-and SHA-256 prefix. Research `elo_delta`, bare name lists and name -> hazard
-maps are refused: only market fits move Elo. Names resolve to the one registry
+and SHA-256 prefix. Research `elo_delta`, bare name lists, name -> hazard
+maps and unknown block fields are refused: only market fits move Elo. Names resolve to the one registry
 player whose `display_name` matches up to `norm()`, the rule the reader uses
 for the draw; unknown or ambiguous names are refused, never guessed. The file's
 registry is reused (`--registry` creates the file; another registry is
@@ -261,8 +261,10 @@ unchanged content keeps the existing record. New records are ingested at the
 write time and the snapshot is re-cut just after it, keeping the file's roster
 and records. The result is read back as the strength model reads it, so a
 conflict with any record already in the file, a duplicate record or a record
-not yet available refuses the write and nothing is saved. `merge_research`
-still merges `h2h` tilts into `form_overrides.json` `_h2h` as before.
+not yet available refuses the write and nothing is saved. Files are replaced atomically. `merge_research`
+still merges `h2h` tilts into `form_overrides.json` `_h2h` as before (an
+`h2h`-only merge needs no typed file) and restores `information.json` if that
+second write fails. `calibrate` fits on the draw after active withdrawals.
 Alternatively, build the file by hand: import each cited note with
 `Observation.import_local(..., registry=registry, name=...)`, collect them in an
 `InformationCollection`, and cut `collection.as_of(cutoff=..., event_id=...,

@@ -19,9 +19,12 @@ Each (scope, kind, player) is one source record, so re-merging an edited
 research file supersedes that scope's earlier record. Scopes that agree are
 separate citations applied once; scopes that disagree refuse the merge, as do
 the retired bare forms (a list of names, a name -> hazard map) and research
-``elo_delta``: only ``pool.calibrate`` market fits move Elo. ``h2h`` tilts
-still merge into data/form_overrides.json ``_h2h``. Nothing is written unless
-everything merges.
+``elo_delta``: only ``pool.calibrate`` market fits move Elo. A block holds
+only ``withdrawals``, ``injury_risk``, ``h2h`` and ``notes``; any other field
+refuses. ``h2h`` tilts still merge into data/form_overrides.json ``_h2h``; a
+file with only ``h2h`` needs no information.json, registry or event binding.
+Nothing is written unless everything merges, and both files are replaced
+atomically (a failed overrides write restores information.json).
 """
 
 from __future__ import annotations
@@ -47,6 +50,7 @@ from .information import (
     load_legacy_overrides,
     resolve_player,
     write_information,
+    write_text_atomic,
 )
 from .parsers import norm
 
@@ -55,6 +59,7 @@ SOURCE = "pool.merge_research"
 RECORD_FIELDS = {"player", "citation", "published_at", "certainty", "expires_at"}
 OPTIONAL_FIELDS = {"effective_at"}
 KINDS = {"withdrawals": "verified_withdrawal", "injury_risk": "injury_risk"}
+BLOCK_FIELDS = {*KINDS, "h2h", "notes"}
 
 
 class ResearchRefused(ValueError):
@@ -91,6 +96,29 @@ def _records(scope: str, block: dict[str, Any], field: str) -> list[dict[str, An
     return items
 
 
+def research_blocks(research: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """The contract blocks, checked: no research ``elo_delta``, no unknown fields."""
+    blocks = {}
+    for scope, block in research.items():
+        if scope.startswith("_"):
+            continue
+        if not isinstance(block, dict):
+            raise ResearchRefused(f"{scope}: a scope must be a contract block")
+        if "elo_delta" in block:
+            raise ResearchRefused(
+                f"{scope}: research elo_delta is no longer applied (issue #17); only "
+                "pool.calibrate market fits move Elo. Remove it."
+            )
+        unknown = sorted(set(block) - BLOCK_FIELDS)
+        if unknown:
+            raise ResearchRefused(
+                f"{scope}: unknown fields {unknown}; a block holds only "
+                f"{', '.join(sorted(BLOCK_FIELDS))}"
+            )
+        blocks[scope] = block
+    return blocks
+
+
 def research_observations(
     research: dict[str, Any],
     *,
@@ -102,16 +130,7 @@ def research_observations(
 ) -> tuple[Observation, ...]:
     """Typed observations from a research file's withdrawals and hazards."""
     result = []
-    for scope, block in research.items():
-        if scope.startswith("_"):
-            continue
-        if not isinstance(block, dict):
-            raise ResearchRefused(f"{scope}: a scope must be a contract block")
-        if "elo_delta" in block:
-            raise ResearchRefused(
-                f"{scope}: research elo_delta is no longer applied (issue #17); only "
-                "pool.calibrate market fits move Elo. Remove it."
-            )
+    for scope, block in research_blocks(research).items():
         for field, kind in KINDS.items():
             for item in _records(scope, block, field):
                 where = f"{scope}.{field} record for {item['player']!r}"
@@ -150,9 +169,7 @@ def research_observations(
 def merge_h2h(research: dict[str, Any], payload: dict[str, Any]) -> list[list[Any]]:
     """``_h2h`` with the research tilts merged in, unchanged from before #17."""
     h2h = {(norm(a), norm(b)): (a, b, t) for a, b, t in payload.get("_h2h", [])}
-    for scope, block in research.items():
-        if scope.startswith("_"):
-            continue
+    for block in research_blocks(research).values():
         for a, b, t in block.get("h2h", []):
             pair, rev = (norm(a), norm(b)), (norm(b), norm(a))
             if rev in h2h:
@@ -177,21 +194,36 @@ def merge(
     if not isinstance(research, dict):
         raise ResearchRefused(f"{research_path.name} must map scopes to contract blocks")
     path = data_dir / INFORMATION_FILE
-    registry = information_registry(path, tournament, registry)
-    event_id = bound_event(data_dir, tournament)
-    observations = research_observations(
-        research, registry=registry, tournament=tournament, event_id=event_id,
-        research_version=f"{research_path.name} sha256:{hashlib.sha256(raw).hexdigest()[:16]}",
-        now=now)
+    typed = any(block.get(field) for block in research_blocks(research).values()
+                for field in KINDS)
+    before = path.read_bytes() if path.exists() else None
+    observations: tuple[Observation, ...] = ()
+    if typed or before is not None:  # an h2h-only merge needs no typed file
+        registry = information_registry(path, tournament, registry)
+        event_id = bound_event(data_dir, tournament)
+        observations = research_observations(
+            research, registry=registry, tournament=tournament, event_id=event_id,
+            research_version=f"{research_path.name} sha256:{hashlib.sha256(raw).hexdigest()[:16]}",
+            now=now)
     overrides_path = data_dir / OVERRIDES_FILE
     payload = load_legacy_overrides(overrides_path, norm)
     h2h = merge_h2h(research, payload)
-    information = write_information(
-        path, norm, tournament=tournament, event_id=event_id, registry=registry,
-        observations=observations, now=now, revision=f"{SOURCE}@{now.isoformat()}")
+    information = StrengthInformation()
+    if typed or before is not None:
+        information = write_information(
+            path, norm, tournament=tournament, event_id=event_id, registry=registry,
+            observations=observations, now=now, revision=f"{SOURCE}@{now.isoformat()}")
     if h2h or "_h2h" in payload:
         payload["_h2h"] = h2h
-        overrides_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False))
+        try:
+            write_text_atomic(overrides_path, json.dumps(payload, indent=2, ensure_ascii=False))
+        except BaseException:
+            # Leave both files as they were: undo the typed write.
+            if before is None:
+                path.unlink(missing_ok=True)
+            else:
+                write_text_atomic(path, before.decode("utf-8"))
+            raise
     print(f"merged {len(observations)} cited records -> {path}; "
           f"{len(h2h)} h2h -> {overrides_path}")
     print("\n".join(information.describe()))

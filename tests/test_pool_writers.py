@@ -10,13 +10,16 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import json
 import math
+import sys
+import types
 
+import numpy as np
 import pytest
 
-from pool_optimizer.pool import calibrate, merge_research, strength
+from pool_optimizer.pool import calibrate, merge_research, simulate, strength
 from pool_optimizer.pool.information import InformationRefused, write_information
 from pool_optimizer.pool.merge_research import ResearchRefused
-from pool_optimizer.pool.parsers import norm
+from pool_optimizer.pool.parsers import DrawEntry, norm
 from tennis_api.models.canonical import EventId, Player, PlayerId, Provenance, Tour
 from tennis_api.models.identity import IdentityRegistry
 from tennis_api.models.information import (
@@ -143,6 +146,35 @@ def test_calibrate_main_fits_and_writes_typed_observations(data, monkeypatch, ca
     assert {item.certainty for item in stored(data).observations} == {1.0}
 
 
+def test_calibration_simulates_the_draw_after_withdrawals(data, monkeypatch):
+    drawn = [DrawEntry(1, "Synthetic Alpha", 1, 1), DrawEntry(2, "Synthetic Beta", 2, 2)]
+    seen = {}
+
+    def apply_withdrawals(entries, withdrawn):
+        seen["withdrawn"] = withdrawn
+        return [entries[0], DrawEntry(2, "Lucky Loser 1", 110, None)]
+
+    def simulated(entries, model, kind, **options):
+        seen["entries"] = entries
+        seen["hazards"] = options["injury_risk"]
+        return [entry.name for entry in entries], None, np.array([0, 0, 1])
+
+    fake = types.ModuleType("run_analysis")
+    fake.load_draw_json = lambda path: drawn
+    fake.apply_withdrawals = apply_withdrawals
+    monkeypatch.setitem(sys.modules, "run_analysis", fake)
+    monkeypatch.setattr(calibrate, "DATA", data)
+    monkeypatch.setattr(strength, "build_model", lambda *args, **options: options["information"])
+    monkeypatch.setattr(simulate, "simulate", simulated)
+    info = strength.StrengthInformation(withdrawals=frozenset({"synthetic beta"}),
+                                        injury_risk={"synthetic alpha": 0.05})
+    probs = calibrate.simulate_title_probs(info, {"synthetic alpha": 10.0}, n_draws=1, sims=3)
+    assert seen["withdrawn"] == {"synthetic beta"}
+    assert [entry.name for entry in seen["entries"]] == ["Synthetic Alpha", "Lucky Loser 1"]
+    assert seen["hazards"] == {"synthetic alpha": 0.05}
+    assert probs == {"synthetic alpha": 2 / 3, "lucky loser 1": 1 / 3}
+
+
 def record(player, citation="synthetic://news", **fields):
     item = {"player": player, "citation": citation,
             "published_at": (NOW - timedelta(days=2)).isoformat(), "certainty": 0.9,
@@ -212,6 +244,9 @@ def test_research_round_trips_and_applies_once(data):
         ({"a": {"withdrawals": ["Synthetic Beta"]}}, ResearchRefused, "bare names"),
         ({"a": {"injury_risk": {"Synthetic Beta": 0.1}}}, ResearchRefused, "bare names"),
         ({"a": {"elo_delta": {"Synthetic Beta": 20}}}, ResearchRefused, "only pool.calibrate"),
+        ({"a": {"injury_risks": [record("Synthetic Beta", probability=0.1)]}},
+         ResearchRefused, r"unknown fields \['injury_risks'\]"),
+        ({"a": {"h2h": [], "sources": []}}, ResearchRefused, r"unknown fields \['sources'\]"),
         ({"a": {"withdrawals": [record("Synthetic Omega")]}}, InformationRefused,
          "has no reviewed registry player"),
         ({"a": {"withdrawals": [record("Synthetic Beta", citation=" ")]}}, ResearchRefused,
@@ -246,6 +281,38 @@ def test_research_refusals_write_nothing(data, scopes, error, reason):
     assert (data / "form_overrides.json").read_text() == '{"_h2h": []}'
 
 
+def test_h2h_only_research_needs_no_typed_file(data):
+    path = research(data / "research.json",
+                    a={"h2h": [["Synthetic Alpha", "Cerúndolo", 5]], "notes": "invented"})
+    info = merge_research.merge(path, "Unbound Open", data, now=NOW)
+    assert info == strength.StrengthInformation()
+    assert not (data / "information.json").exists()
+    overrides = json.loads((data / "form_overrides.json").read_text(encoding="utf-8"))
+    assert overrides == {"_h2h": [["Synthetic Alpha", "Cerúndolo", 5.0]]}
+
+
+def test_a_failed_overrides_write_undoes_the_typed_write(data, monkeypatch):
+    path = research(data / "research.json",
+                    a={"withdrawals": [record("Synthetic Beta")],
+                       "h2h": [["Synthetic Alpha", "Synthetic Beta", 5]]})
+    real = merge_research.write_text_atomic
+
+    def failing(target, text):
+        if target.name == "form_overrides.json":
+            raise OSError("read-only")
+        real(target, text)
+
+    monkeypatch.setattr(merge_research, "write_text_atomic", failing)
+    with pytest.raises(OSError, match="read-only"):
+        merge_research.merge(path, TOURNAMENT, data, registry=registry(), now=NOW)
+    assert not (data / "information.json").exists()
+    fit(data, {"synthetic alpha": 40.0})
+    before = (data / "information.json").read_text()
+    with pytest.raises(OSError, match="read-only"):
+        merge_research.merge(path, TOURNAMENT, data, now=NOW + timedelta(hours=1))
+    assert (data / "information.json").read_text() == before
+
+
 def test_research_needs_a_registry_binding_and_clean_overrides(data):
     path = research(data / "research.json", a={"withdrawals": [record("Synthetic Beta")]})
     with pytest.raises(InformationRefused, match="give a reviewed IdentityRegistry"):
@@ -276,3 +343,12 @@ def test_writes_are_checked_against_the_file(data):
         write_information(data / "information.json", norm, tournament=TOURNAMENT,
                           event_id=EVENT, registry=reg, observations=(unlinked,), now=NOW,
                           revision="x")
+    # A record already in the file that names another registry refuses too.
+    document = json.loads((data / "information.json").read_text())
+    snapshot = stored(data)
+    document["snapshot"] = replace(
+        snapshot, observations=(replace(snapshot.observations[0], registry_revision="r0"),)
+    ).to_dict()
+    (data / "information.json").write_text(json.dumps(document))
+    with pytest.raises(ValueError, match="another registry"):
+        fit(data, {"synthetic beta": 5.0}, now=NOW + timedelta(hours=1))

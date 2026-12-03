@@ -41,7 +41,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 import json
+import os
 from pathlib import Path
+import tempfile
 from typing import Any, Callable, Mapping
 
 from tennis_api.models.canonical import EventId, PlayerId, Tour
@@ -303,6 +305,19 @@ def resolve_player(
     return matches[0]
 
 
+def write_text_atomic(path: Path, text: str) -> None:
+    """Replace ``path`` with ``text`` (UTF-8) without ever leaving it half
+    written: write a sibling temporary file, then rename it over ``path``."""
+    handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as stream:
+            stream.write(text)
+        os.replace(temporary, path)
+    except BaseException:
+        Path(temporary).unlink(missing_ok=True)
+        raise
+
+
 def _same_record(new: Observation, old: Observation) -> bool:
     """Equal apart from the version and when it was ingested."""
 
@@ -349,6 +364,12 @@ def write_information(
             raise InformationRefused(
                 (f"{path.name} was cut at {stored.cutoff.isoformat()}, after this write",)
             )
+        if any(
+            (item.registry_revision, item.registry_digest)
+            != (registry.revision, registry.digest)
+            for item in stored.observations
+        ):
+            raise ValueError(f"{path.name}: an observation was resolved with another registry")
         existing, roster = stored.observations, stored.player_ids
     else:
         existing, roster = (), ()
@@ -399,7 +420,7 @@ def write_information(
         "registry": registry.to_dict(),
         "snapshot": snapshot.to_dict(),
     }
-    path.write_text(json.dumps(document, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    write_text_atomic(path, json.dumps(document, indent=2, ensure_ascii=False) + "\n")
     return information
 
 
