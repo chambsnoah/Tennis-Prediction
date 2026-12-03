@@ -65,9 +65,14 @@ This README covers the code; the playbook covers the process.
     --picks Alcaraz Tiafoe Tien Khachanov Cerúndolo \
     --alts Zverev Fils Nakashima Rublev Lehečka --verify-excel
 
-# RETIRED (issue #17): merge_research and calibrate refuse to run until they
-# emit typed observations; record withdrawals, injury risks and elo_points
-# market fits in data/information.json by hand (format below)
+# merge cited research withdrawals and injury risks into data/information.json
+# (and h2h tilts into form_overrides.json); --registry only creates the file
+.venv/bin/python -m pool.merge_research data/research_paris.json --tournament Paris \
+    --registry registry.json
+
+# fit Elo deltas to the market odds in pool/calibrate.py (MARKET) and record
+# them as elo_points market adjustments in data/information.json
+.venv/bin/python -m pool.calibrate
 
 # validate the scoring engine against all completed tournaments
 .venv/bin/python tests/test_scoring.py
@@ -84,9 +89,36 @@ conflicts refuse the run; stale, pending and missing information is printed and
 never applied. See "Legacy pool tool" in `docs/architecture.md` for the format.
 `data/form_overrides.json` now holds only `_h2h` and `_ownership_floor`
 (hand-audited minimum field share); name-keyed Elo deltas, `"name="`
-absolutes, `_withdrawals` and `_injury_risk` there refuse the run, and
-`pool.calibrate` / `pool.merge_research` refuse until they write typed
-observations. None of it reaches backtests. Setup: `python3 -m venv .venv && .venv/bin/pip install numpy openpyxl pypdf`.
+absolutes, `_withdrawals` and `_injury_risk` there refuse the run. None of it
+reaches backtests.
+
+Research files for `pool.merge_research` map each agent scope to its contract
+block. Withdrawals and injury risks are lists of cited records:
+
+```json
+{"draw-agent": {
+  "withdrawals": [{"player": "Sinner", "citation": "https://...",
+                   "published_at": "2026-10-28T09:00:00+00:00", "certainty": 0.95,
+                   "expires_at": "2026-11-03T00:00:00+00:00"}],
+  "injury_risk": [{"player": "Fils", "probability": 0.08, "citation": "https://...",
+                   "published_at": "2026-10-29T12:00:00+00:00", "certainty": 0.6,
+                   "expires_at": "2026-11-03T00:00:00+00:00",
+                   "effective_at": "2026-10-30T00:00:00+00:00"}],
+  "h2h": [["Alcaraz", "Zverev", 15]],
+  "notes": "..."}}
+```
+
+`player` must match a registry display name up to `norm()`; times need a UTC
+offset; `effective_at` is optional and defaults to `published_at`; certainty
+and probability lie in `[0, 1]`. Unknown names, unknown fields, missing
+citations, the old bare forms (`"withdrawals": ["Name"]`, `"injury_risk":
+{"Name": 0.1}`) and any `elo_delta` refuse the merge: only `pool.calibrate`
+market fits move Elo. Scopes that agree are separate citations applied once;
+scopes that disagree refuse. Re-merging an edited file supersedes each changed
+record. `pool.calibrate` writes one record per market player (fitted delta,
+cited odds sweep `MARKET_CITATION`, valid seven days); a re-fit supersedes it.
+Both writers check the result as a live run would read it and write nothing on
+a refusal. `data/events.json` must bind the tournament first. Setup: `python3 -m venv .venv && .venv/bin/pip install numpy openpyxl pypdf`.
 
 ## Strategy notes (why this beats template picking)
 

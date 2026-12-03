@@ -15,12 +15,10 @@ import math
 from pathlib import Path
 
 from .information import (
-    EVENTS_FILE,
     INFORMATION_FILE,
-    InformationRefused,
     OVERRIDES_FILE,
     StrengthInformation,
-    load_event_binding,
+    bound_event,
     load_information,
     load_legacy_overrides,
 )
@@ -179,13 +177,8 @@ def current_information(
     path = Path(data_dir) / information_file
     if not path.exists():
         return StrengthInformation()
-    binding = load_event_binding(Path(data_dir) / EVENTS_FILE)
-    if tournament not in binding:
-        raise InformationRefused(
-            (f"{tournament!r} has no reviewed canonical event in {EVENTS_FILE}",)
-        )
     return load_information(
-        path, norm, tournament=tournament, event_id=binding[tournament],
+        path, norm, tournament=tournament, event_id=bound_event(Path(data_dir), tournament),
         now=now or datetime.now(timezone.utc),
     )
 

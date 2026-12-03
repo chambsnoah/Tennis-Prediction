@@ -29,25 +29,33 @@ the file, all available and (for ``locally_known``) ingested before its cut,
 can apply.
 ``form_overrides.json`` keeps only head-to-head tilts, ownership floors and
 ``_``-prefixed notes; any retired key there refuses the run.
+
+Writers (``pool.calibrate``, ``pool.merge_research``) add observations with
+``write_information``: names resolve through the file's reviewed registry,
+re-written records supersede their earlier version, and the result is checked
+with the same reader before anything is saved.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
-from datetime import datetime
+from datetime import datetime, timedelta
 import json
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from tennis_api.models.canonical import EventId, PlayerId
+from tennis_api.models.canonical import EventId, PlayerId, Tour
 from tennis_api.models.identity import IdentityRegistry
 from tennis_api.models.information import (
     AdjustmentUnit,
+    InformationCollection,
     InformationKind,
     InformationSnapshot,
     InformationStatus,
     InjuryRisk,
     MarketAdjustment,
+    Observation,
+    SnapshotMode,
     VerifiedWithdrawal,
 )
 
@@ -61,6 +69,10 @@ APPLIED_KINDS = (
 )
 # Legacy keys whose information now lives in typed observations.
 RETIRED_KEYS = ("_withdrawals", "_injury_risk")
+# The pool is an ATP pool; every snapshot it reads or writes is for this tour.
+POOL_TOUR = Tour.ATP
+# Writers cut just after their own ingestion time, which must precede the cut.
+_CUT_AFTER_INGESTION = timedelta(microseconds=1)
 
 
 class InformationRefused(ValueError):
@@ -193,6 +205,30 @@ def load_event_binding(path: Path) -> dict[str, EventId]:
     return {name: EventId(event) for name, event in data.items()}
 
 
+def bound_event(data_dir: Path, tournament: str) -> EventId:
+    """``tournament``'s reviewed canonical event from ``events.json``."""
+    binding = load_event_binding(data_dir / EVENTS_FILE)
+    if tournament not in binding:
+        raise InformationRefused(
+            (f"{tournament!r} has no reviewed canonical event in {EVENTS_FILE}",)
+        )
+    return binding[tournament]
+
+
+def _read_document(
+    path: Path, tournament: str
+) -> tuple[IdentityRegistry, InformationSnapshot]:
+    document = _read_json(path)
+    if not isinstance(document, dict) or set(document) != {"tournament", "registry", "snapshot"}:
+        raise ValueError(f"{path.name} must hold exactly 'tournament', 'registry' and 'snapshot'")
+    if document["tournament"] != tournament:
+        raise InformationRefused(
+            (f"{path.name} is for {document['tournament']!r}, not {tournament!r}",)
+        )
+    registry = IdentityRegistry.from_dict(document["registry"])
+    return registry, InformationSnapshot.from_dict(document["snapshot"])
+
+
 def load_information(
     path: Path,
     key: Callable[[str], str],
@@ -210,15 +246,7 @@ def load_information(
     """
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValueError("the run time must be timezone-aware")
-    document = _read_json(path)
-    if not isinstance(document, dict) or set(document) != {"tournament", "registry", "snapshot"}:
-        raise ValueError(f"{path.name} must hold exactly 'tournament', 'registry' and 'snapshot'")
-    if document["tournament"] != tournament:
-        raise InformationRefused(
-            (f"{path.name} is for {document['tournament']!r}, not {tournament!r}",)
-        )
-    registry = IdentityRegistry.from_dict(document["registry"])
-    stored = InformationSnapshot.from_dict(document["snapshot"])
+    registry, stored = _read_document(path, tournament)
     if stored.event_id != event_id:
         raise InformationRefused(
             (f"{path.name} holds event {stored.event_id!r}, but {tournament!r} is bound "
@@ -234,6 +262,145 @@ def load_information(
             raise ValueError(f"{path.name}: an observation was resolved with another registry")
     names = {player.player_id: player.display_name for player in registry.players}
     return read_information(snapshot, names, key)
+
+
+def information_registry(
+    path: Path, tournament: str, registry: IdentityRegistry | None = None
+) -> IdentityRegistry:
+    """The reviewed registry a writer resolves names with: the one already in
+    ``path``, or ``registry`` for a new file. A different registry for an
+    existing file is refused, because its observations name the old one."""
+    if not path.exists():
+        if registry is None:
+            raise InformationRefused(
+                (f"{path.name} does not exist yet: give a reviewed IdentityRegistry",)
+            )
+        return registry
+    stored, _ = _read_document(path, tournament)
+    if registry is not None and registry.digest != stored.digest:
+        raise InformationRefused(
+            (f"{path.name} was written with registry {stored.revision!r}, "
+             f"not {registry.revision!r}",)
+        )
+    return stored
+
+
+def resolve_player(
+    registry: IdentityRegistry, name: str, key: Callable[[str], str]
+) -> PlayerId:
+    """The one registry player whose display name matches ``name`` up to
+    ``key()``, the rule the reader uses to find them in the draw. Unknown and
+    ambiguous names are refused, never guessed."""
+    wanted = key(name) if isinstance(name, str) else ""
+    matches = sorted(
+        player.player_id
+        for player in registry.players
+        if player.tour is POOL_TOUR and wanted and key(player.display_name) == wanted
+    )
+    if len(matches) != 1:
+        problem = "matches several registry players" if matches else "has no reviewed registry player"
+        raise InformationRefused((f"{name!r} {problem}",))
+    return matches[0]
+
+
+def _same_record(new: Observation, old: Observation) -> bool:
+    """Equal apart from the version and when it was ingested."""
+
+    def content(item: Observation) -> dict[str, Any]:
+        data = item.to_dict()
+        data.pop("record_version")
+        data["provenance"] = dict(data["provenance"], ingested_at=None)
+        return data
+
+    return content(new) == content(old)
+
+
+def write_information(
+    path: Path,
+    key: Callable[[str], str],
+    *,
+    tournament: str,
+    event_id: EventId,
+    registry: IdentityRegistry,
+    observations: tuple[Observation, ...],
+    now: datetime,
+    revision: str,
+) -> StrengthInformation:
+    """Add ``observations`` to ``path`` and cut a new snapshot at ``now``.
+
+    Each new observation names a source record. A record already in the file
+    with the same content is kept as it is; otherwise the new one is its next
+    version and supersedes it. Every new observation must be ingested at
+    ``now`` and visible in the new cut. The result is read back as the strength
+    model reads it, so conflicts and unusable units refuse the write and
+    nothing is saved. Returns what a run at ``now`` would apply.
+    """
+    if now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError("the write time must be timezone-aware")
+    if path.exists():
+        stored_registry, stored = _read_document(path, tournament)
+        if stored_registry.digest != registry.digest:
+            raise InformationRefused((f"{path.name} was written with another registry",))
+        if stored.event_id != event_id:
+            raise InformationRefused(
+                (f"{path.name} holds event {stored.event_id!r}, not {event_id!r}",)
+            )
+        if stored.cutoff > now + _CUT_AFTER_INGESTION:
+            raise InformationRefused(
+                (f"{path.name} was cut at {stored.cutoff.isoformat()}, after this write",)
+            )
+        existing, roster = stored.observations, stored.player_ids
+    else:
+        existing, roster = (), ()
+    latest = {
+        (item.provenance.source, item.provenance.source_record_id): item for item in existing
+    }
+    added: list[Observation] = []
+    seen: set[tuple[str, str | None]] = set()
+    for item in observations:
+        record = (item.provenance.source, item.provenance.source_record_id)
+        if record in seen:
+            raise InformationRefused((f"record {record[1]!r} is given twice",))
+        seen.add(record)
+        if (item.registry_revision, item.registry_digest) != (registry.revision, registry.digest):
+            raise ValueError("an observation was resolved with another registry")
+        if item.provenance.ingested_at != now:
+            raise ValueError("new observations are ingested at the write time")
+        previous = latest.get(record)
+        if previous is not None:
+            if _same_record(item, previous):
+                continue
+            item = replace(item, record_version=previous.record_version + 1)
+        added.append(item)
+    collection = InformationCollection(revision=revision, observations=existing + tuple(added))
+    players = tuple(sorted(set(roster) | {item.player_id for item in added}))
+    if not players:
+        raise InformationRefused(("nothing to write",))
+    snapshot = collection.as_of(
+        cutoff=now + _CUT_AFTER_INGESTION,
+        event_id=event_id,
+        tour=POOL_TOUR,
+        player_ids=players,
+        mode=SnapshotMode.LOCALLY_KNOWN,
+    )
+    missing = set(added) - set(snapshot.observations)
+    if missing:
+        raise InformationRefused(
+            tuple(
+                f"record {item.provenance.source_record_id!r} is outside the event "
+                "or not yet available"
+                for item in sorted(missing, key=lambda item: str(item.provenance.source_record_id))
+            )
+        )
+    names = {player.player_id: player.display_name for player in registry.players}
+    information = read_information(snapshot, names, key)
+    document = {
+        "tournament": tournament,
+        "registry": registry.to_dict(),
+        "snapshot": snapshot.to_dict(),
+    }
+    path.write_text(json.dumps(document, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    return information
 
 
 def load_legacy_overrides(path: Path, key: Callable[[str], str]) -> dict[str, Any]:
