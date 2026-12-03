@@ -215,7 +215,10 @@ It reads `pool_optimizer/data/information.json`:
  "registry": <IdentityRegistry.to_dict()>, "snapshot": <InformationSnapshot.to_dict()>}
 ```
 
-A file for another tournament is refused. Validity is judged at the time of
+`pool_optimizer/data/events.json` is a separately reviewed binding
+`{"<pool tournament name>": "<canonical event ID>"}`, one event per tournament.
+A file for another tournament, a snapshot for an event other than the
+tournament's bound one, or a tournament with no binding is refused. Validity is judged at the time of
 the run: the stored snapshot is re-cut then, so a record that has expired is
 stale and not applied, and one that has become effective since the cut
 applies. A snapshot cut after the run time is refused, and re-cutting never

@@ -22,7 +22,7 @@ from pool_optimizer.pool.information import (
 )
 from pool_optimizer.pool.parsers import norm
 from tennis_api.evaluation.synthetic import synthetic_dataset, synthetic_observation
-from tennis_api.models.canonical import Player, PlayerId, Provenance, Tour
+from tennis_api.models.canonical import EventId, Player, PlayerId, Provenance, Tour
 from tennis_api.models.identity import IdentityRegistry
 from tennis_api.models.information import (
     AdjustmentUnit,
@@ -146,6 +146,7 @@ def write_information(path, items, reg, tournament="Synthetic Open"):
         "snapshot": snapshot(*(replace(item, **lineage) for item in items)).to_dict(),
     }
     path.write_text(json.dumps(document))
+    (path.parent / "events.json").write_text(json.dumps({tournament: EVENT.event_id}))
 
 
 def test_information_file_round_trips_through_the_strength_readers(tmp_path):
@@ -167,7 +168,7 @@ def test_information_file_round_trips_through_the_strength_readers(tmp_path):
     (tmp_path / "information.json").write_text(json.dumps(document))
     with pytest.raises(ValueError, match="another registry"):
         load_information(tmp_path / "information.json", norm,
-                         tournament="Synthetic Open", now=CUTOFF)
+                         tournament="Synthetic Open", event_id=EVENT.event_id, now=CUTOFF)
 
 
 def test_information_is_judged_for_this_tournament_at_run_time(tmp_path):
@@ -177,8 +178,8 @@ def test_information_is_judged_for_this_tournament_at_run_time(tmp_path):
         note(P2, "out", VerifiedWithdrawal(withdrawn=True), effective_at=CUTOFF + timedelta(hours=6)),
     ), registry())
 
-    def read(now, tournament="Synthetic Open"):
-        return load_information(path, norm, tournament=tournament, now=now)
+    def read(now, tournament="Synthetic Open", event_id=EVENT.event_id):
+        return load_information(path, norm, tournament=tournament, event_id=event_id, now=now)
 
     at_cut = read(CUTOFF)
     assert (at_cut.injury_risk, at_cut.withdrawals) == ({"synthetic alpha": 0.05}, frozenset())
@@ -190,6 +191,24 @@ def test_information_is_judged_for_this_tournament_at_run_time(tmp_path):
         read(CUTOFF - timedelta(seconds=1))
     with pytest.raises(InformationRefused, match="not 'Synthetic Masters'"):
         read(CUTOFF, "Synthetic Masters")
+    # The right label on another event's snapshot is still refused.
+    with pytest.raises(InformationRefused, match="is bound to"):
+        read(CUTOFF, event_id=EventId("synthetic:another-event"))
+
+
+def test_a_tournament_needs_a_reviewed_event_binding(tmp_path):
+    write_information(tmp_path / "information.json", (), registry())
+    (tmp_path / "events.json").write_text(json.dumps({"Synthetic Masters": EVENT.event_id}))
+    with pytest.raises(InformationRefused, match="no reviewed canonical event"):
+        strength.current_information(tmp_path, "Synthetic Open", CUTOFF)
+    (tmp_path / "events.json").write_text(json.dumps(
+        {"Synthetic Open": EVENT.event_id, "Synthetic Masters": EVENT.event_id}))
+    with pytest.raises(ValueError, match="one event to two tournaments"):
+        strength.current_information(tmp_path, "Synthetic Open", CUTOFF)
+    # Bound to another event: the file's snapshot is refused.
+    (tmp_path / "events.json").write_text(json.dumps({"Synthetic Open": "synthetic:another-event"}))
+    with pytest.raises(InformationRefused, match="is bound to"):
+        strength.current_information(tmp_path, "Synthetic Open", CUTOFF)
 
 
 def test_without_a_typed_file_nothing_is_applied(tmp_path):

@@ -75,7 +75,9 @@ This README covers the code; the playbook covers the process.
 
 `data/information.json` (issue #17): `{"tournament": "Paris", "registry": ...,
 "snapshot": ...}`, the tournament it is for, an `IdentityRegistry` and an
-`InformationSnapshot` of cited observations, judged at the time of the run. Active
+`InformationSnapshot` of cited observations, judged at the time of the run.
+`data/events.json` binds each pool tournament to its canonical event ID
+(`{"Paris": "<event id>"}`); the snapshot must be for that event. Active
 verified withdrawals (in `analyze` a withdrawn player's slot becomes a lucky
 loser), injury risks and `elo_points` market adjustments apply once per player;
 conflicts refuse the run; stale, pending and missing information is printed and

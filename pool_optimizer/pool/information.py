@@ -15,7 +15,10 @@ Stale, pending and missing information is reported and never applied.
 
 ``information.json`` holds ``{"tournament": <pool tournament name>,
 "registry": IdentityRegistry, "snapshot": InformationSnapshot}``, the last two
-as their version-1 JSON. A file for another tournament is refused. Display names
+as their version-1 JSON. ``events.json`` is a separately reviewed binding
+``{"<pool tournament name>": "<canonical event ID>"}``; the file must name the
+requested tournament and its snapshot must be for that tournament's bound
+event, otherwise it is refused. Display names
 come from the registry and must match the pool's draw spellings up to ``norm()``.
 
 Freshness: the stored snapshot is re-cut at the time of the run, so validity
@@ -36,7 +39,7 @@ import json
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from tennis_api.models.canonical import PlayerId
+from tennis_api.models.canonical import EventId, PlayerId
 from tennis_api.models.identity import IdentityRegistry
 from tennis_api.models.information import (
     AdjustmentUnit,
@@ -49,6 +52,7 @@ from tennis_api.models.information import (
 )
 
 INFORMATION_FILE = "information.json"
+EVENTS_FILE = "events.json"
 OVERRIDES_FILE = "form_overrides.json"
 APPLIED_KINDS = (
     InformationKind.VERIFIED_WITHDRAWAL,
@@ -175,12 +179,32 @@ def _read_json(path: Path) -> Any:
     return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique_keys)
 
 
+def load_event_binding(path: Path) -> dict[str, EventId]:
+    """The reviewed pool-tournament -> canonical-event binding: one event per
+    tournament and one tournament per event."""
+    data = _read_json(path) if path.exists() else {}
+    if not isinstance(data, dict) or not all(
+        isinstance(name, str) and isinstance(event, str) and name and event
+        for name, event in data.items()
+    ):
+        raise ValueError(f"{path.name} must map tournament names to event IDs")
+    if len(set(data.values())) != len(data):
+        raise ValueError(f"{path.name} binds one event to two tournaments")
+    return {name: EventId(event) for name, event in data.items()}
+
+
 def load_information(
-    path: Path, key: Callable[[str], str], *, tournament: str, now: datetime
+    path: Path,
+    key: Callable[[str], str],
+    *,
+    tournament: str,
+    event_id: EventId,
+    now: datetime,
 ) -> StrengthInformation:
     """Read ``information.json`` for ``tournament`` and judge it at ``now``.
 
-    The file must name that tournament, its observations must have been
+    The file must name that tournament and its snapshot must be for
+    ``event_id``, the tournament's reviewed canonical event. Its observations must have been
     resolved with the registry it carries, and its snapshot must not be cut
     after ``now``; the snapshot is then re-cut at ``now`` (see the module notes).
     """
@@ -195,6 +219,11 @@ def load_information(
         )
     registry = IdentityRegistry.from_dict(document["registry"])
     stored = InformationSnapshot.from_dict(document["snapshot"])
+    if stored.event_id != event_id:
+        raise InformationRefused(
+            (f"{path.name} holds event {stored.event_id!r}, but {tournament!r} is bound "
+             f"to {event_id!r}",)
+        )
     if stored.cutoff > now:
         raise InformationRefused(
             (f"{path.name} was cut at {stored.cutoff.isoformat()}, after this run",)

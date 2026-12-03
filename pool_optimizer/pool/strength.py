@@ -15,9 +15,12 @@ import math
 from pathlib import Path
 
 from .information import (
+    EVENTS_FILE,
     INFORMATION_FILE,
+    InformationRefused,
     OVERRIDES_FILE,
     StrengthInformation,
+    load_event_binding,
     load_information,
     load_legacy_overrides,
 )
@@ -170,13 +173,20 @@ def current_information(
 ) -> StrengthInformation:
     """Today's typed information for ``tournament``, judged at ``now``
     (default: the current time). Nothing is applied when the file is absent;
-    retired keys in form_overrides.json refuse either way."""
+    retired keys in form_overrides.json refuse either way. The tournament
+    needs a reviewed canonical event in data/events.json."""
     load_legacy_overrides(Path(data_dir) / OVERRIDES_FILE, norm)
     path = Path(data_dir) / information_file
     if not path.exists():
         return StrengthInformation()
+    binding = load_event_binding(Path(data_dir) / EVENTS_FILE)
+    if tournament not in binding:
+        raise InformationRefused(
+            (f"{tournament!r} has no reviewed canonical event in {EVENTS_FILE}",)
+        )
     return load_information(
-        path, norm, tournament=tournament, now=now or datetime.now(timezone.utc)
+        path, norm, tournament=tournament, event_id=binding[tournament],
+        now=now or datetime.now(timezone.utc),
     )
 
 
