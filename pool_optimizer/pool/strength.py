@@ -10,6 +10,7 @@ and ownership floors.
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import math
 from pathlib import Path
 
@@ -96,12 +97,16 @@ class StrengthModel:
 def build_model(
     data_dir: str | Path,
     target_surface: str = "hard",
-    information_file: str | None = INFORMATION_FILE,
+    information: StrengthInformation | None = None,
     upto: str | None = None,
     anchor_ranks: dict[str, int] | None = None,
 ) -> StrengthModel:
     """upto: build the model as of the eve of this tournament — anchor on its
-    own Rankings sheet, use only earlier events for form (backtesting)."""
+    own Rankings sheet, use only earlier events for form (backtesting).
+    information: today's typed information (``current_information``); its
+    Elo deltas are applied once per player, and never with ``upto``."""
+    if upto is not None and information is not None:
+        raise ValueError("today's information never applies to backtests")
     data_dir = Path(data_dir)
     season = SEASON
     anchor = None
@@ -150,27 +155,34 @@ def build_model(
     # market-fitted Elo deltas: one per canonical player from typed
     # observations; withdrawals and hazards are applied by the caller.
     # They describe TODAY's knowledge, so they never apply to backtests.
-    if upto is None and information_file:
-        load_legacy_overrides(data_dir / OVERRIDES_FILE, norm)  # refuse retired keys
-        for player, delta in current_information(data_dir, information_file).elo_deltas.items():
+    if information is not None:
+        for player, delta in information.elo_deltas.items():
             ratings[player] = ratings.get(player, rank_elo(rankings.get(player, 200))) + delta
 
     return StrengthModel(ratings, rankings)
 
 
 def current_information(
-    data_dir: str | Path, information_file: str = INFORMATION_FILE
+    data_dir: str | Path,
+    tournament: str,
+    now: datetime | None = None,
+    information_file: str = INFORMATION_FILE,
 ) -> StrengthInformation:
-    """Today's typed information; nothing is applied when the file is absent."""
+    """Today's typed information for ``tournament``, judged at ``now``
+    (default: the current time). Nothing is applied when the file is absent;
+    retired keys in form_overrides.json refuse either way."""
+    load_legacy_overrides(Path(data_dir) / OVERRIDES_FILE, norm)
     path = Path(data_dir) / information_file
     if not path.exists():
         return StrengthInformation()
-    return load_information(path, norm)
+    return load_information(
+        path, norm, tournament=tournament, now=now or datetime.now(timezone.utc)
+    )
 
 
-def load_withdrawals(data_dir: str | Path, information_file: str = INFORMATION_FILE) -> set[str]:
+def load_withdrawals(data_dir: str | Path, tournament: str) -> set[str]:
     """norm()'d names with an active verified withdrawal."""
-    return set(current_information(data_dir, information_file).withdrawals)
+    return set(current_information(data_dir, tournament).withdrawals)
 
 
 def load_h2h(data_dir: str | Path, overrides_file: str = OVERRIDES_FILE):
@@ -180,10 +192,10 @@ def load_h2h(data_dir: str | Path, overrides_file: str = OVERRIDES_FILE):
     return [(a, b, float(t)) for a, b, t in data.get("_h2h", [])]
 
 
-def load_injury_risk(data_dir: str | Path, information_file: str = INFORMATION_FILE) -> dict[str, float]:
+def load_injury_risk(data_dir: str | Path, tournament: str) -> dict[str, float]:
     """Per-match breakdown-probability adders from active injury-risk
     observations. Refresh them from injury news before each tournament."""
-    return dict(current_information(data_dir, information_file).injury_risk)
+    return dict(current_information(data_dir, tournament).injury_risk)
 
 
 def load_ownership_floor(data_dir: str | Path, overrides_file: str = OVERRIDES_FILE) -> dict[str, float]:

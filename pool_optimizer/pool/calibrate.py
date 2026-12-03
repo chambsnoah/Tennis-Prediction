@@ -83,7 +83,7 @@ def simulate_title_probs(deltas: dict[str, float], n_draws: int, sims: int):
         e.name: e.atp_rank for e in entries if not e.is_bye})
     # calibrate under the SAME hazards, h2h and upset factor as live runs,
     # else market-priced injured players get double-penalized
-    inj = load_injury_risk(DATA)
+    inj = load_injury_risk(DATA, TOURNAMENT)
     h2h = load_h2h(DATA)
     uf = UPSET_FACTOR[EVENT_CLASS.get(TOURNAMENT, "chalk")]
 

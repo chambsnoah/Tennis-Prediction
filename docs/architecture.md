@@ -211,10 +211,15 @@ legacy strength model (`build_model`, `load_withdrawals`, `load_injury_risk`).
 It reads `pool_optimizer/data/information.json`:
 
 ```json
-{"registry": <IdentityRegistry.to_dict()>, "snapshot": <InformationSnapshot.to_dict()>}
+{"tournament": "<pool tournament name>",
+ "registry": <IdentityRegistry.to_dict()>, "snapshot": <InformationSnapshot.to_dict()>}
 ```
 
-Every observation must name that registry's revision and digest, and every
+A file for another tournament is refused. Validity is judged at the time of
+the run: the stored snapshot is re-cut then, so a record that has expired is
+stale and not applied, and one that has become effective since the cut
+applies. A snapshot cut after the run time is refused, and re-cutting never
+adds records. Every observation must name that registry's revision and digest, and every
 snapshot player needs a registry `display_name` that matches the draw spelling
 up to `norm()`; two players with the same normalized name are refused. Per
 player, an active `VerifiedWithdrawal(withdrawn=True)` withdraws them, an

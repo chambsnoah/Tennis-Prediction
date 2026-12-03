@@ -34,7 +34,9 @@ from pool.parsers import (
 from pool.optimize import enumerate_sets, evaluate, filter_contrarian, rival_threshold
 from pool.results import score_tournament
 from pool.simulate import simulate
-from pool.strength import SEASON, StrengthModel, build_model, load_withdrawals
+from pool.strength import (
+    SEASON, StrengthModel, build_model, current_information, load_withdrawals,
+)
 
 DATA = Path(__file__).resolve().parent / "data"
 REPORTS = Path(__file__).resolve().parent / "reports"
@@ -170,17 +172,18 @@ def run_pipeline(entries, kind, tournament, n_sims, exclude_event=None,
     # rankings, use only earlier events for form, ignore today's overrides
     anchor = None if exclude_event else {
         e.name: e.atp_rank for e in entries if not e.is_bye}
-    model = build_model(DATA, target_surface="hard", upto=exclude_event,
+    # today's typed information for this tournament (never in backtests)
+    info = None if exclude_event else current_information(DATA, tournament)
+    model = build_model(DATA, target_surface="hard", upto=exclude_event, information=info,
                         anchor_ranks=anchor)
 
-    from pool.strength import (EVENT_CLASS, UPSET_FACTOR, load_h2h,
-                               load_injury_risk)
+    from pool.strength import EVENT_CLASS, UPSET_FACTOR, load_h2h
     uf = UPSET_FACTOR[EVENT_CLASS.get(tournament, "chalk")]
     # injury flags and h2h tilts describe TODAY's knowledge — never backtests
-    inj = {} if exclude_event else load_injury_risk(DATA)
+    inj = {} if info is None else dict(info.injury_risk)
     h2h = [] if exclude_event else load_h2h(DATA)
-    if not exclude_event and not quiet:
-        report_information(entries)
+    if info is not None and not quiet:
+        report_information(info, entries)
     names, points = simulate(entries, model, kind, n_sims=n_sims,
                              upset_factor=uf, injury_risk=inj, h2h=h2h)
     seeds = [e.seed for e in entries if not e.is_bye]
@@ -449,7 +452,7 @@ def cmd_preview(args):
     kind = kind_of(tournament)
     latest = tournament_file(LATEST_EVENT)
     rankings = load_rankings(str(latest))
-    withdrawals = load_withdrawals(DATA)
+    withdrawals = load_withdrawals(DATA, tournament)
     seed_order = None
     proj = DATA / "projected_seeds.json"
     if proj.exists():
@@ -515,7 +518,7 @@ def cmd_analyze(args):
         entries = load_draw(args.workbook).entries
     else:
         raise SystemExit("analyze needs a workbook or --draw-json")
-    entries = apply_withdrawals(entries, load_withdrawals(DATA))
+    entries = apply_withdrawals(entries, load_withdrawals(DATA, tournament))
     cap = None
     if args.quota:
         vals = [int(x) for x in args.quota.split(",")]
@@ -545,12 +548,12 @@ def cmd_analyze(args):
             print(f"   {line}")
 
 
-def report_information(entries: list[DrawEntry]) -> None:
+def report_information(info, entries: list[DrawEntry]) -> None:
     """Show what typed information applies, what is stale/pending/missing,
     and which applied names match nobody in this draw (a spelling mismatch
-    between the registry and the draw would otherwise apply nothing)."""
-    from pool.strength import current_information
-    info = current_information(DATA)
+    between the registry and the draw would otherwise apply nothing).
+    Withdrawals are checked by apply_withdrawals, before their slots go to
+    lucky losers."""
     for line in info.describe():
         print(line, file=sys.stderr)
     # withdrawn players have already been replaced by lucky losers
@@ -574,6 +577,11 @@ def apply_withdrawals(entries: list[DrawEntry], withdrawn: set[str]) -> list[Dra
             out.append(DrawEntry(e.position, f"Lucky Loser {k}", 110, None))
         else:
             out.append(e)
+    drawn = {norm(e.name) for e in entries if not e.is_bye}
+    unmatched = sorted(withdrawn - drawn)
+    if unmatched:
+        print(f"withdrawals matching nobody in this draw (withdrew before it, or "
+              f"check spellings): {', '.join(unmatched)}", file=sys.stderr)
     return out
 
 

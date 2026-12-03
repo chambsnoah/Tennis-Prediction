@@ -65,18 +65,17 @@ This README covers the code; the playbook covers the process.
     --picks Alcaraz Tiafoe Tien Khachanov Cerúndolo \
     --alts Zverev Fils Nakashima Rublev Lehečka --verify-excel
 
-# merge research-agent JSON into the overrides, then recalibrate
-.venv/bin/python -m pool.merge_research data/research_shanghai.json
+# RETIRED (issue #17): merge_research and calibrate refuse to run until they
+# emit typed observations; record withdrawals, injury risks and elo_points
+# market fits in data/information.json by hand (format below)
 
 # validate the scoring engine against all completed tournaments
 .venv/bin/python tests/test_scoring.py
-
-# recalibrate strengths to fresh betting odds (edit MARKET in the file first)
-.venv/bin/python -m pool.calibrate
 ```
 
-`data/information.json` (issue #17): `{"registry": ..., "snapshot": ...}`, an
-`IdentityRegistry` and an `InformationSnapshot` of cited observations. Active
+`data/information.json` (issue #17): `{"tournament": "Paris", "registry": ...,
+"snapshot": ...}`, the tournament it is for, an `IdentityRegistry` and an
+`InformationSnapshot` of cited observations, judged at the time of the run. Active
 verified withdrawals (in `analyze` a withdrawn player's slot becomes a lucky
 loser), injury risks and `elo_points` market adjustments apply once per player;
 conflicts refuse the run; stale, pending and missing information is printed and

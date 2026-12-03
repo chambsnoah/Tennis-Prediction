@@ -13,16 +13,25 @@ records are separate citations, not deltas to add up. Conflicting values, and
 market adjustments in probability units, refuse the run until resolved.
 Stale, pending and missing information is reported and never applied.
 
-``information.json`` holds ``{"registry": IdentityRegistry, "snapshot":
-InformationSnapshot}`` as their version-1 JSON. Display names come from the
-registry and must match the pool's draw spellings up to ``norm()``.
+``information.json`` holds ``{"tournament": <pool tournament name>,
+"registry": IdentityRegistry, "snapshot": InformationSnapshot}``, the last two
+as their version-1 JSON. A file for another tournament is refused. Display names
+come from the registry and must match the pool's draw spellings up to ``norm()``.
+
+Freshness: the stored snapshot is re-cut at the time of the run, so validity
+is judged then. A record that has expired by the run is stale and not
+applied, and one that has become effective since the cut applies. A snapshot cut
+after the run time is refused. Re-cutting never adds records: only those in
+the file, all available and (for ``locally_known``) ingested before its cut,
+can apply.
 ``form_overrides.json`` keeps only head-to-head tilts, ownership floors and
 ``_``-prefixed notes; any retired key there refuses the run.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from datetime import datetime
 import json
 from pathlib import Path
 from typing import Any, Callable, Mapping
@@ -166,14 +175,31 @@ def _read_json(path: Path) -> Any:
     return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique_keys)
 
 
-def load_information(path: Path, key: Callable[[str], str]) -> StrengthInformation:
-    """Read ``information.json`` and check that its observations were resolved
-    with the registry it carries."""
+def load_information(
+    path: Path, key: Callable[[str], str], *, tournament: str, now: datetime
+) -> StrengthInformation:
+    """Read ``information.json`` for ``tournament`` and judge it at ``now``.
+
+    The file must name that tournament, its observations must have been
+    resolved with the registry it carries, and its snapshot must not be cut
+    after ``now``; the snapshot is then re-cut at ``now`` (see the module notes).
+    """
+    if now.tzinfo is None or now.utcoffset() is None:
+        raise ValueError("the run time must be timezone-aware")
     document = _read_json(path)
-    if not isinstance(document, dict) or set(document) != {"registry", "snapshot"}:
-        raise ValueError(f"{path.name} must hold exactly 'registry' and 'snapshot'")
+    if not isinstance(document, dict) or set(document) != {"tournament", "registry", "snapshot"}:
+        raise ValueError(f"{path.name} must hold exactly 'tournament', 'registry' and 'snapshot'")
+    if document["tournament"] != tournament:
+        raise InformationRefused(
+            (f"{path.name} is for {document['tournament']!r}, not {tournament!r}",)
+        )
     registry = IdentityRegistry.from_dict(document["registry"])
-    snapshot = InformationSnapshot.from_dict(document["snapshot"])
+    stored = InformationSnapshot.from_dict(document["snapshot"])
+    if stored.cutoff > now:
+        raise InformationRefused(
+            (f"{path.name} was cut at {stored.cutoff.isoformat()}, after this run",)
+        )
+    snapshot = replace(stored, cutoff=now)
     for item in snapshot.observations:
         if (item.registry_revision, item.registry_digest) != (registry.revision, registry.digest):
             raise ValueError(f"{path.name}: an observation was resolved with another registry")

@@ -138,9 +138,10 @@ def registry():
     )
 
 
-def write_information(path, items, reg):
+def write_information(path, items, reg, tournament="Synthetic Open"):
     lineage = {"registry_revision": reg.revision, "registry_digest": reg.digest}
     document = {
+        "tournament": tournament,
         "registry": reg.to_dict(),
         "snapshot": snapshot(*(replace(item, **lineage) for item in items)).to_dict(),
     }
@@ -153,22 +154,48 @@ def test_information_file_round_trips_through_the_strength_readers(tmp_path):
         note(P1, "risk", InjuryRisk(probability=0.05)),
         note(P2, "out", VerifiedWithdrawal(withdrawn=True)),
     ), reg)
-    assert strength.load_withdrawals(tmp_path) == {"synthetic beta"}
-    assert strength.load_injury_risk(tmp_path) == {"synthetic alpha": 0.05}
-    assert strength.current_information(tmp_path).source.startswith("snapshot ")
+    info = strength.current_information(tmp_path, "Synthetic Open", CUTOFF)
+    assert info.withdrawals == frozenset({"synthetic beta"})
+    assert info.injury_risk == {"synthetic alpha": 0.05}
+    assert info.source.startswith("snapshot ")
+    # The default run time is now, after the synthetic cut.
+    assert strength.load_withdrawals(tmp_path, "Synthetic Open") == set()
 
     other = replace(reg, revision="synthetic-r2")
     document = json.loads((tmp_path / "information.json").read_text())
     document["registry"] = other.to_dict()
     (tmp_path / "information.json").write_text(json.dumps(document))
     with pytest.raises(ValueError, match="another registry"):
-        load_information(tmp_path / "information.json", norm)
+        load_information(tmp_path / "information.json", norm,
+                         tournament="Synthetic Open", now=CUTOFF)
+
+
+def test_information_is_judged_for_this_tournament_at_run_time(tmp_path):
+    path = tmp_path / "information.json"
+    write_information(path, (
+        note(P1, "risk", InjuryRisk(probability=0.05), expires_at=CUTOFF + timedelta(days=1)),
+        note(P2, "out", VerifiedWithdrawal(withdrawn=True), effective_at=CUTOFF + timedelta(hours=6)),
+    ), registry())
+
+    def read(now, tournament="Synthetic Open"):
+        return load_information(path, norm, tournament=tournament, now=now)
+
+    at_cut = read(CUTOFF)
+    assert (at_cut.injury_risk, at_cut.withdrawals) == ({"synthetic alpha": 0.05}, frozenset())
+    # Two days later the hazard has expired and the withdrawal has taken effect.
+    later = read(CUTOFF + timedelta(days=2))
+    assert (later.injury_risk, later.withdrawals) == ({}, frozenset({"synthetic beta"}))
+    assert ("Synthétic Alpha", "injury_risk", "stale") in later.not_applied
+    with pytest.raises(InformationRefused, match="after this run"):
+        read(CUTOFF - timedelta(seconds=1))
+    with pytest.raises(InformationRefused, match="not 'Synthetic Masters'"):
+        read(CUTOFF, "Synthetic Masters")
 
 
 def test_without_a_typed_file_nothing_is_applied(tmp_path):
-    info = strength.current_information(tmp_path)
+    info = strength.current_information(tmp_path, "Synthetic Open")
     assert info == StrengthInformation()
-    assert strength.load_withdrawals(tmp_path) == set()
+    assert strength.load_withdrawals(tmp_path, "Synthetic Open") == set()
     assert info.describe()[0].startswith("information: no typed information file")
 
 
@@ -187,6 +214,9 @@ def test_retired_name_keyed_entries_are_refused(tmp_path, payload, retired):
     with pytest.raises(ValueError, match="retired information keys") as refused:
         strength.load_h2h(tmp_path)
     assert str(retired) in str(refused.value)
+    # Reading today's information refuses too, even without a typed file.
+    with pytest.raises(ValueError, match="retired information keys"):
+        strength.current_information(tmp_path, "Synthetic Open")
 
 
 def test_remaining_legacy_entries_load_strictly(tmp_path):
@@ -206,14 +236,21 @@ def test_remaining_legacy_entries_load_strictly(tmp_path):
         load_legacy_overrides(path, norm)
 
 
-def test_today_information_never_reaches_pool_backtests(tmp_path, monkeypatch):
-    calls = []
-    monkeypatch.setattr(strength, "current_information", lambda *a, **k: calls.append(a))
-    monkeypatch.setattr(strength, "load_rankings", lambda path: {})
+def test_elo_deltas_apply_once_and_never_to_pool_backtests(tmp_path, monkeypatch):
+    monkeypatch.setattr(strength, "load_rankings", lambda path: {"synthetic alpha": 1})
+    monkeypatch.setattr(strength, "load_draw", lambda path: None)  # no results to fold in
+    monkeypatch.setattr(strength, "match_log", lambda draw: [])
     monkeypatch.setattr(strength, "SEASON", [("Synthetic", "synthetic.xlsm", "hard")])
     (tmp_path / "synthetic.xlsm").write_text("")
-    model = strength.build_model(tmp_path, upto="Synthetic")
-    assert model.ratings == {} and calls == []
+    info = StrengthInformation(elo_deltas={"synthetic alpha": 40.0, "synthetic beta": -10.0})
+    model = strength.build_model(tmp_path, information=info)
+    assert model.ratings["synthetic alpha"] == strength.rank_elo(1) + 40.0
+    assert model.ratings["synthetic beta"] == strength.rank_elo(200) - 10.0
+    with pytest.raises(ValueError, match="never applies to backtests"):
+        strength.build_model(tmp_path, upto="Synthetic", information=info)
+    assert strength.build_model(tmp_path, upto="Synthetic").ratings == {
+        "synthetic alpha": strength.rank_elo(1)
+    }
 
 
 def test_elo_points_are_bounded_and_never_equal_probability_units():
