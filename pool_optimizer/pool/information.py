@@ -306,13 +306,21 @@ def resolve_player(
     return matches[0]
 
 
+def _discard(*paths: Path | None) -> None:
+    """Best-effort removal of temporary files; a leftover never hides an error."""
+    for path in paths:
+        if path is not None:
+            with contextlib.suppress(OSError):
+                path.unlink(missing_ok=True)
+
+
 def _stage(path: Path, data: bytes, kind: str) -> Path:
     handle, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=kind)
     try:
         with os.fdopen(handle, "wb") as stream:
             stream.write(data)
     except BaseException:
-        Path(name).unlink(missing_ok=True)
+        _discard(Path(name))
         raise
     return Path(name)
 
@@ -321,14 +329,6 @@ def write_text_atomic(path: Path, text: str) -> None:
     """Replace ``path`` with ``text`` (UTF-8) without ever leaving it half
     written: write a sibling temporary file, then rename it over ``path``."""
     replace_together(((path, text),))
-
-
-def _discard(*paths: Path | None) -> None:
-    """Best-effort removal of temporary files; a leftover never hides an error."""
-    for path in paths:
-        if path is not None:
-            with contextlib.suppress(OSError):
-                path.unlink(missing_ok=True)
 
 
 def replace_together(writes: Sequence[tuple[Path, str]]) -> None:

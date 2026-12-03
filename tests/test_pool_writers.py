@@ -353,6 +353,30 @@ def test_a_failed_replacement_leaves_both_files_or_names_the_backup(data, monkey
                                  now=NOW + timedelta(hours=3))
 
 
+def test_a_failed_staging_write_keeps_its_own_error(tmp_path, monkeypatch):
+    target = tmp_path / "information.json"
+    target.write_text("old")
+
+    class Full:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def write(self, data):
+            raise OSError("disk full")
+
+    def no_unlink(self, missing_ok=False):
+        raise PermissionError("read-only")
+
+    monkeypatch.setattr(information.os, "fdopen", lambda handle, mode: (os.close(handle), Full())[1])
+    monkeypatch.setattr(Path, "unlink", no_unlink)
+    with pytest.raises(OSError, match="disk full"):
+        information.replace_together(((target, "new"),))
+    assert target.read_text() == "old"
+
+
 def test_research_needs_a_registry_binding_and_clean_overrides(data):
     path = research(data / "research.json", a={"withdrawals": [record("Synthetic Beta")]})
     with pytest.raises(InformationRefused, match="give a reviewed IdentityRegistry"):
