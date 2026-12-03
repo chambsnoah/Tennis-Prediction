@@ -246,6 +246,9 @@ def test_research_round_trips_and_applies_once(data):
         ({"a": {"withdrawals": ["Synthetic Beta"]}}, ResearchRefused, "bare names"),
         ({"a": {"injury_risk": {"Synthetic Beta": 0.1}}}, ResearchRefused, "bare names"),
         ({"a": {"elo_delta": {"Synthetic Beta": 20}}}, ResearchRefused, "only pool.calibrate"),
+        # Even an empty legacy map refuses, without a typed file to write.
+        ({"a": {"injury_risk": {}, "h2h": [["Synthetic Alpha", "Synthetic Beta", 5]]}},
+         ResearchRefused, "bare names"),
         ({"a": {"injury_risks": [record("Synthetic Beta", probability=0.1)]}},
          ResearchRefused, r"unknown fields \['injury_risks'\]"),
         ({"a": {"h2h": [], "sources": []}}, ResearchRefused, r"unknown fields \['sources'\]"),
@@ -308,7 +311,8 @@ def test_a_failed_replacement_leaves_both_files_or_names_the_backup(data, monkey
     monkeypatch.setattr(information.os, "replace", replace_file)
     with pytest.raises(OSError, match="read-only"):
         merge_research.merge(path, TOURNAMENT, data, registry=registry(), now=NOW)
-    assert sorted(item.name for item in data.iterdir()) == ["events.json", "research.json"]
+    assert sorted(item.name for item in data.iterdir()
+                  if item.name != information.WRITERS_LOCK) == ["events.json", "research.json"]
 
     fit(data, {"synthetic alpha": 40.0})
     (data / "form_overrides.json").write_text('{"_h2h": []}')
@@ -317,7 +321,8 @@ def test_a_failed_replacement_leaves_both_files_or_names_the_backup(data, monkey
         merge_research.merge(path, TOURNAMENT, data, now=NOW + timedelta(hours=1))
     assert (data / "information.json").read_text() == before
     assert (data / "form_overrides.json").read_text() == '{"_h2h": []}'
-    assert not [item for item in data.iterdir() if item.name.startswith(".")]
+    assert not [item for item in data.iterdir()
+                if item.name.startswith(".") and item.name != information.WRITERS_LOCK]
 
     # Putting information.json back fails too, and so does every cleanup:
     # the error still says how to finish by hand.
@@ -351,6 +356,33 @@ def test_a_failed_replacement_leaves_both_files_or_names_the_backup(data, monkey
         with pytest.raises(RuntimeError, match=r"remove .*information\.json \(it did not exist"):
             merge_research.merge(path, TOURNAMENT, data, registry=registry(),
                                  now=NOW + timedelta(hours=3))
+
+
+@pytest.mark.parametrize("writer", ["merge", "fit"])
+def test_writers_hold_the_lock_from_read_to_replace(data, monkeypatch, writer):
+    import fcntl
+
+    held = []
+    real = information.replace_together
+
+    def replace_while_checking(writes):
+        with open(data / information.WRITERS_LOCK, "a") as other:
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        held.append(True)
+        real(writes)
+
+    monkeypatch.setattr(information, "replace_together", replace_while_checking)
+    monkeypatch.setattr(merge_research, "replace_together", replace_while_checking)
+    if writer == "merge":
+        path = research(data / "research.json", a={"withdrawals": [record("Synthetic Beta")]})
+        merge_research.merge(path, TOURNAMENT, data, registry=registry(), now=NOW)
+    else:
+        fit(data, {"synthetic alpha": 40.0})
+    assert held == [True]
+    # Released afterwards.
+    with open(data / information.WRITERS_LOCK, "a") as other:
+        fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
 def test_a_failed_staging_write_keeps_its_own_error(tmp_path, monkeypatch):

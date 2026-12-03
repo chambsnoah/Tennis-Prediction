@@ -120,7 +120,8 @@ cited odds sweep `MARKET_CITATION`, valid seven days); a re-fit supersedes it.
 An `h2h`-only file needs no `information.json`. `pool.calibrate` simulates the
 draw after active withdrawals, as `analyze` does. Both writers check the result
 as a live run would read it, write nothing on a refusal and replace files
-atomically; `merge_research` changes both of its files or neither. `data/events.json` must bind the tournament first. Setup: `python3 -m venv .venv && .venv/bin/pip install numpy openpyxl pypdf`.
+atomically under a shared lock; `merge_research` changes both of its files or
+neither. `data/events.json` must bind the tournament first. Setup: `python3 -m venv .venv && .venv/bin/pip install numpy openpyxl pypdf`.
 
 ## Strategy notes (why this beats template picking)
 

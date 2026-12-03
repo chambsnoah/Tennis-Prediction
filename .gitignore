@@ -29,3 +29,5 @@ Thumbs.db
 /cache/
 *.cache
 **/*.cache
+# Lock file the pool writers hold while they rewrite their data files
+.pool-writers.lock

@@ -52,6 +52,7 @@ from .information import (
     prepare_information,
     replace_together,
     resolve_player,
+    writers_lock,
 )
 from .parsers import norm
 
@@ -195,31 +196,32 @@ def merge(
     if not isinstance(research, dict):
         raise ResearchRefused(f"{research_path.name} must map scopes to contract blocks")
     path = data_dir / INFORMATION_FILE
-    typed = any(block.get(field) for block in research_blocks(research).values()
-                for field in KINDS)
-    exists = path.exists()
-    observations: tuple[Observation, ...] = ()
-    if typed or exists:  # an h2h-only merge needs no typed file
-        registry = information_registry(path, tournament, registry)
-        event_id = bound_event(data_dir, tournament)
-        observations = research_observations(
-            research, registry=registry, tournament=tournament, event_id=event_id,
-            research_version=f"{research_path.name} sha256:{hashlib.sha256(raw).hexdigest()[:16]}",
-            now=now)
-    overrides_path = data_dir / OVERRIDES_FILE
-    payload = load_legacy_overrides(overrides_path, norm)
-    h2h = merge_h2h(research, payload)
-    information = StrengthInformation()
-    writes: list[tuple[Path, str]] = []
-    if typed or exists:
-        text, information = prepare_information(
-            path, norm, tournament=tournament, event_id=event_id, registry=registry,
-            observations=observations, now=now, revision=f"{SOURCE}@{now.isoformat()}")
-        writes.append((path, text))
-    if h2h or "_h2h" in payload:
-        payload["_h2h"] = h2h
-        writes.append((overrides_path, json.dumps(payload, indent=2, ensure_ascii=False)))
-    replace_together(writes)  # both files change, or neither
+    with writers_lock(data_dir):  # from reading both files to replacing them
+        typed = any(_records(scope, block, field) for scope, block in research_blocks(research).items()
+                    for field in KINDS)
+        exists = path.exists()
+        observations: tuple[Observation, ...] = ()
+        if typed or exists:  # an h2h-only merge needs no typed file
+            registry = information_registry(path, tournament, registry)
+            event_id = bound_event(data_dir, tournament)
+            observations = research_observations(
+                research, registry=registry, tournament=tournament, event_id=event_id,
+                research_version=f"{research_path.name} sha256:{hashlib.sha256(raw).hexdigest()[:16]}",
+                now=now)
+        overrides_path = data_dir / OVERRIDES_FILE
+        payload = load_legacy_overrides(overrides_path, norm)
+        h2h = merge_h2h(research, payload)
+        information = StrengthInformation()
+        writes: list[tuple[Path, str]] = []
+        if typed or exists:
+            text, information = prepare_information(
+                path, norm, tournament=tournament, event_id=event_id, registry=registry,
+                observations=observations, now=now, revision=f"{SOURCE}@{now.isoformat()}")
+            writes.append((path, text))
+        if h2h or "_h2h" in payload:
+            payload["_h2h"] = h2h
+            writes.append((overrides_path, json.dumps(payload, indent=2, ensure_ascii=False)))
+        replace_together(writes)  # both files change, or neither
     print(f"merged {len(observations)} cited records -> {path}; "
           f"{len(h2h)} h2h -> {overrides_path}")
     print("\n".join(information.describe()))

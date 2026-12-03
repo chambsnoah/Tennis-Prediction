@@ -261,7 +261,9 @@ unchanged content keeps the existing record. New records are ingested at the
 write time and the snapshot is re-cut just after it, keeping the file's roster
 and records. The result is read back as the strength model reads it, so a
 conflict with any record already in the file, a duplicate record or a record
-not yet available refuses the write and nothing is saved. Files are replaced atomically. `merge_research`
+not yet available refuses the write and nothing is saved. Files are replaced atomically, and each writer holds a lock
+(`.pool-writers.lock` beside the files) from reading its files to replacing
+them, so concurrent runs never drop each other's records. `merge_research`
 still merges `h2h` tilts into `form_overrides.json` `_h2h` as before (an
 `h2h`-only merge needs no typed file); it stages both files before replacing
 either, puts back what was replaced if a replacement fails, and names the

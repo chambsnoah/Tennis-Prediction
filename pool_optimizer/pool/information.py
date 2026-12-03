@@ -45,7 +45,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Callable, Iterator, Mapping, Sequence
 
 from tennis_api.models.canonical import EventId, PlayerId, Tour
 from tennis_api.models.identity import IdentityRegistry
@@ -63,6 +63,8 @@ from tennis_api.models.information import (
 )
 
 INFORMATION_FILE = "information.json"
+# Held by a writer from reading its files to replacing them.
+WRITERS_LOCK = ".pool-writers.lock"
 EVENTS_FILE = "events.json"
 OVERRIDES_FILE = "form_overrides.json"
 APPLIED_KINDS = (
@@ -306,6 +308,21 @@ def resolve_player(
     return matches[0]
 
 
+@contextlib.contextmanager
+def writers_lock(directory: Path) -> Iterator[None]:
+    """Serialize the pool writers in ``directory``: hold this around every
+    read-prepare-replace sequence so concurrent runs never drop each other's
+    records. It is not re-entrant."""
+    import fcntl  # POSIX only, like the rest of the local pool tool
+
+    with open(directory / WRITERS_LOCK, "a", encoding="utf-8") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
 def _discard(*paths: Path | None) -> None:
     """Best-effort removal of temporary files; a leftover never hides an error."""
     for path in paths:
@@ -402,11 +419,13 @@ def write_information(
     now: datetime,
     revision: str,
 ) -> StrengthInformation:
-    """Add ``observations`` to ``path``; see ``prepare_information``."""
-    text, information = prepare_information(
-        path, key, tournament=tournament, event_id=event_id, registry=registry,
-        observations=observations, now=now, revision=revision)
-    write_text_atomic(path, text)
+    """Add ``observations`` to ``path`` under the writers' lock; see
+    ``prepare_information``."""
+    with writers_lock(path.parent):
+        text, information = prepare_information(
+            path, key, tournament=tournament, event_id=event_id, registry=registry,
+            observations=observations, now=now, revision=revision)
+        write_text_atomic(path, text)
     return information
 
 
