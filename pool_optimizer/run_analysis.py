@@ -460,6 +460,10 @@ def cmd_preview(args):
     rankings = load_rankings(str(latest))
     info = current_information(DATA, tournament)  # one read for every draw
     withdrawals = set(info.withdrawals)
+    unmatched = sorted(withdrawals - set(rankings))  # rankings are norm()-keyed
+    if unmatched:
+        print(f"withdrawals matching nobody in the rankings (check spellings): "
+              f"{', '.join(unmatched)}", file=sys.stderr)
     seed_order = None
     proj = DATA / "projected_seeds.json"
     if proj.exists():
