@@ -35,7 +35,7 @@ from pool.optimize import enumerate_sets, evaluate, filter_contrarian, rival_thr
 from pool.results import score_tournament
 from pool.simulate import simulate
 from pool.strength import (
-    SEASON, StrengthModel, build_model, current_information, load_withdrawals,
+    SEASON, StrengthModel, build_model, current_information,
 )
 
 DATA = Path(__file__).resolve().parent / "data"
@@ -164,7 +164,7 @@ def usage_and_quota_from_history(history, upto: str):
 
 
 def run_pipeline(entries, kind, tournament, n_sims, exclude_event=None,
-                 usage=None, banks=None, history=None, quiet=False,
+                 usage=None, banks=None, history=None, quiet=False, info=None,
                  quota_cap=None, top_nf=10):
     """history, usage, banks must already be sliced to the eve of the
     tournament when back-testing (see cmd_backtest)."""
@@ -173,7 +173,13 @@ def run_pipeline(entries, kind, tournament, n_sims, exclude_event=None,
     anchor = None if exclude_event else {
         e.name: e.atp_rank for e in entries if not e.is_bye}
     # today's typed information for this tournament (never in backtests)
-    info = None if exclude_event else current_information(DATA, tournament)
+    # info: the command's one read of today's typed information, shared with
+    # its withdrawal filter; read here only when the caller has none
+    if exclude_event:
+        if info is not None:
+            raise ValueError("today's information never applies to backtests")
+    elif info is None:
+        info = current_information(DATA, tournament)
     model = build_model(DATA, target_surface="hard", upto=exclude_event, information=info,
                         anchor_ranks=anchor)
 
@@ -452,7 +458,8 @@ def cmd_preview(args):
     kind = kind_of(tournament)
     latest = tournament_file(LATEST_EVENT)
     rankings = load_rankings(str(latest))
-    withdrawals = load_withdrawals(DATA, tournament)
+    info = current_information(DATA, tournament)  # one read for every draw
+    withdrawals = set(info.withdrawals)
     seed_order = None
     proj = DATA / "projected_seeds.json"
     if proj.exists():
@@ -471,8 +478,10 @@ def cmd_preview(args):
     for d in range(n_draws):
         entries = placeholder_draw(rankings, withdrawals, rng,
                                    seed_order=seed_order)
+        if d == 0:  # the simulations stay quiet; the information report does not
+            report_information(info, entries)
         names, points, rival_scores, (ranked, ranked_contra), model, field = run_pipeline(
-            entries, kind, tournament, sims_per, quiet=True)
+            entries, kind, tournament, sims_per, quiet=True, info=info)
         seeds = [e.seed for e in entries if not e.is_bye]
         for r in ranked:
             key = tuple(sorted(names[j] for j in r.players))
@@ -518,7 +527,8 @@ def cmd_analyze(args):
         entries = load_draw(args.workbook).entries
     else:
         raise SystemExit("analyze needs a workbook or --draw-json")
-    entries = apply_withdrawals(entries, load_withdrawals(DATA, tournament))
+    info = current_information(DATA, tournament)  # one read for the whole command
+    entries = apply_withdrawals(entries, set(info.withdrawals))
     cap = None
     if args.quota:
         vals = [int(x) for x in args.quota.split(",")]
@@ -526,7 +536,8 @@ def cmd_analyze(args):
             raise SystemExit("--quota needs 4 values: 1-4,5-8,9-16,17-32")
         cap = dict(zip(("1-4", "5-8", "9-16", "17-32"), vals))
     names, points, rival_scores, (ranked, ranked_contra), model, field = run_pipeline(
-        entries, kind, tournament, args.sims, quota_cap=cap, top_nf=args.top_nf)
+        entries, kind, tournament, args.sims, quota_cap=cap, top_nf=args.top_nf,
+        info=info)
     seeds = [e.seed for e in entries if not e.is_bye]
     usage = load_player_usage(str(summary_file(tournament)))
     u = {norm(p): c for p, c in usage[ME].items()}
