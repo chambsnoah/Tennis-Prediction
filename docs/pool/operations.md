@@ -135,7 +135,7 @@ workbooks.
 ARCHIVE=~/tennis-pool-legacy/$(date +%Y-%m-%dT%H%M%S)
 mkdir -p ~/tennis-pool-legacy &&
   mkdir -m 700 "$ARCHIVE" &&
-  cp -Rp pool_optimizer/data "$ARCHIVE/data" &&
+  cp -RLp pool_optimizer/data "$ARCHIVE/data" &&
   diff -rq pool_optimizer/data "$ARCHIVE/data" &&
   (cd "$ARCHIVE" && set -o pipefail && find data -type f -print0 | sort -z | xargs -0 shasum -a 256 > SHA256SUMS) &&
   (cd "$ARCHIVE" && shasum -a 256 -c --quiet SHA256SUMS) &&
@@ -146,7 +146,9 @@ mkdir -p ~/tennis-pool-legacy &&
 
 Each run gets its own timestamped folder, and the second `mkdir` refuses one
 that already exists. The chain stops at the first failure, before the archive
-is sealed. An unreadable file makes `cp` fail, a missing or changed copy makes
+is sealed. `cp -L` copies the file a symlink points to, so a linked workbook
+is archived and checksummed, and a broken link makes `cp` fail. An unreadable
+file also makes `cp` fail, a missing or changed copy makes
 `diff` fail, and `pipefail` makes a `find` or `sort` error fail the manifest
 step. If it does not print `Archived to`:
 
