@@ -14,7 +14,7 @@ piece in detail. This page covers the order of operations.
 | --- | --- | --- |
 | Code | `pool_optimizer/` (`run_analysis.py`, `fill_entry_form.py`, `pool.*`) | `tennis_pool` package and `web_interface` local app |
 | Data | `pool_optimizer/data/` plus the commissioner workbooks kept there | An operator-owned pool directory named by `TENNIS_POOL_ROOT` |
-| Status | Working tool for live picks; see [its README](../../pool_optimizer/README.md) | Synthetic tests pass; real parity and a calibrated provider are still open |
+| Status | Tool for live picks; it refuses to run until its data files are migrated to the cited format (#78). See [its README](../../pool_optimizer/README.md) | Synthetic tests pass; real parity and a calibrated provider are still open |
 
 The new tool reads legacy data only as input and never writes to
 `pool_optimizer/data/` or to a workbook. Keep both tools installed until every
@@ -86,7 +86,7 @@ event: import the event workbook, load the season, then refresh the
 recommendation.
 
 No provider loader ships yet, so the scenario, recommend and decision routes
-answer `no_provider_loader`. Until a calibrated artifact exists (#16, #29),
+answer `no_provider_loader`. Until a calibrated artifact exists (#77),
 the dashboard can preview workbooks and show the season and history, and the
 recommendation steps cannot run on real data. Pool routes also run in strict
 rule mode by default and answer `rules_unresolved` while commissioner
@@ -102,7 +102,7 @@ decisions are provisional. Set `allow_provisional` only for development.
 | Results and match outcomes | `import_results`, which refuses evidence that would change what a stored snapshot saw | Nothing; it returns the updated ledger and prediction log for you to save in `season.json` and `monitoring.json` |
 | News, withdrawals, injuries | Legacy writers only (`pool.merge_research`, `pool.calibrate`) | `pool_optimizer/data/information.json` |
 
-The new dashboard does not read news or injury observations yet (#30), and it
+The new dashboard does not read news or injury observations yet (#27), and it
 says so in its coverage warnings.
 
 To compare a season workbook with the ledger, use
@@ -146,6 +146,9 @@ Check it at any time:
 (cd ~/tennis-pool-legacy/<date> && shasum -a 256 -c SHA256SUMS)
 ```
 
+Take the first archive before the owner migration in #78 rewrites
+`pool_optimizer/data/`, so the original files stay available.
+
 Parity checks read from this archive. Nothing in the new tool writes to it or
 to `pool_optimizer/data/`. The legacy writers keep updating
 `pool_optimizer/data/information.json` for live picks; take a new dated
@@ -163,13 +166,13 @@ Keep the legacy data read-only and the legacy tool usable until all of these
 hold:
 
 - Scoring parity: every player-event score in the authorized workbooks matches
-  `tennis_pool.scoring` (#20).
+  `tennis_pool.scoring` (#76).
 - Summary parity: `reconcile_workbook` reports no unexplained difference on
-  the real season (#21).
+  the real season (#76).
 - The commissioner has confirmed the provisional rule decisions, so strict
-  mode passes (#22, #23).
-- A calibrated provider loader is configured and its artifact is pinned (#16,
-  #29). Without one, the new tool cannot recommend.
+  mode passes (#75).
+- A calibrated provider loader is configured and its artifact is pinned
+  (#77). Without one, the new tool cannot recommend.
 
 Record each confirmation on its issue before relying on the new tool for a
 real sheet.
@@ -181,7 +184,7 @@ alone, so rollback does not need a data restore:
 
 1. Stop the local app (Ctrl+C in its terminal).
 2. Go back to the legacy commands in `pool_optimizer/README.md`. They read
-   `pool_optimizer/data/` as before.
+   `pool_optimizer/data/` as before, once that data is migrated (#78).
 3. To return to earlier code, check out the last known-good commit and
    reinstall from its lock:
 
