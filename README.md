@@ -13,6 +13,8 @@ budget workflow, not a validated 2026 pool optimizer.
 
 Pool scoring, the season ledger, paired substitutes, payouts, the joint roster
 optimizer and workbook preview are documented in [pool modules](docs/pool/modules.md).
+Installing, importing, exporting and migrating from the legacy
+`pool_optimizer` tool are covered in [local operation and migration](docs/pool/operations.md).
 
 ---
 
@@ -239,6 +241,7 @@ claimed by the current CI.
 
 - [2026 pool rules](docs/pool/2026-rules.md): published rules and provisional decisions.
 - [Pool modules](docs/pool/modules.md): scoring, ledger, substitutes, payouts, workbook preview.
+- [Local operation and migration](docs/pool/operations.md): install, use, import, export, migration from the legacy tool and rollback.
 - [Canonical contracts and models](docs/architecture.md): records, simulation, identities, information observations.
 - [Dependency management](docs/DEPENDENCIES.md): installs, lock updates, audits.
 - [Historical source policy](docs/data/HISTORICAL_SOURCE_POLICY.md): data access and permissions.

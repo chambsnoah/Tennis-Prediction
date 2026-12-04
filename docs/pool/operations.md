@@ -1,0 +1,233 @@
+# Local Operation and Migration
+
+How to install and run the 2026 pool tools on one machine, how data gets in
+and out, and how to move from the legacy `pool_optimizer` tool to the new
+`tennis_pool` package and local app without losing the ability to go back.
+
+The [module reference](modules.md) and the
+[local app section](../architecture.md#local-app-and-services) document each
+piece in detail. This page covers the order of operations.
+
+## Two Tools During Migration
+
+| | Legacy tool | New tool |
+| --- | --- | --- |
+| Code | `pool_optimizer/` (`run_analysis.py`, `fill_entry_form.py`, `pool.*`) | `tennis_pool` package and `web_interface` local app |
+| Data | `pool_optimizer/data/` plus the commissioner workbooks kept there | An operator-owned pool directory named by `TENNIS_POOL_ROOT` |
+| Status | Tool for live picks. Its data must first be migrated to the cited format (#78): `pool/information.py` refuses a run while `form_overrides.json` holds retired keys. See [its README](../../pool_optimizer/README.md) | Synthetic tests pass; real parity and a calibrated provider are still open |
+
+The new tool reads legacy data only as input and never writes to
+`pool_optimizer/data/` or to a workbook. Keep both tools installed until every
+cutover condition below holds.
+
+## Install
+
+Use the locked environment from the repository root, as described in the
+[README](../../README.md#requirements) and
+[dependency management](../DEPENDENCIES.md):
+
+```bash
+uv sync --locked --python 3.13 --all-extras --group dev
+```
+
+The local app needs the `web`, `excel` and `simulation` extras. Workbook
+preview and submission export need `excel`. On macOS, the `ml` extra also
+needs `brew install libomp`.
+
+Check the install with the test suite, which uses synthetic data only and
+blocks network access:
+
+```bash
+uv run --locked --all-extras --group dev python -m pytest -q
+```
+
+The legacy tool keeps its own virtual environment; its `Setup:` line is in
+`pool_optimizer/README.md`.
+
+## Set Up the Pool Directory
+
+Create the pool directory outside the repository, so private files can never
+be committed. It must be owned by you and not group or world writable, or the
+app refuses it:
+
+```bash
+mkdir -m 700 ~/tennis-pool
+mkdir -m 700 ~/tennis-pool/history
+```
+
+Files the app reads from it:
+
+- `registry.json` holds the reviewed `IdentityRegistry` (`to_dict()` output).
+  Every workbook player label needs an exact reviewed alias here.
+- `events.json` maps each pool event ID to its canonical `Event`.
+- `season.json` (optional) holds the event terms, ledger records, your entry
+  ID and the other entries. The dashboard's season view and decisions read it.
+- `monitoring.json` (optional) holds the prediction log, model registry and
+  refresh schedules for the history view.
+- `history/` turns on snapshot storage. The app appends one hash-chained line
+  per refresh to `history/snapshots.jsonl` and never rewrites or deletes one.
+- `artifacts/manifest.json` (optional) pins provider artifacts by size and
+  SHA-256.
+
+The app reads `season.json` and `monitoring.json` and never writes them. Edit
+them by hand or from Python, then reload the page. The formats are in the
+[local app section](../architecture.md#local-app-and-services).
+
+## Use
+
+Start the app. It listens on `127.0.0.1` only:
+
+```bash
+TENNIS_POOL_ROOT=~/tennis-pool uv run --locked --extra web --extra excel --extra simulation python -m web_interface
+```
+
+Open `http://127.0.0.1:5000` (or pass `--port`). The dashboard walks one
+event: import the event workbook, load the season, then refresh the
+recommendation.
+
+No provider loader ships yet, so the scenario, recommend and decision routes
+answer `no_provider_loader`. Until a calibrated artifact exists (#77),
+the dashboard can preview workbooks and show the season and history, and the
+recommendation steps cannot run on real data. Pool routes also run in strict
+rule mode by default and answer `rules_unresolved` while commissioner
+decisions are provisional. Set `allow_provisional` only for development.
+
+## Import
+
+| What | How | Writes |
+| --- | --- | --- |
+| Event workbook (draw, rankings) | Dashboard upload, or `tennis_pool.workbooks.preview_workbook` | Nothing; the preview is read-only |
+| Season workbook (picks, banks, standings) | `preview_workbook(..., season_path=...)` from Python | Nothing; the dashboard cannot import it yet |
+| Ledger evidence (submitted and accepted sheets, activations, points) | Add `LedgerRecord`s to `season.json` | `season.json`, edited by you |
+| Results and match outcomes | `import_results`, which refuses evidence that would change what a stored snapshot saw | Nothing; it returns the updated ledger and prediction log for you to save in `season.json` and `monitoring.json` |
+| News, withdrawals, injuries | Legacy writers only (`pool.merge_research`, `pool.calibrate`) | `pool_optimizer/data/information.json` |
+
+The new dashboard does not read news or injury observations yet (#27), and it
+says so in its coverage warnings.
+
+To compare a season workbook with the ledger, use
+`tennis_pool.ledger.reconcile_workbook`. It lists each difference and counts
+missing cells as unavailable. It makes no parity claim.
+
+## Export
+
+- **Commissioner sheet.** `tennis_pool.submission.review_submission` checks
+  the five pairs against the ledger, the draw and the template's own formulas.
+  `export_submission` then writes a new owner-only file. It refuses to
+  overwrite, changes only the pick indices, and never sends anything. You send
+  the file yourself, then record it with `submitted_record`. Only the
+  commissioner's `Accepted` record debits banks and uses. See
+  [Submission Export](modules.md#submission-export).
+- **Recommendation history.** `history/snapshots.jsonl` is the record of every
+  refresh. Copy it as is; editing a line breaks the hash chain and the app
+  then refuses the file (`history_tampered`).
+- The dashboard itself never exports or submits anything.
+
+## Migration
+
+### 1. Freeze the legacy data
+
+Before using the new tool on real inputs, archive the legacy data read-only,
+with checksums. Keep the archive outside the repository; it holds private
+workbooks.
+
+Run the freeze only while no legacy command is running, and start none until
+it prints `Archived to`. `pool.merge_research` replaces `information.json` and
+`form_overrides.json` one after the other, so a freeze running at the same
+time could archive one file from before a merge and one from after it, and the
+checks below would accept that mix.
+
+```bash
+ARCHIVE=~/tennis-pool-legacy/$(date +%Y-%m-%dT%H%M%S)
+mkdir -p ~/tennis-pool-legacy &&
+  mkdir -m 700 "$ARCHIVE" &&
+  cp -RLp pool_optimizer/data "$ARCHIVE/data" &&
+  diff -rq pool_optimizer/data "$ARCHIVE/data" &&
+  (cd "$ARCHIVE" && set -o pipefail && find data -type f -print0 | sort -z | xargs -0 shasum -a 256 > SHA256SUMS) &&
+  (cd "$ARCHIVE" && shasum -a 256 -c --quiet SHA256SUMS) &&
+  chmod -R go-rwx "$ARCHIVE" &&
+  chmod -R a-w "$ARCHIVE" &&
+  echo "Archived to $ARCHIVE"
+```
+
+Each run gets its own timestamped folder, and the second `mkdir` refuses one
+that already exists. The chain stops at the first failure, before the archive
+is sealed. `cp -L` copies the file a symlink points to, so a linked workbook
+is archived and checksummed, and a broken link makes `cp` fail. An unreadable
+file also makes `cp` fail, a missing or changed copy makes
+`diff` fail, and `pipefail` makes a `find` or `sort` error fail the manifest
+step. If it does not print `Archived to`:
+
+- If it stopped at either `mkdir` (for example `File exists` or
+  `Permission denied`), this run created nothing. A folder that already exists
+  is an earlier archive: leave it alone. Fix the cause and run the command
+  again.
+- If both `mkdir` steps succeeded and a later step failed, this run created
+  the folder and did not finish. A failure during sealing can leave part of it
+  read-only, so restore owner write permission before deleting it, then run
+  the command again:
+
+  ```bash
+  chmod -R u+w "$ARCHIVE" && rm -rf "$ARCHIVE"
+  ```
+
+Check an archive at any time:
+
+```bash
+(cd ~/tennis-pool-legacy/<timestamp> && shasum -a 256 -c SHA256SUMS)
+```
+
+Take the first archive before the owner migration in #78 rewrites
+`pool_optimizer/data/`, so the original files stay available.
+
+Parity checks read from this archive. Nothing in the new tool writes to it or
+to `pool_optimizer/data/`. The legacy writers keep updating
+`pool_optimizer/data/information.json` for live picks; take a new
+archive before each parity run so the comparison has a fixed input.
+
+### 2. Run in shadow
+
+Build `registry.json`, `events.json` and `season.json` from reviewed records,
+then run the new tool beside the legacy one for the same events. Decide picks
+with the legacy tool. Record differences in scores, banks, uses and standings.
+
+### 3. Cut over only when parity is confirmed
+
+Keep the legacy data read-only and the legacy tool usable until all of these
+hold:
+
+- Scoring parity: every player-event score in the authorized workbooks matches
+  `tennis_pool.scoring` (#76).
+- Summary parity: `reconcile_workbook` reports no unexplained difference on
+  the real season (#76).
+- The commissioner has confirmed the provisional rule decisions, so strict
+  mode passes (#75).
+- A calibrated provider loader is configured and its artifact is pinned
+  (#77). Without one, the new tool cannot recommend.
+
+Record each confirmation on its issue before relying on the new tool for a
+real sheet.
+
+## Rollback
+
+The new tool keeps its state in the pool directory and leaves legacy files
+alone, so rollback does not need a data restore:
+
+1. Stop the local app (Ctrl+C in its terminal).
+2. Go back to the legacy commands in `pool_optimizer/README.md`. They read
+   `pool_optimizer/data/` as before, once that data is migrated (#78).
+3. To return to earlier code, check out the last known-good commit and
+   reinstall from its lock:
+
+   ```bash
+   git switch --detach <known-good commit>
+   uv sync --locked --python 3.13 --all-extras --group dev
+   ```
+
+4. If a legacy file was damaged, verify the archive with `shasum -c`, copy
+   the file back into `pool_optimizer/data/`, and give the copy write
+   permission again (`chmod u+w`), since archive files are read-only.
+
+Keep the pool directory, including `history/snapshots.jsonl`, when rolling
+back. It is append-only evidence of what each refresh saw, and a later
+cutover can resume from it.
