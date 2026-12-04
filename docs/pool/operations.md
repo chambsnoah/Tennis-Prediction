@@ -131,6 +131,12 @@ Before using the new tool on real inputs, archive the legacy data read-only,
 with checksums. Keep the archive outside the repository; it holds private
 workbooks.
 
+Run the freeze only while no legacy command is running, and start none until
+it prints `Archived to`. `pool.merge_research` replaces `information.json` and
+`form_overrides.json` one after the other, so a freeze running at the same
+time could archive one file from before a merge and one from after it, and the
+checks below would accept that mix.
+
 ```bash
 ARCHIVE=~/tennis-pool-legacy/$(date +%Y-%m-%dT%H%M%S)
 mkdir -p ~/tennis-pool-legacy &&
