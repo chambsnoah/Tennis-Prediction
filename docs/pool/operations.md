@@ -150,10 +150,13 @@ is sealed. An unreadable file makes `cp` fail, a missing or changed copy makes
 `diff` fail, and `pipefail` makes a `find` or `sort` error fail the manifest
 step. If it does not print `Archived to`:
 
-- If it stopped at `mkdir` with `File exists`, that folder is an earlier
-  archive. Leave it alone and run the command again a second later.
-- Otherwise this run created the folder and did not finish. Delete that
-  folder, which is still writable, and run the command again.
+- If it stopped at either `mkdir` (for example `File exists` or
+  `Permission denied`), this run created nothing. A folder that already exists
+  is an earlier archive: leave it alone. Fix the cause and run the command
+  again.
+- If both `mkdir` steps succeeded and a later step failed, this run created
+  the folder and did not finish. Delete that folder, which is still writable,
+  and run the command again.
 
 Check an archive at any time:
 
