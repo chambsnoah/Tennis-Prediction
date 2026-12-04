@@ -15,6 +15,11 @@ evidence, the pre-tournament research ritual, the remaining US Open steps, and
 the Shanghai/Paris checklists (what to archive, refresh and re-run per event).
 This README covers the code; the playbook covers the process.
 
+This tool and `data/` stay in place, read-only to the new `tennis_pool` tool,
+until scoring and summary parity are confirmed. See
+[local operation and migration](../docs/pool/operations.md) for the freeze,
+shadow-run, cutover and rollback steps.
+
 ## How it works
 
 1. **Parsers** ([pool/parsers.py](pool/parsers.py)) read the commissioner's
