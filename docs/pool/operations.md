@@ -137,7 +137,7 @@ mkdir -p ~/tennis-pool-legacy &&
   mkdir -m 700 "$ARCHIVE" &&
   cp -Rp pool_optimizer/data "$ARCHIVE/data" &&
   diff -rq pool_optimizer/data "$ARCHIVE/data" &&
-  (cd "$ARCHIVE" && find data -type f -print0 | sort -z | xargs -0 shasum -a 256 > SHA256SUMS) &&
+  (cd "$ARCHIVE" && set -o pipefail && find data -type f -print0 | sort -z | xargs -0 shasum -a 256 > SHA256SUMS) &&
   (cd "$ARCHIVE" && shasum -a 256 -c --quiet SHA256SUMS) &&
   chmod -R go-rwx "$ARCHIVE" &&
   chmod -R a-w "$ARCHIVE" &&
@@ -146,9 +146,14 @@ mkdir -p ~/tennis-pool-legacy &&
 
 Each run gets its own timestamped folder, and the second `mkdir` refuses one
 that already exists. The chain stops at the first failure, before the archive
-is sealed: an unreadable file makes `cp` fail, and a missing or changed copy
-makes `diff` fail. If it does not print `Archived to`, delete that folder and
-run it again.
+is sealed. An unreadable file makes `cp` fail, a missing or changed copy makes
+`diff` fail, and `pipefail` makes a `find` or `sort` error fail the manifest
+step. If it does not print `Archived to`:
+
+- If it stopped at `mkdir` with `File exists`, that folder is an earlier
+  archive. Leave it alone and run the command again a second later.
+- Otherwise this run created the folder and did not finish. Delete that
+  folder, which is still writable, and run the command again.
 
 Check an archive at any time:
 
