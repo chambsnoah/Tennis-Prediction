@@ -14,7 +14,7 @@ piece in detail. This page covers the order of operations.
 | --- | --- | --- |
 | Code | `pool_optimizer/` (`run_analysis.py`, `fill_entry_form.py`, `pool.*`) | `tennis_pool` package and `web_interface` local app |
 | Data | `pool_optimizer/data/` plus the commissioner workbooks kept there | An operator-owned pool directory named by `TENNIS_POOL_ROOT` |
-| Status | Tool for live picks; it refuses to run until its data files are migrated to the cited format (#78). See [its README](../../pool_optimizer/README.md) | Synthetic tests pass; real parity and a calibrated provider are still open |
+| Status | Tool for live picks. Its data must first be migrated to the cited format (#78): `pool/information.py` refuses a run while `form_overrides.json` holds retired keys. See [its README](../../pool_optimizer/README.md) | Synthetic tests pass; real parity and a calibrated provider are still open |
 
 The new tool reads legacy data only as input and never writes to
 `pool_optimizer/data/` or to a workbook. Keep both tools installed until every
@@ -132,18 +132,28 @@ with checksums. Keep the archive outside the repository; it holds private
 workbooks.
 
 ```bash
-ARCHIVE=~/tennis-pool-legacy/$(date +%Y-%m-%d)
-mkdir -p -m 700 "$ARCHIVE"
-cp -Rp pool_optimizer/data "$ARCHIVE/data"
-(cd "$ARCHIVE" && find data -type f -print0 | sort -z | xargs -0 shasum -a 256 > SHA256SUMS)
-chmod -R go-rwx "$ARCHIVE"
-chmod -R a-w "$ARCHIVE"
+ARCHIVE=~/tennis-pool-legacy/$(date +%Y-%m-%dT%H%M%S)
+mkdir -p ~/tennis-pool-legacy &&
+  mkdir -m 700 "$ARCHIVE" &&
+  cp -Rp pool_optimizer/data "$ARCHIVE/data" &&
+  diff -rq pool_optimizer/data "$ARCHIVE/data" &&
+  (cd "$ARCHIVE" && find data -type f -print0 | sort -z | xargs -0 shasum -a 256 > SHA256SUMS) &&
+  (cd "$ARCHIVE" && shasum -a 256 -c --quiet SHA256SUMS) &&
+  chmod -R go-rwx "$ARCHIVE" &&
+  chmod -R a-w "$ARCHIVE" &&
+  echo "Archived to $ARCHIVE"
 ```
 
-Check it at any time:
+Each run gets its own timestamped folder, and the second `mkdir` refuses one
+that already exists. The chain stops at the first failure, before the archive
+is sealed: an unreadable file makes `cp` fail, and a missing or changed copy
+makes `diff` fail. If it does not print `Archived to`, delete that folder and
+run it again.
+
+Check an archive at any time:
 
 ```bash
-(cd ~/tennis-pool-legacy/<date> && shasum -a 256 -c SHA256SUMS)
+(cd ~/tennis-pool-legacy/<timestamp> && shasum -a 256 -c SHA256SUMS)
 ```
 
 Take the first archive before the owner migration in #78 rewrites
@@ -151,7 +161,7 @@ Take the first archive before the owner migration in #78 rewrites
 
 Parity checks read from this archive. Nothing in the new tool writes to it or
 to `pool_optimizer/data/`. The legacy writers keep updating
-`pool_optimizer/data/information.json` for live picks; take a new dated
+`pool_optimizer/data/information.json` for live picks; take a new
 archive before each parity run so the comparison has a fixed input.
 
 ### 2. Run in shadow
