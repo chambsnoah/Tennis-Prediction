@@ -155,8 +155,13 @@ step. If it does not print `Archived to`:
   is an earlier archive: leave it alone. Fix the cause and run the command
   again.
 - If both `mkdir` steps succeeded and a later step failed, this run created
-  the folder and did not finish. Delete that folder, which is still writable,
-  and run the command again.
+  the folder and did not finish. A failure during sealing can leave part of it
+  read-only, so restore owner write permission before deleting it, then run
+  the command again:
+
+  ```bash
+  chmod -R u+w "$ARCHIVE" && rm -rf "$ARCHIVE"
+  ```
 
 Check an archive at any time:
 
