@@ -313,9 +313,9 @@
 
     function exhaustiveText(rec) {
         const ties = rec.alternatives.filter(c => c.tie_with_best).length;
-        // Exhaustive search finds the best policy on these scenarios only; with
-        // indistinguishable alternatives no single optimum is claimed.
-        return ties ? `exhaustive on these scenarios, but ${ties} alternative${ties === 1 ? ' is' : 's are'} statistically indistinguishable, so no single optimum is claimed. `
+        // Exhaustive search finds the best policy on these scenarios only; when
+        // alternatives tie it under the tie rule no single optimum is claimed.
+        return ties ? `exhaustive on these scenarios, but ${ties} alternative${ties === 1 ? ' ties' : 's tie'} the best under the tie rule, so no single optimum is claimed. `
             : 'exhaustive (best on these scenarios, under the stated assumptions). ';
     }
 
@@ -367,7 +367,7 @@
         if (!rec.alternatives.length) return el('p', { class: 'dash-note' }, 'No alternatives returned.');
         return [el('h4', {}, 'Alternatives and near-ties'),
             el('p', { class: 'dash-note' },
-                'A near-tie is statistically indistinguishable from the best: its paired shortfall is within two standard errors (or 1.5 points of P(top-3)). Prefer the lower-ownership option between ties.'),
+                `A near-tie meets the tie rule for this objective. ${rec.assumptions.tie_rule} Prefer the lower-ownership option between ties.`),
             table(['#', 'Primaries', 'Mean projected ownership', 'Expected pts', 'P(top-3)', 'Gap to best', 'Verdict', ''],
                 rec.alternatives.map((c, i) => [i + 1,
                     c.pairs.map(p => name(p.primary.player_id)).join(', '),

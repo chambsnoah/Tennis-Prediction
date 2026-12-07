@@ -16,8 +16,8 @@ from tennis_pool.optimizer import (
 from tennis_pool.payouts import payout_config
 from tennis_pool.rules import ProvisionalRulesWarning
 from tennis_pool.stress import (
-    ConvergenceReport, OutcomeRange, StressCase, StressedProvider, StressReport, convergence,
-    optimum_claim, outcome_range, stress_test,
+    ConvergenceReport, OutcomeRange, StressCase, StressedProvider, StressReport, _verdict,
+    convergence, optimum_claim, outcome_range, stress_test,
 )
 from tennis_pool.tests.test_optimizer import (
     CUTOFF, EVENT, Provider, capped_entry, m6_draw, pid, random_scenarios, rankings,
@@ -180,7 +180,8 @@ def test_stress_test_shows_how_the_top_rosters_move_under_each_case():
     assert not hurt.base_holds
     assert hurt.base_pick_outcome.expected_points < hurt.outcome.expected_points
     assert hurt.top_rosters[0].verdict == "best"
-    assert {r.verdict for r in hurt.top_rosters} <= {"best", "indistinguishable", "worse"}
+    assert {r.verdict for r in hurt.top_rosters} <= {
+        "best", "indistinguishable", "near-tie", "worse"}
 
     flat = report.cases[2]
     # Pulling every match toward a coin flip compresses the favourites' edge.
@@ -298,14 +299,34 @@ def test_convergence_inputs_fail_closed(change, message):
 def test_a_single_best_is_claimed_only_with_exhaustive_search_and_no_tie():
     points = np.tile(np.arange(160, 0, -10, dtype=np.int64)[:, None], (1, 50))
     points[:, ::2] += 3                     # scenario noise that keeps every ranking
-    result = optimize(scenario_set(points), small_draw(), EVENT,
-                      objective=Objective.EXPECTED_POINTS, entry=capped_entry(),
+    scenarios = scenario_set(points)
+    # Every legal roster is returned, so none escapes the tie check.
+    result = optimize(scenarios, small_draw(), EVENT, objective=Objective.EXPECTED_POINTS,
+                      entry=capped_entry(), limits=SearchLimits(alternatives=1000),
                       allow_provisional=True)
     assert result.search.exhaustive and not result.near_ties
+    assert len(result.alternatives) < 1000
     claim = optimum_claim(result)
     assert claim.single_best_supported and claim.reasons == ()
     assert claim.statement.startswith("Single best roster on these scenarios")
     assert "not a guarantee" in claim.statement and claim.checks == ("search", "ties")
+    # With the default display limit, rosters beyond the top five were never tie-checked.
+    shown = optimize(scenarios, small_draw(), EVENT, objective=Objective.EXPECTED_POINTS,
+                     entry=capped_entry(), allow_provisional=True)
+    truncated = optimum_claim(shown)
+    assert not truncated.single_best_supported
+    assert any("tie-checked" in r for r in truncated.reasons)
+
+
+@pytest.mark.parametrize("objective, gap, se, verdict", [
+    (Objective.P_TOP3, 0.010, 0.001, "near-tie"),          # ten SEs out, within 1.5 points
+    (Objective.P_TOP3, 0.001, 0.001, "indistinguishable"),
+    (Objective.P_TOP3, 0.020, 0.001, "worse"),
+    (Objective.EXPECTED_POINTS, 0.010, 0.001, "worse"),     # no materiality margin
+])
+def test_materiality_ties_are_not_called_statistically_indistinguishable(
+        objective, gap, se, verdict):
+    assert _verdict(objective, gap, se) == verdict
 
 
 def test_ties_and_unmeasured_heuristic_gaps_block_an_optimum_claim():
@@ -322,7 +343,7 @@ def test_ties_and_unmeasured_heuristic_gaps_block_an_optimum_claim():
     claim = optimum_claim(ties)
     assert not claim.single_best_supported
     assert claim.statement.startswith("No single optimum is claimed.")
-    assert any("statistically indistinguishable" in r for r in claim.reasons)
+    assert any("under the stated tie rule" in r for r in claim.reasons)
 
     robust = optimize(scenarios, small_draw(), EVENT, objective=Objective.ROBUST,
                       entry=entry, limits=SearchLimits(exhaustive_limit=0), allow_provisional=True)
@@ -336,7 +357,7 @@ def test_stress_and_convergence_failures_block_an_optimum_claim():
     stress = run_stress(cases=(injury,))
     claim = optimum_claim(stress.base, stress=stress)
     assert "stress" in claim.checks
-    assert any("injury" in r and "beaten beyond simulation noise" in r for r in claim.reasons)
+    assert any("injury" in r and "beaten beyond the tie rule" in r for r in claim.reasons)
 
     report = run_convergence()
     claim = optimum_claim(stress.base, convergence=report)
@@ -346,3 +367,19 @@ def test_stress_and_convergence_failures_block_an_optimum_claim():
 
     with pytest.raises(ValueError, match="same event"):
         optimum_claim(stress.base, convergence=replace(report, event_id="miami"))
+
+    # A stress report vouches only for the pick it was built around.
+    other = run_stress(cases=(injury,), withdrawal_probabilities={pid(1): 1.0})
+    assert other.base.best.pairs != stress.base.best.pairs
+    with pytest.raises(ValueError, match="different pick"):
+        optimum_claim(stress.base, stress=other)
+
+    # The convergence report must cover the pick and not rank it below another.
+    pick = stress.base.best.pairs
+    missing = replace(report, contenders=tuple(c for c in report.contenders if c.pairs != pick))
+    assert any("No convergence run picked" in r
+               for r in optimum_claim(stress.base, convergence=missing).reasons)
+    leader = replace(report.contenders[0], pairs=pick, verdict="worse")
+    beaten = replace(report, contenders=(report.contenders[0], leader))
+    assert any("below another run's pick" in r
+               for r in optimum_claim(stress.base, convergence=beaten).reasons)

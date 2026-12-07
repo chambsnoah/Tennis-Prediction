@@ -233,9 +233,21 @@ def _se(values: NDArray[np.float64]) -> float:
     return float(values.std(ddof=1) / math.sqrt(len(values))) if len(values) > 1 else 0.0
 
 
+def _verdict(objective: Objective, gap: float, se: float) -> str:
+    """The optimizer's tie rule, split by why a shortfall counts as a tie.
+
+    ``indistinguishable``: within two paired standard errors. ``near-tie``: only
+    within the 1.5-point P(top-3) materiality margin. ``worse``: neither.
+    """
+    if gap <= _TIE_Z * se:
+        return "indistinguishable"
+    if objective is Objective.P_TOP3 and gap <= _TOP3_MATERIALITY:
+        return "near-tie"
+    return "worse"
+
+
 def _tied(objective: Objective, gap: float, se: float) -> bool:
-    materiality = _TOP3_MATERIALITY if objective is Objective.P_TOP3 else 0.0
-    return gap <= max(_TIE_Z * se, materiality)
+    return _verdict(objective, gap, se) != "worse"
 
 
 def _primaries(pairs: tuple[Pair, ...]) -> tuple[PlayerId, ...]:
@@ -247,7 +259,7 @@ def _primaries(pairs: tuple[Pair, ...]) -> tuple[PlayerId, ...]:
 
 @dataclass(frozen=True, kw_only=True)
 class RosterRank(Contract):
-    """A top roster in one case; ``verdict`` is best, indistinguishable or worse."""
+    """A top roster in one case; ``verdict`` is best, indistinguishable, near-tie or worse."""
 
     primaries: tuple[PlayerId, ...]
     objective_value: float
@@ -289,7 +301,7 @@ def _ranks(recommendation: Recommendation) -> tuple[RosterRank, ...]:
     rows = [RosterRank(primaries=_primaries(best.pairs), objective_value=best.objective_value,
                        verdict="best")]
     rows.extend(RosterRank(primaries=_primaries(c.pairs), objective_value=c.objective_value,
-                           verdict="indistinguishable" if c.tie_with_best else "worse")
+                           verdict=_verdict(recommendation.objective, c.gap_to_best, c.gap_se))
                 for c in recommendation.alternatives)
     return tuple(rows)
 
@@ -478,7 +490,11 @@ class ConvergenceLevel(Contract):
 
 @dataclass(frozen=True, kw_only=True)
 class Contender(Contract):
-    """A pick from any run, scored on the holdout; verdict is leader, indistinguishable or worse."""
+    """A pick from any run, scored on the holdout.
+
+    ``verdict`` is leader, indistinguishable, near-tie (P(top-3) materiality
+    only) or worse.
+    """
 
     pairs: tuple[Pair, ...]
     picked_by: int
@@ -583,8 +599,7 @@ def convergence(
     contenders = []
     for pairs in sorted(policies, key=lambda p: -float(scored[p].mean())):
         gap, gap_se = _paired(scored[leader], scored[pairs])
-        verdict = ("leader" if pairs == leader
-                   else "indistinguishable" if _tied(objective, gap, gap_se) else "worse")
+        verdict = "leader" if pairs == leader else _verdict(objective, gap, gap_se)
         contenders.append(Contender(
             pairs=pairs, picked_by=picked[pairs], holdout_value=float(scored[pairs].mean()),
             gap_to_leader=gap, gap_se=gap_se, verdict=verdict))
@@ -616,14 +631,19 @@ def optimum_claim(
     """State what the search and the optional stress and convergence checks support.
 
     A single best roster is claimed only when the search is exhaustive or its
-    measured gap is zero, no alternative ties it, and every check that was run
-    keeps it. Even then the claim is limited to these scenarios and assumptions.
+    measured gap is zero, every returned alternative was tie-checked and none
+    ties it, and every check that was run keeps it. A stress report must be
+    built around this exact pick. Even a supported claim is limited to these
+    scenarios and assumptions.
     """
     for report in (stress, convergence):
         if report is not None and (report.event_id != recommendation.event_id
                                    or report.objective is not recommendation.objective):
             raise ValueError("Stress and convergence reports must cover the same event "
                              "and objective")
+    pick = recommendation.best.pairs
+    if stress is not None and stress.base.best.pairs != pick:
+        raise ValueError("The stress report tested a different pick than this recommendation")
     reasons: list[str] = []
     checks = ["search", "ties"]
     search = recommendation.search
@@ -637,22 +657,31 @@ def optimum_claim(
                                search.optimality_gap, search.gap_basis.rstrip(".")))
     ties = len(recommendation.near_ties)
     if ties:
-        reasons.append("{} alternative roster{} statistically indistinguishable from the "
-                       "best on these scenarios.".format(ties, " is" if ties == 1 else "s are"))
+        reasons.append("{} alternative roster{} the best under the stated tie rule on these "
+                       "scenarios.".format(ties, " ties" if ties == 1 else "s tie"))
+    if len(recommendation.alternatives) >= search.limits.alternatives:
+        reasons.append("Only the top {} alternative rosters were tie-checked, so a tie "
+                       "beyond them is not ruled out; raise the alternatives limit to "
+                       "cover them all.".format(search.limits.alternatives))
     if stress is not None:
         checks.append("stress")
         broken = [r.case.name for r in stress.cases if not r.base_holds]
         if broken:
-            reasons.append("The pick is beaten beyond simulation noise under stress "
+            reasons.append("The pick is beaten beyond the tie rule under stress "
                            "case{}: {}.".format("" if len(broken) == 1 else "s",
                                                 ", ".join(broken)))
     if convergence is not None:
         checks.append("convergence")
+        own = next((c for c in convergence.contenders if c.pairs == pick), None)
+        if own is None:
+            reasons.append("No convergence run picked this roster.")
+        elif own.verdict == "worse":
+            reasons.append("The holdout scenarios rank this pick below another run's pick "
+                           "beyond the tie rule.")
         close = [c for c in convergence.contenders if c.verdict != "worse"]
         if len(close) > 1:
-            reasons.append("{} picks from different seeds or scenario counts are "
-                           "statistically indistinguishable on the holdout "
-                           "scenarios.".format(len(close)))
+            reasons.append("{} picks from different seeds or scenario counts tie on the "
+                           "holdout scenarios under the stated tie rule.".format(len(close)))
         final = max(convergence.levels, key=lambda level: level.simulations)
         if final.distinct_best_rosters > 1:
             reasons.append("At {} scenarios, {} seeds pick {} different "

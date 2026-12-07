@@ -253,9 +253,10 @@ observations should change probabilities; that decision is still open in #27.
 base pick is scored on each case's own scenarios. `base_shortfall` is the
 case's best value minus the base pick's, paired on shared scenarios, with its
 standard error. `base_holds` uses the optimizer's tie rule: two paired standard
-errors, or 1.5 points of P(top-3). Each case also lists its top rosters
-(`best`, `indistinguishable` or `worse`), its outcome range and how many base
-primaries it kept. A case that changes withdrawal probabilities also changes
+errors, or 1.5 points of P(top-3). Each case also lists its top rosters, its
+outcome range and how many base primaries it kept. Rosters are labelled `best`,
+`indistinguishable` (within two paired standard errors), `near-tie` (within
+the P(top-3) materiality margin only) or `worse`. A case that changes withdrawal probabilities also changes
 the withdrawal patterns, so its scenarios are not a draw-for-draw copy of the
 base.
 
@@ -264,21 +265,27 @@ seed and scores each pick on one independent holdout set. Per count it reports
 how many different primary rosters the seeds picked, the modal share, the
 spread of the in-sample best values, the mean standard error and the mean
 optimism: in-sample value minus holdout value. The search's best value on its
-own scenarios is biased upward, and optimism measures that bias. Picks within
-the tie rule of the holdout leader are labelled `indistinguishable`. On the
+own scenarios is biased upward, and optimism measures that bias. Picks are
+labelled against the holdout leader with the same verdicts. On the
 synthetic Masters fixture, 40 scenarios overstated the pick by about 11 points
 and 400 scenarios by under 1.
 
 **What may be claimed.** `optimum_claim` claims a single best roster only when
-all of these hold:
+every check it runs holds. The search checks always run:
 
 - the search is exhaustive, or its measured gap is zero;
-- no alternative ties the best;
-- every stress case keeps the pick;
-- the holdout cannot match the leader with another pick;
-- the seeds at the largest scenario count agree.
+- no returned alternative ties the best, and the alternatives limit was not
+  reached, so no roster went unchecked.
 
-Otherwise it says "No single optimum is claimed" and lists the reasons. Even a
+The other checks run only when their reports are passed. A stress report must
+have been built around the same pick.
+
+- Stress: every stress case keeps the pick.
+- Convergence: a seed picked this roster, the holdout does not rank it below
+  another pick, no other pick ties on the holdout, and the seeds at the largest
+  scenario count agree.
+
+The `checks` field lists which checks ran. Otherwise it says "No single optimum is claimed" and lists the reasons. Even a
 supported claim is limited to these scenarios and assumptions. The dashboard
 likewise stops calling an exhaustive result the optimum when alternatives tie
 it. The stress cases and the convergence check run from the library only; the
