@@ -1085,6 +1085,15 @@ def evaluate(
     _gate(allow_provisional, register_path)
     prizes = _check_inputs(Objective.EXPECTED_POINTS, scenarios, rivals, payout,
                            allow_provisional, register_path)
+    totals = _policy_totals(scenarios, pairs)
+    if not 0 < robust_alpha <= 1:
+        raise ValueError("robust_alpha must be in (0, 1]")
+    own_max = int(totals.max())
+    return _metrics(_Scorer(rivals, prizes, robust_alpha, own_max), totals)
+
+
+def _policy_totals(scenarios: ScenarioSet, pairs: tuple[Pair, ...]) -> NDArray[np.int64]:
+    """Own points per scenario; a withdrawn primary's slot takes its substitute's result."""
     index = {player: i for i, player in enumerate(scenarios.player_ids)}
     none = len(index)
     try:
@@ -1093,12 +1102,9 @@ def evaluate(
                                 for p in pairs], dtype=np.int64)
     except KeyError as error:
         raise ValueError("Policy player is not in the scenarios") from error
-    if not 0 < robust_alpha <= 1:
-        raise ValueError("robust_alpha must be in (0, 1]")
     plays = np.vstack((scenarios.points.astype(np.int64),
                        np.zeros((1, scenarios.simulations), dtype=np.int64)))
     out = np.vstack((scenarios.withdrawn.astype(np.int64),
                      np.zeros((1, scenarios.simulations), dtype=np.int64)))
-    totals = (plays[primaries] + out[primaries] * plays[substitutes]).sum(axis=0)
-    own_max = int(totals.max())
-    return _metrics(_Scorer(rivals, prizes, robust_alpha, own_max), totals)
+    totals: NDArray[np.int64] = (plays[primaries] + out[primaries] * plays[substitutes]).sum(axis=0)
+    return totals
