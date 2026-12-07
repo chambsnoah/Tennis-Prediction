@@ -204,6 +204,86 @@ rival pick scores zero there; `model_rival_field` models both. The objectives co
 quota or player uses saved for later events; Season Planning below does. The legacy web team optimizer still
 uses annealing over a budget format. It is not 2026 decision support.
 
+## Stress Tests and Convergence
+
+`tennis_pool.stress` measures how much one event's recommendation depends on the
+scenario draw, the provider and the withdrawal and ownership assumptions. It
+needs the `simulation` extra (NumPy) and reuses `build_scenarios`, `optimize`
+and `sample_rival_field`.
+
+```python
+from tennis_pool.stress import (
+    StressCase, convergence, optimum_claim, outcome_range, stress_test,
+)
+
+injury = StressCase(name="injury", description="p1 hurt; may withdraw",
+                    strength_shifts=((p1, -1.5),), withdrawal_overrides=((p1, 0.3),))
+stale = StressCase(name="stale", description="old data", confidence=0.6)
+report = stress_test(draw, provider, "paris", kind="m6", cutoff=cutoff,
+                     simulations=5_000, seed=2026, objective=Objective.EXPECTED_POINTS,
+                     cases=(injury, stale), rankings=first_day_rankings,
+                     allow_provisional=True)
+check = convergence(draw, provider, "paris", kind="m6", cutoff=cutoff,
+                    simulations=(1_000, 5_000), seeds=(1, 2, 3),
+                    holdout_simulations=10_000, holdout_seed=99,
+                    objective=Objective.EXPECTED_POINTS, rankings=first_day_rankings,
+                    allow_provisional=True)
+claim = optimum_claim(report.base, stress=report, convergence=check)
+```
+
+**Outcome ranges.** `outcome_range` reports a policy's expected points with
+their standard error, the 5th to 95th percentiles of its points, and the
+lower-tail mean. With a rival field and a payout configuration it also reports
+expected payout, payout percentiles and `p_paid`, the share of scenarios with
+any prize.
+
+**Stress cases.** A `StressCase` lists every change from the base inputs.
+`strength_shifts` adds a log-odds shift to a player's chance in each of his
+matches, negative for an injury or poor form. `confidence` scales every match's
+log-odds: below 1 it pulls probabilities toward a coin flip, a stand-in for
+stale or missing data. `withdrawal_overrides` and `ownership_overrides` replace
+the base value for the players they list. `StressedProvider` applies the case
+and keeps `predict(context.swapped())` the complement. It renames the model
+version (`<model>+stress:<case>`) and adds a warning, so an adjusted
+probability never passes as the provider's own. Cases are declared assumptions.
+They do not read news or injury observations, and they do not settle how
+observations should change probabilities; that decision is still open in #27.
+
+`stress_test` re-runs the same search for each case with the base seed. The
+base pick is scored on each case's own scenarios. `base_shortfall` is the
+case's best value minus the base pick's, paired on shared scenarios, with its
+standard error. `base_holds` uses the optimizer's tie rule: two paired standard
+errors, or 1.5 points of P(top-3). Each case also lists its top rosters
+(`best`, `indistinguishable` or `worse`), its outcome range and how many base
+primaries it kept. A case that changes withdrawal probabilities also changes
+the withdrawal patterns, so its scenarios are not a draw-for-draw copy of the
+base.
+
+**Convergence.** `convergence` re-runs the search for every scenario count and
+seed and scores each pick on one independent holdout set. Per count it reports
+how many different primary rosters the seeds picked, the modal share, the
+spread of the in-sample best values, the mean standard error and the mean
+optimism: in-sample value minus holdout value. The search's best value on its
+own scenarios is biased upward, and optimism measures that bias. Picks within
+the tie rule of the holdout leader are labelled `indistinguishable`. On the
+synthetic Masters fixture, 40 scenarios overstated the pick by about 11 points
+and 400 scenarios by under 1.
+
+**What may be claimed.** `optimum_claim` claims a single best roster only when
+all of these hold:
+
+- the search is exhaustive, or its measured gap is zero;
+- no alternative ties the best;
+- every stress case keeps the pick;
+- the holdout cannot match the leader with another pick;
+- the seeds at the largest scenario count agree.
+
+Otherwise it says "No single optimum is claimed" and lists the reasons. Even a
+supported claim is limited to these scenarios and assumptions. The dashboard
+likewise stops calling an exhaustive result the optimum when alternatives tie
+it. The stress cases and the convergence check run from the library only; the
+dashboard does not accept them as inputs.
+
 ## Rival Selection Model
 
 `tennis_pool.rivals` models what the other entries will pick, for the

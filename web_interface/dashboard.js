@@ -311,6 +311,14 @@
         } }, label);
     }
 
+    function exhaustiveText(rec) {
+        const ties = rec.alternatives.filter(c => c.tie_with_best).length;
+        // Exhaustive search finds the best policy on these scenarios only; with
+        // indistinguishable alternatives no single optimum is claimed.
+        return ties ? `exhaustive on these scenarios, but ${ties} alternative${ties === 1 ? ' is' : 's are'} statistically indistinguishable, so no single optimum is claimed. `
+            : 'exhaustive (best on these scenarios, under the stated assumptions). ';
+    }
+
     function renderMetrics(rec) {
         const m = rec.best.metrics;
         const search = rec.search;
@@ -321,7 +329,7 @@
             el('div', { class: 'dash-metric' }, el('span', {}, 'Expected event payout'), el('b', {}, pm(m.expected_payout_cents, m.payout_se_cents, money))),
             el('p', { class: 'dash-note' },
                 `Objective: ${rec.assumptions.objective_definition} Search: ${search.method}, `,
-                search.exhaustive ? 'exhaustive (optimum on these scenarios). '
+                search.exhaustive ? exhaustiveText(rec)
                     : `heuristic, gap ${search.optimality_gap === null ? 'not measured' : num(search.optimality_gap, 2)} (${search.gap_basis}). `,
                 `Tie rule: ${rec.assumptions.tie_rule}`));
     }
@@ -359,7 +367,7 @@
         if (!rec.alternatives.length) return el('p', { class: 'dash-note' }, 'No alternatives returned.');
         return [el('h4', {}, 'Alternatives and near-ties'),
             el('p', { class: 'dash-note' },
-                'A near-tie is within the noise of the simulation (paired shortfall within two standard errors; 1.5 points of P(top-3)). Prefer the lower-ownership option between ties.'),
+                'A near-tie is statistically indistinguishable from the best: its paired shortfall is within two standard errors (or 1.5 points of P(top-3)). Prefer the lower-ownership option between ties.'),
             table(['#', 'Primaries', 'Mean projected ownership', 'Expected pts', 'P(top-3)', 'Gap to best', 'Verdict', ''],
                 rec.alternatives.map((c, i) => [i + 1,
                     c.pairs.map(p => name(p.primary.player_id)).join(', '),

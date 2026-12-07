@@ -49,6 +49,7 @@ jobs:
       - run: uv run --locked --extra simulation mypy --python-version 3.13 tennis_pool/optimizer.py
       - run: uv run --locked --extra simulation mypy --python-version 3.13 tennis_pool/rivals.py
       - run: uv run --locked --extra simulation mypy --python-version 3.13 tennis_pool/season.py
+      - run: uv run --locked --extra simulation mypy --python-version 3.13 tennis_pool/stress.py
       - run: uv run --locked --extra simulation mypy --python-version 3.13 web_interface/pool_jobs.py
       - run: uv run --locked --extra simulation mypy --python-version 3.13 web_interface/dashboard_jobs.py
       # The XGBoost candidate needs the ml extra (NumPy and XGBoost stubs).
