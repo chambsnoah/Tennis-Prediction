@@ -17,51 +17,101 @@ def policy():
     return json.loads(POLICY_PATH.read_text(encoding="utf-8"))
 
 
-def test_unavailable_source_has_no_invented_version_or_license(policy):
-    assert policy["schema_version"] == 2
-    assert policy["policy_version"] == "2026-11-27.1"
-    source = policy["source"]
-    assert source["repository"] == "https://github.com/JeffSackmann/tennis_atp"
-    assert source["access_status"] == "unavailable_http_404"
-    assert source["last_access_check_on"] == policy["reviewed_on"] == "2026-11-27"
-    assert source["revision"] is None
-    assert source["readme_evidence"] is None
-    assert source["license_evidence"] is None
-    assert source["terms_url"] is None
-    assert source["license"] is None
-    assert source["license_url"] is None
-    assert source["terms_verified"] is False
-    assert source["attribution"]["creator"] == "Jeff Sackmann"
-    assert source["attribution"]["changes_must_be_indicated"] is True
+@pytest.fixture
+def deferred(policy):
+    return next(
+        item for item in policy["deferred_sources"] if item["id"] == "jeff_sackmann_tennis_atp"
+    )
 
 
-def test_owner_source_selection_is_not_permission_approval(policy):
+def test_owner_decision_selects_wikipedia_and_defers_sackmann(policy):
+    assert policy["schema_version"] == 3
+    assert policy["policy_version"] == "2026-12-10.1"
+    assert policy["reviewed_on"] == "2026-12-10"
+    decision = policy["decision"]
+    assert decision["decided_by"] == "project_owner"
+    assert decision["decided_on"] == "2026-12-10"
+    assert decision["selected_source"] == policy["source"]["id"] == "enwiki_atp_singles_draws"
+    assert decision["deferred_source"] == "jeff_sackmann_tennis_atp"
+    assert decision["split_revision"] == "none_splits_unchanged"
+    assert (DATA_DIR / Path(decision["basis"]).name).is_file()
+
+
+def test_selected_source_is_an_unpinned_wikipedia_dump(policy):
     source = policy["source"]
-    assert source["selection"] == "selected_pending_access_and_permission"
+    assert source["kind"] == "wikimedia_dump"
+    assert source["wiki"] == "enwiki"
+    assert source["selection"] == "selected_interim_pending_dump_pin"
     assert source["selected_by"] == "project_owner"
-    assert date.fromisoformat(source["selected_on"]) == date(2026, 10, 20)
-    assert date.fromisoformat(policy["reviewed_on"]) > date.fromisoformat(source["selected_on"])
-    assert policy["permissions"]["approvals"] == []
-    assert not any(policy["permissions"]["allowed_actions"].values())
+    assert source["access_status"] == "dump_not_pinned"
+    assert source["revision"] is None
+    assert source["dump_evidence"] is None
+    assert source["terms_url"] == "https://foundation.wikimedia.org/wiki/Policy:Terms_of_Use"
+    assert source["terms_verified"] is True
+    assert source["terms_reviewed_on"] == policy["reviewed_on"]
+    assert source["license"] == "CC-BY-SA-4.0"
+    assert source["license_evidence"] == {
+        "url": source["license_url"], "retrieved_on": "2026-12-10",
+    }
+    attribution = source["attribution"]
+    assert attribution["creator"] == "Wikipedia contributors"
+    assert attribution["changes_must_be_indicated"] is True
+    assert attribution["share_alike_on_shared_adaptations"] is True
 
 
-def test_historical_free_announcement_is_not_current_license_evidence(policy):
-    cost = policy["source"]["cost"]
+def test_license_grant_is_planned_but_not_recorded_and_publication_is_withheld(policy):
+    permissions = policy["permissions"]
+    assert permissions["approvals"] == []
+    assert permissions["license_grants"] == []
+    planned = permissions["planned_license_grant"]
+    assert planned["actions"] == ["automated_ingestion", "paid_prize_pool_use"]
+    assert planned["withheld_actions"] == ["publication"]
+    assert not any(permissions["allowed_actions"].values())
+
+
+def test_deferred_sackmann_record_keeps_its_gates_and_invents_nothing(deferred):
+    assert deferred["repository"] == "https://github.com/JeffSackmann/tennis_atp"
+    assert deferred["kind"] == "github_repository"
+    assert deferred["selection"] == "deferred_later_candidate"
+    assert deferred["access_status"] == "unavailable_http_404"
+    assert deferred["last_access_check_on"] == "2026-11-27"
+    for field in ("revision", "readme_evidence", "license_evidence", "terms_url",
+                  "license", "license_url"):
+        assert deferred[field] is None, field
+    assert deferred["terms_verified"] is False
+    assert deferred["approvals"] == []
+    assert deferred["attribution"]["creator"] == "Jeff Sackmann"
+    assert deferred["rights_holder_request"] == {
+        "status": "not_evidenced", "owner_action_required": True, "sent_by_tooling": False,
+    }
+    assert deferred["gates"] == {
+        "source_access_and_pinned_revision": {
+            "status": "blocked_external", "last_checked_on": "2026-11-27",
+        },
+        "current_terms_and_license_scope": {
+            "status": "blocked", "blocked_by": ["source_access_and_pinned_revision"],
+        },
+        "rights_holder_permission": {
+            "status": "blocked_external", "blocked_by": ["current_terms_and_license_scope"],
+        },
+    }
+    assert deferred["excluded_match_files"] == ["qual_chall", "futures", "doubles"]
+
+
+def test_historical_free_announcement_is_not_current_license_evidence(deferred):
+    cost = deferred["cost"]
     assert cost["status"] == "historically_announced_free_current_terms_unverified"
     assert cost["evidence_url"] == (
         "https://www.tennisabstract.com/blog/2015/03/24/"
         "free-atp-and-wta-results-and-stats-databases/"
     )
     assert date.fromisoformat(cost["announced_on"]) == date(2015, 3, 24)
-    assert policy["source"]["terms_verified"] is False
-    assert policy["source"]["license"] is None
-    assert policy["permissions"]["allowed_actions"]["paid_prize_pool_use"] is False
 
 
 @pytest.mark.parametrize("action", ["automated_ingestion", "publication", "paid_prize_pool_use"])
 def test_unresolved_use_case_never_grants_permission(policy, action):
     permissions = policy["permissions"]
-    assert permissions["status"] == "blocked_source_and_permission_review"
+    assert permissions["status"] == "blocked_until_dump_pinned_and_license_grant_recorded"
     assert permissions["approvals"] == []
     assert permissions["allowed_actions"][action] is False
     assert permissions["private_cache_is_not_permission"] is True
@@ -74,9 +124,35 @@ def test_coverage_is_a_plan_not_an_invented_measurement(policy):
     assert coverage["planned_seasons"] == [2000, 2025]
     assert coverage["verified_match_count"] is None
     assert coverage["verified_statistics_coverage"] is None
+    assert coverage["per_tournament_completeness"] is None
     assert coverage["missing_statistics"] == "preserve_null_never_fabricate"
     assert coverage["historical_availability"] == "not_proven_by_current_snapshot"
-    assert coverage["excluded_match_files"] == ["qual_chall", "futures", "doubles"]
+    assert coverage["included_draws"] == "main_draw_singles"
+    assert coverage["excluded_draws"] == [
+        "qualifying", "challenger", "futures", "doubles", "team_events",
+    ]
+
+
+def test_feature_scope_is_results_only_and_predeclared(policy):
+    scope = policy["feature_scope"]
+    assert scope["basis"] == "results_only"
+    assert scope["declared_before_model_development"] is True
+    assert scope["declared_on"] == policy["decision"]["decided_on"]
+    assert set(scope["excluded"]) == {"serve_return_statistics", "rankings"}
+    assert not set(scope["included"]) & set(scope["excluded"])
+    assert scope["adding_a_field_needs_new_policy_version"] is True
+
+
+def test_match_timing_orders_by_event_and_round_without_inventing_times(policy):
+    timing = policy["match_timing"]
+    assert timing["ordering"] == "event_start_date_then_round"
+    assert timing["invented_timestamps"] is False
+    assert timing["feature_cutoff"] == policy["coverage"]["feature_cutoff_policy"]
+    assert timing["evaluation_path"]["status"] == "declared_not_implemented"
+    semantics = policy["result_semantics"]
+    assert semantics["walkover"] == "walkover_status_not_rated_not_scored"
+    assert semantics["bye"] == "no_match_record"
+    assert semantics["unparseable_score"] == "quarantine"
 
 
 def test_unknown_source_timing_is_separate_from_conservative_cutoff_policy(policy):
@@ -110,12 +186,13 @@ def test_retrieval_plan_requires_permission_and_reproducible_manifests(policy):
     retrieval = policy["retrieval"]
     assert retrieval["implemented"] is False
     assert retrieval["requires_permission_preflight"] is True
-    assert retrieval["revision_strategy"] == "explicit_reviewed_commit_only"
-    assert retrieval["match_file_template"] == "atp_matches_{season}.csv"
-    assert retrieval["ranking_file_templates"] == ["atp_rankings_{decade}s.csv", "atp_rankings_current.csv"]
+    assert retrieval["revision_strategy"] == "explicit_reviewed_dump_only"
+    assert retrieval["dump_identifier_format"] == "enwiki-YYYYMMDD"
+    assert retrieval["page_record"] == "page_id_and_oldid_per_article"
     assert set(retrieval["manifest_required_fields"]) == {
         "source_revision", "policy_version", "relative_path", "retrieved_at_utc",
         "sha256", "byte_count", "terms_reference", "permission_reference",
+        "page_id", "oldid",
     }
 
 
@@ -131,7 +208,10 @@ def test_private_workbooks_are_not_approved_public_fixtures(policy):
     }
 
 
-@pytest.mark.parametrize("source_id", ["tennis_abstract_website", "official_atp", "commercial_api"])
+@pytest.mark.parametrize("source_id", [
+    "tennis_abstract_website", "official_atp", "commercial_api", "wikidata",
+    "rapidapi_hosts", "tennis_data_co_uk", "sportradar_tennis_api",
+])
 def test_alternative_sources_are_not_silent_fallbacks(policy, source_id):
     alternative = next(item for item in policy["alternatives"] if item["id"] == source_id)
     assert alternative["status"] == "not_approved"
@@ -141,15 +221,15 @@ def test_alternative_sources_are_not_silent_fallbacks(policy, source_id):
 def test_policy_versions_are_recorded_in_order(policy):
     history = policy["history"]
     versions = [entry["policy_version"] for entry in history]
-    assert versions == ["2026-10-07.1", "2026-10-20.1", "2026-11-27.1"]
+    assert versions == ["2026-10-07.1", "2026-10-20.1", "2026-11-27.1", "2026-12-10.1"]
     assert versions == sorted(versions) and len(set(versions)) == len(versions)
     assert versions[-1] == policy["policy_version"]
-    assert history[-1]["issue"] == 49
-    assert policy["issues"] == [9, 49]
+    assert history[-1]["issue"] == 62
+    assert policy["issues"] == [9, 49, 62]
 
 
-def test_every_access_check_failed_and_none_invents_a_revision(policy):
-    checks = policy["source"]["access_checks"]
+def test_every_access_check_failed_and_none_invents_a_revision(deferred):
+    checks = deferred["access_checks"]
     assert [check["checked_on"] for check in checks] == ["2026-10-20", "2026-11-27"]
     assert all(check["result"] == "http_404" for check in checks)
     latest = checks[-1]
@@ -161,12 +241,13 @@ def test_every_access_check_failed_and_none_invents_a_revision(policy):
 
 def test_gates_stay_blocked_except_work_needing_no_source_permission(policy):
     gates = policy["gates"]
-    assert gates["source_access_and_pinned_revision"]["status"] == "blocked_external"
-    assert gates["current_terms_and_license_scope"]["status"] == "blocked"
-    assert gates["rights_holder_permission"]["status"] == "blocked_external"
+    assert gates["source_access_and_pinned_revision"]["status"] == "pending_dump_pin"
+    assert gates["current_terms_and_license_scope"]["status"] == "complete_private_use"
+    assert gates["license_grant"]["status"] == "pending"
     assert gates["coverage_quality_audit"]["status"] == "not_started"
     assert gates["workbook_privacy_audit"]["status"] == "not_started"
     assert gates["evaluation_splits"]["status"] == "preserved"
+    assert gates["feature_scope_and_timing_revision"]["status"] == "predeclared"
     assert gates["policy_consistency"]["status"] == "complete"
     assert gates["real_data_ingestion_notice"] == {
         "status": "blocked", "real_data_retrieval_allowed": False,
@@ -177,15 +258,14 @@ def test_gates_stay_blocked_except_work_needing_no_source_permission(policy):
     assert permissions["permitted_without_source_permission"] == [
         "synthetic_fixture_development", "read_only_public_access_recheck",
     ]
-    assert permissions["rights_holder_request"] == {
-        "status": "not_evidenced", "owner_action_required": True, "sent_by_tooling": False,
-    }
 
 
 def test_markdown_matches_the_machine_readable_decisions(policy):
     markdown = MARKDOWN_PATH.read_text(encoding="utf-8")
     assert f"policy **{policy['policy_version']}**" in markdown
-    assert "qualifying/Challenger/Futures/doubles files are **excluded**" in markdown
+    assert "Qualifying, Challenger, Futures, doubles and team-event draws are **excluded**" in markdown
+    assert policy["source"]["id"] in markdown
+    assert policy["source"]["license"] in markdown
     assert "require separate scope decisions" not in markdown
     privacy_line = next(
         line for line in markdown.splitlines()
