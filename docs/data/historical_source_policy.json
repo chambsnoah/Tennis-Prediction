@@ -1,10 +1,11 @@
 {
-  "schema_version": 2,
-  "policy_version": "2026-11-27.1",
-  "reviewed_on": "2026-11-27",
+  "schema_version": 3,
+  "policy_version": "2026-12-10.1",
+  "reviewed_on": "2026-12-10",
   "issues": [
     9,
-    49
+    49,
+    62
   ],
   "history": [
     {
@@ -21,66 +22,178 @@
       "policy_version": "2026-11-27.1",
       "issue": 49,
       "change": "access_recheck_gate_record_and_policy_alignment"
+    },
+    {
+      "policy_version": "2026-12-10.1",
+      "issue": 62,
+      "change": "owner_selected_wikipedia_deferred_sackmann_reevaluate_later"
     }
   ],
   "source": {
-    "id": "jeff_sackmann_tennis_atp",
-    "repository": "https://github.com/JeffSackmann/tennis_atp",
+    "id": "wikipedia_en_atp_singles_draws",
+    "name": "English Wikipedia ATP tour-level singles draw articles",
+    "repository": null,
     "selection": "selected_pending_access_and_permission",
     "selected_by": "project_owner",
-    "selected_on": "2026-10-20",
+    "selected_on": "2026-12-10",
+    "selection_review": "reevaluate_later",
     "cost": {
-      "status": "historically_announced_free_current_terms_unverified",
-      "evidence_url": "https://www.tennisabstract.com/blog/2015/03/24/free-atp-and-wta-results-and-stats-databases/",
-      "announced_on": "2015-03-24"
+      "status": "free_public_licence_bulk_channel_unchosen",
+      "evidence_url": "https://en.wikipedia.org/wiki/Wikipedia:Reusing_Wikipedia_content",
+      "reviewed_on": "2026-12-10"
     },
-    "access_status": "unavailable_http_404",
+    "access_status": "not_pinned",
     "revision": null,
-    "terms_url": null,
-    "license": null,
-    "license_url": null,
+    "snapshot_strategy": "dated_dump_or_enterprise_snapshot_with_wikitext_per_oldid",
+    "terms_url": "https://foundation.wikimedia.org/wiki/Policy:Terms_of_Use",
+    "license": "CC-BY-SA-4.0",
+    "license_url": "https://creativecommons.org/licenses/by-sa/4.0/legalcode.en",
     "terms_verified": false,
+    "terms_reviewed_on": "2026-12-10",
     "attribution": {
-      "creator": "Jeff Sackmann",
+      "creator": "Wikipedia contributors",
       "source_url_required": true,
       "license_link_required_if_verified": true,
       "changes_must_be_indicated": true
     },
-    "access_checks": [
-      {
-        "checked_on": "2026-10-20",
-        "method": "github_rest_and_raw_readme",
-        "requests": [
-          "repository_metadata",
-          "latest_commit_list",
-          "master_commit",
-          "raw_readme_master",
-          "raw_readme_main"
-        ],
-        "result": "http_404"
-      },
-      {
-        "checked_on": "2026-11-27",
-        "method": "github_rest_authenticated_and_anonymous_and_raw_head",
-        "requests": [
-          "repository_metadata",
-          "latest_commit_list",
-          "readme_endpoint",
-          "license_endpoint",
-          "anonymous_repository_metadata",
-          "repository_web_page",
-          "raw_readme_master",
-          "raw_readme_main",
-          "raw_license_master",
-          "raw_license_main"
-        ],
-        "result": "http_404",
-        "owner_account": "public_listing_excludes_tennis_atp"
-      }
+    "known_field_gaps": [
+      "per_match_dates",
+      "rankings",
+      "serve_return_statistics"
     ],
-    "last_access_check_on": "2026-11-27",
     "readme_evidence": null,
-    "license_evidence": null
+    "license_evidence": null,
+    "comparison": "docs/data/HISTORICAL_SOURCE_COMPARISON.md"
+  },
+  "deferred_sources": [
+    {
+      "id": "jeff_sackmann_tennis_atp",
+      "repository": "https://github.com/JeffSackmann/tennis_atp",
+      "selection": "selected_pending_access_and_permission",
+      "selected_by": "project_owner",
+      "selected_on": "2026-10-20",
+      "cost": {
+        "status": "historically_announced_free_current_terms_unverified",
+        "evidence_url": "https://www.tennisabstract.com/blog/2015/03/24/free-atp-and-wta-results-and-stats-databases/",
+        "announced_on": "2015-03-24"
+      },
+      "access_status": "unavailable_http_404",
+      "revision": null,
+      "terms_url": null,
+      "license": null,
+      "license_url": null,
+      "terms_verified": false,
+      "attribution": {
+        "creator": "Jeff Sackmann",
+        "source_url_required": true,
+        "license_link_required_if_verified": true,
+        "changes_must_be_indicated": true
+      },
+      "access_checks": [
+        {
+          "checked_on": "2026-10-20",
+          "method": "github_rest_and_raw_readme",
+          "requests": [
+            "repository_metadata",
+            "latest_commit_list",
+            "master_commit",
+            "raw_readme_master",
+            "raw_readme_main"
+          ],
+          "result": "http_404"
+        },
+        {
+          "checked_on": "2026-11-27",
+          "method": "github_rest_authenticated_and_anonymous_and_raw_head",
+          "requests": [
+            "repository_metadata",
+            "latest_commit_list",
+            "readme_endpoint",
+            "license_endpoint",
+            "anonymous_repository_metadata",
+            "repository_web_page",
+            "raw_readme_master",
+            "raw_readme_main",
+            "raw_license_master",
+            "raw_license_main"
+          ],
+          "result": "http_404",
+          "owner_account": "public_listing_excludes_tennis_atp"
+        }
+      ],
+      "last_access_check_on": "2026-11-27",
+      "readme_evidence": null,
+      "license_evidence": null,
+      "status": "deferred_later_addition",
+      "deferred_on": "2026-12-10",
+      "intended_role": "supplement_serve_return_statistics_and_rankings",
+      "required_review": [
+        "source_access_and_pinned_revision",
+        "current_terms_and_license_scope",
+        "paid_prize_pool_and_commercial_use",
+        "local_caching_and_retention",
+        "raw_and_derived_data_redistribution",
+        "model_and_report_publication"
+      ],
+      "rights_holder_request": {
+        "status": "not_evidenced",
+        "owner_action_required": true,
+        "sent_by_tooling": false
+      },
+      "gates": {
+        "source_access_and_pinned_revision": {
+          "status": "blocked_external",
+          "last_checked_on": "2026-11-27"
+        },
+        "current_terms_and_license_scope": {
+          "status": "blocked",
+          "blocked_by": [
+            "source_access_and_pinned_revision"
+          ]
+        },
+        "rights_holder_permission": {
+          "status": "blocked_external",
+          "blocked_by": [
+            "current_terms_and_license_scope"
+          ]
+        }
+      },
+      "retrieval": {
+        "revision_strategy": "explicit_reviewed_commit_only",
+        "match_file_template": "atp_matches_{season}.csv",
+        "player_file": "atp_players.csv",
+        "ranking_file_templates": [
+          "atp_rankings_{decade}s.csv",
+          "atp_rankings_current.csv"
+        ]
+      },
+      "excluded_match_files": [
+        "qual_chall",
+        "futures",
+        "doubles"
+      ],
+      "adding_requires": "new_policy_version_with_multi_source_provenance_and_gates"
+    }
+  ],
+  "reevaluation": {
+    "status": "planned_not_scheduled",
+    "decided_by": "project_owner",
+    "decided_on": "2026-12-10",
+    "candidates": [
+      "matchstat_tennis_api",
+      "oncourt",
+      "balldontlie_atp",
+      "tennis_data_co_uk",
+      "jeff_sackmann_tennis_atp"
+    ],
+    "triggers": [
+      "written_vendor_terms_received",
+      "wikipedia_coverage_audit_gaps",
+      "sackmann_access_and_permission_cleared"
+    ],
+    "owner_action_required": true,
+    "sent_by_tooling": false,
+    "training_start_2007_option": "owner_accepted_if_needed_not_adopted"
   },
   "permissions": {
     "status": "blocked_source_and_permission_review",
@@ -92,19 +205,14 @@
     },
     "private_cache_is_not_permission": true,
     "confidential_evidence_location": "external_private_storage",
+    "basis": "public_licence_grant_not_yet_supported_by_evaluate_gates",
     "required_review": [
-      "source_access_and_pinned_revision",
-      "current_terms_and_license_scope",
-      "paid_prize_pool_and_commercial_use",
-      "local_caching_and_retention",
-      "raw_and_derived_data_redistribution",
+      "pinned_snapshot_and_licence_evidence",
+      "sharealike_scope_for_shared_models_and_reports",
+      "bulk_retrieval_etiquette",
+      "evaluate_gates_extension_for_non_github_source",
       "model_and_report_publication"
     ],
-    "rights_holder_request": {
-      "status": "not_evidenced",
-      "owner_action_required": true,
-      "sent_by_tooling": false
-    },
     "permitted_without_source_permission": [
       "synthetic_fixture_development",
       "read_only_public_access_recheck"
@@ -112,25 +220,28 @@
   },
   "gates": {
     "source_access_and_pinned_revision": {
-      "status": "blocked_external",
-      "last_checked_on": "2026-11-27"
+      "status": "not_started"
     },
     "current_terms_and_license_scope": {
-      "status": "blocked",
+      "status": "reviewed_pending_snapshot",
+      "reviewed_on": "2026-12-10",
       "blocked_by": [
         "source_access_and_pinned_revision"
       ]
     },
-    "rights_holder_permission": {
-      "status": "blocked_external",
+    "use_permission": {
+      "status": "blocked_evaluator_extension_required",
       "blocked_by": [
         "current_terms_and_license_scope"
       ]
     },
+    "predeclared_revision": {
+      "status": "open_before_model_development"
+    },
     "coverage_quality_audit": {
       "status": "not_started",
       "blocked_by": [
-        "rights_holder_permission"
+        "use_permission"
       ]
     },
     "evaluation_splits": {
@@ -144,12 +255,19 @@
     },
     "policy_consistency": {
       "status": "complete",
-      "completed_on": "2026-11-27"
+      "completed_on": "2026-12-10"
     },
     "real_data_ingestion_notice": {
       "status": "blocked",
       "real_data_retrieval_allowed": false
     }
+  },
+  "predeclared_revision": {
+    "status": "open_before_model_development",
+    "serve_return_statistics": "unavailable_from_selected_source",
+    "rankings": "unavailable_from_selected_source",
+    "match_timing": "undecided_undated_matches_quarantined",
+    "multi_source_provenance": "required_before_adding_a_second_source"
   },
   "coverage": {
     "cohort": "ATP men's tour-level singles",
@@ -163,8 +281,9 @@
     "date_precision": null,
     "feature_cutoff_policy": "prior_event_until_timing_verified",
     "historical_availability": "not_proven_by_current_snapshot",
-    "excluded_match_files": [
-      "qual_chall",
+    "excluded_scopes": [
+      "qualifying",
+      "challenger",
       "futures",
       "doubles"
     ]
@@ -195,13 +314,8 @@
   "retrieval": {
     "implemented": false,
     "requires_permission_preflight": true,
-    "revision_strategy": "explicit_reviewed_commit_only",
-    "match_file_template": "atp_matches_{season}.csv",
-    "player_file": "atp_players.csv",
-    "ranking_file_templates": [
-      "atp_rankings_{decade}s.csv",
-      "atp_rankings_current.csv"
-    ],
+    "revision_strategy": "dated_dump_or_snapshot_with_oldid_set",
+    "bulk_channel": "unchosen_dumps_or_enterprise_snapshot",
     "manifest_required_fields": [
       "source_revision",
       "policy_version",
@@ -247,6 +361,26 @@
     {
       "id": "commercial_api",
       "status": "not_approved",
+      "automated_ingestion_allowed": false
+    },
+    {
+      "id": "matchstat_tennis_api",
+      "status": "candidate_pending_written_terms",
+      "automated_ingestion_allowed": false
+    },
+    {
+      "id": "oncourt",
+      "status": "candidate_pending_written_terms",
+      "automated_ingestion_allowed": false
+    },
+    {
+      "id": "balldontlie_atp",
+      "status": "candidate_pending_coverage_confirmation",
+      "automated_ingestion_allowed": false
+    },
+    {
+      "id": "tennis_data_co_uk",
+      "status": "candidate_pending_written_permission",
       "automated_ingestion_allowed": false
     }
   ]

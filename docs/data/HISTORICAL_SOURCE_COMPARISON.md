@@ -1,7 +1,7 @@
 # Historical ATP Source Comparison (issue #62)
 
 Reviewed: **2026-12-10**. Scope: [issue #62](https://github.com/chambsnoah/Tennis-Prediction/issues/62), a follow-up to [#49](https://github.com/chambsnoah/Tennis-Prediction/issues/49).
-This is project research, **not legal advice and not a policy decision**. The selected source is still JeffSackmann/tennis_atp, as recorded in policy `2026-11-27.1` ([`historical_source_policy.json`](historical_source_policy.json), [`HISTORICAL_SOURCE_POLICY.md`](HISTORICAL_SOURCE_POLICY.md)). Nothing here changes that record, approves a source or unblocks [#10](https://github.com/chambsnoah/Tennis-Prediction/issues/10). A switch needs the owner's decision, recorded as a new policy version (#62 criterion 3).
+This is project research, **not legal advice**. The owner's decision on 2026-12-10 is recorded as policy `2026-12-10.1` ([`historical_source_policy.json`](historical_source_policy.json), [`HISTORICAL_SOURCE_POLICY.md`](HISTORICAL_SOURCE_POLICY.md)): English Wikipedia is the selected source, Sackmann is deferred as a later addition, and the choice will be re-evaluated later. That record approves no source; #10 stays blocked.
 
 ## Method
 
@@ -48,9 +48,28 @@ Self-logging builds history only from 2026, which is the shadow season. It canno
 
 Results are facts, and a person who watches or reads a result and writes it down by hand may not be bound by a site's terms at all. Whether that holds for this use is a legal question this review does not answer.
 
-## Recommendation (awaiting the owner's decision)
+## Second review: paid providers, databases and websites
 
-This is a recommendation only. The owner decides under #62 criterion 3, and the decision must be recorded as a new policy version, including a decision to keep waiting on Sackmann.
+The owner asked for a wider search after the first comparison and said a training start of 2007, or earlier, would be acceptable. The same reading rules applied: terms, pricing, documentation and catalogue pages only, no sign-ups and no data. Pages were read on 2026-12-10 in a browser when automated reading was refused.
+
+| Source | Stated coverage | Fields | Price | Terms for this use | Keep data after cancelling |
+| --- | --- | --- | --- | --- | --- |
+| Matchstat Tennis API (RapidAPI, tennis-api.com) | Match records from 1930; match statistics from 2003; point-by-point and odds from 2010 [E35] | Rounds, serve/return and break-point statistics, surface, ranking history; match vs tournament date unknown [E35, E36] | $0-$99 per month [E35] | Unknown: the listing's terms link opens a homepage with no terms; no data licence or provenance published [E36] | Unknown |
+| OnCourt (paid database file) | ATP main draws from 1990, Challengers from 1998 [E37] | Aces, double faults, first-serve %, points won, current ranking, odds; match dates unknown [E37] | €48.95 a year or €88.95 lifetime [E37] | Unknown: no licence or terms published; upstream sources not stated [E37] | Unknown |
+| BALLDONTLIE ATP | Not stated; *(secondary)* may start in 2025 [E38] | Scheduled time, round, set scores, duration; serve and return statistics on the top tier [E38] | $0-$299.99 per month [E38] | Commercial and lawful gambling use allowed; model training and backtesting expressly allowed [E39] | Allowed, including derived models [E39] |
+| tennis-data.co.uk | ATP 2000-2026; match dates from 2003, tournament start dates before [E40] | Round, surface, court, entry ranking and points at tournament start, set scores, odds; no serve/return statistics [E40] | Free | Private individuals only; excludes commercial and AI or data-training products [E40] | Not stated |
+| API-Tennis, Goalserve, Enetpulse, TheSportsDB, Data Sports Group, SportsDataIO | Depth unknown or not public [E41] | Varies | $40-$1,200 or by quote [E41] | Silent or not public [E41] | Unknown |
+| Stats Perform | No public ATP historical product [E41] | Unknown | Not public | Unknown | Unknown |
+| BigDataBall | ATP season files, 2024 and 2025 seen [E42] | Match statistics and odds [E42] | $30 a season [E42] | Personal, non-commercial use only [E42] | Not stated |
+| Tennis Explorer, Tennis24, Tennis Temple, CoreTennis | Not reviewed | Not reviewed | Free websites | Personal use only, or scraping and commercial use barred [E43] | n/a |
+| Wimbledon, Roland-Garros, US Open | Not reviewed | Not reviewed | Free websites | Commercial use and automated extraction barred [E44] | n/a |
+| Open-data portals (Kaggle, Mendeley, DataHub, Zenodo, Wolfram, TML, Hugging Face) | Various | Various | Free | Each traces to tennis-data.co.uk, ATP-site scraping or Sackmann, or states no source [E45] | n/a |
+
+No source combines 2007-2025 match statistics with published terms that allow a paid prize pool and keeping the data. Matchstat and OnCourt have the history but publish no licence; written terms from each vendor would settle it. BALLDONTLIE publishes the clearest terms but may lack the history. Asking vendors for terms is a step for the owner.
+
+## Recommendation (first review)
+
+This was the recommendation before the owner's decision. The decision itself is recorded in policy `2026-12-10.1`.
 
 1. **No single reviewed source covers 2000-2025 with the fields the model track uses.** Wikipedia (A) is the only candidate whose reviewed terms allow commercial use, caching and redistribution without a wagering restriction and which shows season pages for every year 2000-2025. Its draws lack per-match dates, rankings and serve/return statistics. Without match dates the current evaluation path quarantines every match. Sportradar (E) has the statistics but only a rolling three-season window and needs written approval for betting-type use. Wikidata (B) documents no match-level results, and its match-level coverage is unknown. The RapidAPI hosts (C) could not be found, and tennis-data.co.uk (D) could not be read.
 2. **Adopting Wikipedia would require a predeclared revision.** The season splits can stay as frozen. The feature scope would change: serve/return statistics would be dropped, and rankings would be dropped or taken from a separately approved source. Taking them from a second source needs more than a Wikipedia extension of `evaluate_gates`. `EvaluationDataset` requires every record's provenance to name the single dataset source, and `require_data_permission` checks only the policy's one selected source. Both would have to accept and gate each approved source before a two-source dataset could be evaluated. That change, the inclusion rules for draw articles and the treatment of retirements and walkovers would have to be declared in the new policy version before any model development or holdout evaluation. Per-tournament completeness is unknown until an approved coverage audit measures it. The revision would also have to settle match timing: either find a permitted source of match dates, or declare a change to the evaluation path that orders undated matches safely without inventing timestamps. Until then `prepare()` keeps quarantining them as `unknown_match_time`.
@@ -63,6 +82,15 @@ This is a recommendation only. The owner decides under #62 criterion 3, and the 
 - If switching, extend `evaluate_gates` for a non-GitHub source before any retrieval. Today it accepts README and licence evidence only from a GitHub repository at a 40-character commit, so a Wikipedia source stays blocked whatever is recorded. The extension needs a pinned-evidence form for a dump date or `oldid` set and a licence-based grant in place of a rights-holder approval. It belongs in the same change as the new policy version.
 - Get legal advice on ShareAlike for models, aggregates and published reports if any of them will be shared.
 - Read the Wikimedia Enterprise terms before choosing it over the public dumps. Only its pricing page was reviewed here [E9].
+
+## Owner decision (2026-12-10)
+
+The owner chose English Wikipedia for now and asked to re-evaluate later. Policy `2026-12-10.1` records:
+
+- Wikipedia as the selected source, pending a pinned snapshot, licence evidence, an evaluator extension and the open predeclared revision.
+- Sackmann as a deferred later addition, with its gates unchanged.
+- The re-evaluation candidates (Matchstat, OnCourt, BALLDONTLIE, tennis-data.co.uk, Sackmann) and their triggers.
+- That a 2007 training start would be acceptable if needed. It is not adopted, so the frozen splits are unchanged.
 
 ## Gate check for a newly chosen source (#62 criterion 4)
 
@@ -112,3 +140,14 @@ No new policy version was recorded and no source was approved.
 | E32 | https://www.sofascore.com/terms-and-conditions (clause text absent) ; https://torneo.com/terms-of-service | Partly loaded |
 | E33 | https://www.bbc.co.uk/usingthebbc/terms (refused) ; https://zuva.ai/blog/llm-breach-of-terms-of-use/ | *(secondary)* |
 | E34 | https://datahub.io/core/atp-world-tour-tennis-data | Loaded (metadata only) |
+| E35 | https://rapidapi.com/jjrm365-kIFr3Nx_odV/api/tennis-api-atp-wta-itf (details and pricing) ; https://docs.tennis-api.com ; https://tennisapidoc.matchstat.com | Rendered in a browser; docs loaded |
+| E36 | https://sportsapi365.com (terms link target) ; https://sportsapi365.com/terms | Homepage loaded with no terms; /terms HTTP 404 |
+| E37 | https://www.oncourt.info/ ; https://www.oncourt.info/order.html ; https://www.oncourt.info/tennis_provider.html ; https://www.oncourt.info/download.html | Loaded; no licence page found |
+| E38 | https://atp.balldontlie.io ; https://balldontlie.io/openapi/atp.yml ; https://balldontlie.io | Loaded; history depth *(secondary)* from a third-party site |
+| E39 | https://balldontlie.io/terms.html | Loaded |
+| E40 | http://www.tennis-data.co.uk/notes.txt ; http://www.tennis-data.co.uk/data.php ; http://www.tennis-data.co.uk/disclaimer.php | Loaded in a browser (HTTP 403 to automated reading) |
+| E41 | https://api-tennis.com/terms-of-use ; https://goalserve.com/en/terms-and-conditions ; https://enetpulse.com/terms-of-use-2/ ; https://thesportsdb.com/pricing ; https://datasportsgroup.com/coverage/tennis/ ; https://sportsdata.io/tennis-api ; https://statsperform.com/products/official-wta-data-streaming/ | Loaded, except TheSportsDB terms (HTTP 502) and Stats Perform (HTTP 403) |
+| E42 | https://www.bigdataball.com/datasets/tennis/atp/2025 ; https://www.bigdataball.com/tos/ | Loaded |
+| E43 | https://www.tennisexplorer.com/terms-of-use/ ; https://www.livesport.eu/terms/tennis24_com ; https://en.tennistemple.com/about/terms ; https://www.coretennis.net/majic/pageServer/0d01000015/en/Legal-notice.html | Loaded (Tennis Temple in a browser) |
+| E44 | https://www.wimbledon.com/en_GB/terms_of_use ; https://www.rolandgarros.com/en-us/page/legal-notice-roland-garros ; https://www.usopen.org/en_US/about/terms.html | Loaded in a browser |
+| E45 | Catalogue pages: Mendeley Data `62grx4j7r4`, Zenodo record `10108666`, Wolfram Data Repository "ATP-Tennis-Singles-Matches", GitHub `Tennismylife/TML-Database`, Kaggle "ATP Tennis 2000-2026 Daily update" | Loaded (metadata only) |

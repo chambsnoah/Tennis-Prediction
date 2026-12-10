@@ -1,10 +1,36 @@
 # Historical ATP Source Policy
 
-Initial review: **2026-10-07**. Source selection/access update: **2026-10-20**. Access re-check and gate record: **2026-11-27**, policy **2026-11-27.1**. Scope: [issue #9](https://github.com/chambsnoah/Tennis-Prediction/issues/9) and [#49](https://github.com/chambsnoah/Tennis-Prediction/issues/49); future ingestion: [#10](https://github.com/chambsnoah/Tennis-Prediction/issues/10).
+Initial review: **2026-10-07**. Source selection/access update: **2026-10-20**. Access re-check and gate record: **2026-11-27**. Owner source decision: **2026-12-10**, policy **2026-12-10.1**. Scope: [issue #9](https://github.com/chambsnoah/Tennis-Prediction/issues/9), [#49](https://github.com/chambsnoah/Tennis-Prediction/issues/49) and [#62](https://github.com/chambsnoah/Tennis-Prediction/issues/62); future ingestion: [#10](https://github.com/chambsnoah/Tennis-Prediction/issues/10).
 This is source research and project policy, **not legal advice or permission approval**.
 Machine-readable companion: [`historical_source_policy.json`](historical_source_policy.json). Both files carry the same policy version, and its `history` lists every version. `tennis_api.source_policy.evaluate_gates` derives restricted-action permission from that record's evidence alone; offline tests check that both files agree and that no selection or free-access claim unlocks a gate.
 
-## Decision And Evidence Status
+## Owner Decision: 2026-12-10 (policy 2026-12-10.1)
+
+After the [source comparison](HISTORICAL_SOURCE_COMPARISON.md) for #62, the project owner chose to "just go with wikipedia for now and reevaluate later". This version records that decision:
+
+- **Selected source:** English Wikipedia ATP tour-level singles draw articles (`wikipedia_en_atp_singles_draws`), licensed CC BY-SA 4.0 under the Wikimedia Terms of Use. The licence and terms pages were reviewed on 2026-12-10; their verification at a pinned snapshot is still pending. No dump, snapshot or article has been fetched.
+- **Deferred source:** JeffSackmann/tennis_atp moves to `deferred_sources` as a later addition for serve/return statistics and rankings. Its record, access checks and gates below are unchanged and still blocked. Adding it back needs a new policy version, plus provenance and permission checks that handle more than one source.
+- **Re-evaluation, noted for later:** the owner will revisit the choice. Candidates are the Matchstat Tennis API, OnCourt (both pending written vendor terms), BALLDONTLIE ATP (pending confirmation of its history depth), tennis-data.co.uk (pending written permission) and Sackmann. Asking vendors is a step for the owner; repository tooling sent nothing. The owner said a 2007 training start would be acceptable if a source needs it; it is **not adopted**, and the frozen splits are unchanged.
+- **Predeclared revision, still open:** the selected source has no per-match dates, rankings or serve/return statistics. Before any model development, a further policy version must declare the feature scope without those fields and how undated matches are timed. Until then the harness quarantines undated matches as `unknown_match_time`.
+- **Nothing is approved.** `automated_ingestion`, `publication` and `paid_prize_pool_use` stay false. `evaluate_gates` blocks the Wikipedia source because it accepts pinned evidence only from a GitHub repository and permission only as a rights-holder approval. Extending it for a dump or snapshot and a public licence grant belongs with the version that records the pinned snapshot.
+
+| Gate | Status on 2026-12-10 | Unblocks when |
+| --- | --- | --- |
+| `source_access_and_pinned_revision` | Not started: no dump, snapshot or `oldid` set recorded. | A dated dump or snapshot is chosen and recorded with the `oldid` of each draw article. |
+| `current_terms_and_license_scope` | Licence and terms reviewed 2026-12-10; pending at the pinned snapshot. | The licence notice is recorded at the pinned snapshot. |
+| `use_permission` | Blocked: `evaluate_gates` cannot yet accept a public licence grant. | The evaluator is extended for this source in the same policy version that records the snapshot. |
+| `predeclared_revision` | Open: feature scope and match timing are undecided. | A policy version declares them before model development. |
+| `coverage_quality_audit` | Not started. | Use is permitted; then measure tournaments, draws, scores and gaps per season. |
+| `evaluation_splits` | Preserved: 2000-2022 / 2023-2024 / 2025 / 2026 shadow. | Unchanged. |
+| `workbook_privacy_audit` | Not started; needs an authorized private audit. | Separately authorized; synthetic-only fixtures meanwhile. |
+| `policy_consistency` | Complete: this Markdown and the JSON agree, enforced by tests. | Kept current on each policy version. |
+| `real_data_ingestion_notice` | Blocked: #10 real-data retrieval may **not** proceed. | Every gate above is satisfied. |
+
+ShareAlike applies only when adapted material is Shared. Get legal advice before sharing any model, aggregate or report built from this source.
+
+## Deferred Source: JeffSackmann/tennis_atp
+
+The sections below record the Sackmann decision history and gates. They are kept as written for the deferred record and no longer describe the selected source.
 
 - The project owner selected **JeffSackmann/tennis_atp** for multi-year ATP singles on **2026-10-20**. This replaces the provisional candidate decision, not the access, verified version/license, quality review, or required use-case permission gates. Selecting a source is not rights-holder approval.
 - **Exact latest commit SHA: unavailable; record `null`, not a fabricated pin.** GitHub repository metadata and commit endpoints returned HTTP 404 on 2026-10-20 and again on 2026-11-27 [S1].
@@ -61,6 +87,8 @@ redistribution. Keep the correspondence in restricted storage outside this
 repository. Record only an opaque `restricted:` evidence reference with grant
 date, scope, source revision and expiry. Repository tooling has sent no request.
 The policy records `rights_holder_request.status = "not_evidenced"`.
+
+Sackmann gates (now in `deferred_sources`, unchanged):
 
 | Gate | Status on 2026-11-27 | Unblocks when |
 | --- | --- | --- |
@@ -134,10 +162,12 @@ These are **proposed project boundaries**, not measured upstream coverage or exi
 | Frozen holdout | 2025 | Freeze eligible cohort and snapshot/digest before model selection; never tune on its outcomes. |
 | Shadow only | 2026 | Separate monitoring cohort; only post-approval predictions recorded before outcomes, not retrospective predictions of already played matches. |
 
-Target scope is ATP tour-level singles, 2000-2025, with event inclusion rules explicit; qualifying/Challenger/Futures/doubles files are **excluded** (`excluded_match_files`), and adding any of them needs a new versioned policy decision. Measured coverage is **unknown**, including 2025 completeness. If approval/measurement reveals gaps, report them and predeclare any revised cohort before modeling; never replace the holdout opportunistically. Existing 2023/2024 prediction outputs are regression fixtures, not historical training truth (#10).
+Target scope is ATP tour-level singles, 2000-2025, with event inclusion rules explicit; qualifying/Challenger/Futures/doubles files are **excluded** (`excluded_scopes`; Sackmann's file names stay in its deferred `excluded_match_files`), and adding any of them needs a new versioned policy decision. Measured coverage is **unknown**, including 2025 completeness. If approval/measurement reveals gaps, report them and predeclare any revised cohort before modeling; never replace the holdout opportunistically. Existing 2023/2024 prediction outputs are regression fixtures, not historical training truth (#10).
 Assign whole events by event-start season to keep year-crossing tournaments in one partition; quarantine ambiguous boundary records. Exclude shadow predictions from development and frozen evaluation.
 
 ## Future #10 Retrieval And Privacy
+
+The commit-SHA steps below apply to the deferred Sackmann source. For the selected Wikipedia source, a future version records a dated dump or snapshot and the `oldid` of each article, keeps the wikitext, and uses the same manifest fields.
 
 - No retrieval now. Once gates are cleared, resolve an accessible approved source to a **full 40-character commit SHA**, fetch its README/license at that SHA, review changes, and use an explicit file allowlist at immutable URLs, never `master`/`main` during reproducible runs. A fork is not an automatic approved replacement or evidence of upstream's latest revision.
 - Proposed manifest: source/revision, pinned URL/path, Git blob identifier, retrieved UTC time, byte length, SHA-256 of raw bytes, license URL/evidence digest, policy reference/version, permission evidence reference and scope/expiry. Keep observed file/header/schema/row counts, season/field missingness and temporal-precision audit separate from advertised/planned coverage.

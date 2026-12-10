@@ -38,6 +38,7 @@ def _verified(policy: dict[str, Any], actions: list[str]) -> dict[str, Any]:
     verified = copy.deepcopy(policy)
     source = verified["source"]
     source.update(
+        repository=REPO,
         access_status="verified_at_pinned_revision",
         revision=SYNTHETIC_SHA,
         terms_verified=True,
@@ -78,6 +79,8 @@ def test_committed_policy_unlocks_nothing_and_declares_nothing_extra(committed):
         assert "source_access_not_verified" in decision.unmet
         assert "no_full_immutable_revision" in decision.unmet
         assert "no_valid_rights_holder_approval" in decision.unmet
+        # The selected Wikipedia source has no GitHub repository to pin evidence in.
+        assert {"readme_not_pinned", "license_not_pinned"} <= set(decision.unmet)
     assert declared_actions_exceed_evidence(committed, AS_OF) == ()
 
 
