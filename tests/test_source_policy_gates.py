@@ -55,6 +55,7 @@ def _verified(policy: dict[str, Any], actions: list[str]) -> dict[str, Any]:
     verified["permissions"]["approvals"] = [
         {
             "grantor": "rights_holder",
+            "source_id": verified["source"]["id"],
             "actions": actions,
             "source_revision": SYNTHETIC_SHA,
             "evidence_reference": "restricted:synthetic-approval-001",
@@ -214,6 +215,8 @@ def test_unparseable_repository_blocks_both_pins(committed, repository):
         ("expires_on", "2026-11-26"),
         ("expires_on", "not-a-date"),
         ("actions", "automated_ingestion"),
+        ("source_id", None),
+        ("source_id", "some_other_source"),
     ],
 )
 def test_approval_must_be_current_scoped_and_restricted(committed, field, value):
@@ -229,6 +232,79 @@ def test_open_ended_approval_is_allowed_only_from_its_grant_date(committed):
     policy["permissions"]["approvals"][0]["expires_on"] = None
     assert _allowed(policy, date(2026, 11, 21)) == {"publication"}
     assert _allowed(policy, date(2026, 11, 20)) == set()
+
+
+NEW_SOURCE_IDS = [
+    "wikipedia_atp_draws",
+    "rapidapi_tennis_live_data",
+    "prospective_self_log",
+    "unknown_source",
+]
+
+
+@pytest.mark.parametrize("source_id", NEW_SOURCE_IDS)
+def test_a_newly_chosen_source_is_blocked_until_its_own_evidence_is_recorded(
+    committed, source_id
+):
+    """Issue #62: choosing another source, even by the owner, unlocks nothing."""
+    policy = copy.deepcopy(committed)
+    policy["source"] = {
+        "id": source_id,
+        "selection": "selected_by_owner",
+        "selected_by": "project_owner",
+        "cost": {"status": "free_for_anyone"},
+        "terms_url": "https://example.invalid/terms",
+    }
+    policy["permissions"]["allowed_actions"] = dict.fromkeys(RESTRICTED_ACTIONS, True)
+    for decision in evaluate_gates(policy, AS_OF).values():
+        assert not decision.allowed
+        assert set(decision.unmet) == {
+            "source_access_not_verified",
+            "no_full_immutable_revision",
+            "terms_not_verified",
+            "license_not_recorded",
+            "readme_not_pinned",
+            "license_not_pinned",
+            "no_valid_rights_holder_approval",
+        }
+    assert set(declared_actions_exceed_evidence(policy, AS_OF)) == set(RESTRICTED_ACTIONS)
+
+
+@pytest.mark.parametrize("source_id", NEW_SOURCE_IDS)
+def test_another_sources_approval_never_carries_over(committed, source_id):
+    """A new source with its own pinned evidence still needs its own approval.
+
+    The synthetic replacement is a repository at the same revision, as a fork
+    would be, so only the approval's source id tells the two apart.
+    """
+    policy = _verified(committed, list(RESTRICTED_ACTIONS))
+    other = "https://github.com/someone/fork"
+    policy["source"].update(
+        id=source_id,
+        repository=other,
+        readme_evidence={
+            "url": f"{other}/blob/{SYNTHETIC_SHA}/README.md",
+            "retrieved_on": "2026-11-20",
+        },
+        license_evidence={
+            "url": f"{other}/blob/{SYNTHETIC_SHA}/LICENSE",
+            "retrieved_on": "2026-11-20",
+        },
+    )
+    for decision in evaluate_gates(policy, AS_OF).values():
+        assert not decision.allowed
+        assert decision.unmet == ("no_valid_rights_holder_approval",)
+    policy["permissions"]["approvals"][0]["source_id"] = source_id
+    assert _allowed(policy) == set(RESTRICTED_ACTIONS)
+
+
+@pytest.mark.parametrize("source_id", [None, "", "   ", 7])
+def test_a_source_without_an_id_matches_no_approval(committed, source_id):
+    policy = _verified(committed, ["automated_ingestion"])
+    policy["source"]["id"] = source_id
+    policy["permissions"]["approvals"][0]["source_id"] = source_id
+    unmet = evaluate_gates(policy, AS_OF)["automated_ingestion"].unmet
+    assert unmet == ("no_valid_rights_holder_approval",)
 
 
 @pytest.mark.parametrize("broken", [{}, {"source": []}, {"permissions": {"approvals": "all"}}])
