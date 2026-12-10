@@ -146,7 +146,11 @@ def _source_unmet(source: Mapping[str, Any]) -> list[str]:
 
 
 def _valid_approval(
-    approval: object, action: str, revision: str | None, as_of: date
+    approval: object,
+    action: str,
+    source_id: str | None,
+    revision: str | None,
+    as_of: date,
 ) -> bool:
     if not isinstance(approval, Mapping):
         return False
@@ -157,6 +161,8 @@ def _valid_approval(
     evidence = _text(approval.get("evidence_reference"))
     return (
         approval.get("grantor") == _RIGHTS_HOLDER
+        and source_id is not None
+        and approval.get("source_id") == source_id
         and isinstance(actions, list)
         and action in actions
         and revision is not None
@@ -175,9 +181,11 @@ def evaluate_gates(policy: Mapping[str, Any], as_of: date) -> dict[str, GateDeci
 
     Each action needs verified access at a full 40-character revision, verified
     terms with a recorded license, README and license evidence pinned to that
-    revision, and an unexpired rights-holder approval naming the action and the
-    revision, with its evidence held in restricted storage. Anything else,
-    including selection, cost or declared flags, leaves the action blocked.
+    revision, and an unexpired rights-holder approval naming the source id, the
+    action and the revision, with its evidence held in restricted storage. An
+    approval recorded for another source never carries over, even at the same
+    revision (a fork shares its upstream's commits). Anything else, including
+    selection, cost or declared flags, leaves the action blocked.
     """
     source = policy.get("source")
     permissions = policy.get("permissions")
@@ -186,10 +194,11 @@ def evaluate_gates(policy: Mapping[str, Any], as_of: date) -> dict[str, GateDeci
     approvals = approvals if isinstance(approvals, list) else []
     source_unmet = _source_unmet(source)
     revision = _text(source.get("revision")) if not source_unmet else None
+    source_id = _text(source.get("id"))
     decisions: dict[str, GateDecision] = {}
     for action in RESTRICTED_ACTIONS:
         unmet = list(source_unmet)
-        if not any(_valid_approval(item, action, revision, as_of) for item in approvals):
+        if not any(_valid_approval(item, action, source_id, revision, as_of) for item in approvals):
             unmet.append("no_valid_rights_holder_approval")
         decisions[action] = GateDecision(action, not unmet, tuple(unmet))
     return decisions

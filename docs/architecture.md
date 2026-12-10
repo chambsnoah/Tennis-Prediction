@@ -286,8 +286,10 @@ a future retrieval preflight should call. It allows `automated_ingestion`,
 at a full 40-character revision and verified terms with a recorded license. It also
 needs README and license evidence whose URL path names the selected repository,
 that revision and the file (a revision in a query or fragment does not count). It
-also needs an unexpired rights-holder approval that names the action and revision
-and cites a `restricted:<id>` evidence reference with a nonblank identifier. Owner selection, free-access announcements and
+also needs an unexpired rights-holder approval that names the source id, the action
+and the revision and cites a `restricted:<id>` evidence reference with a nonblank
+identifier. An approval recorded for one source never carries over to a newly chosen
+source, even a fork at the same revision. Owner selection, free-access announcements and
 the declared `allowed_actions` flags are ignored as evidence;
 `declared_actions_exceed_evidence` names any declared flag the evidence does not
 back. It validates declarations and performs no network access.
