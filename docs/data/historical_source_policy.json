@@ -1,6 +1,6 @@
 {
   "schema_version": 3,
-  "policy_version": "2026-12-10.1",
+  "policy_version": "2026-12-10.2",
   "reviewed_on": "2026-12-10",
   "issues": [
     9,
@@ -27,6 +27,11 @@
       "policy_version": "2026-12-10.1",
       "issue": 62,
       "change": "owner_selected_english_wikipedia_interim_source_sackmann_deferred"
+    },
+    {
+      "policy_version": "2026-12-10.2",
+      "issue": 62,
+      "change": "owner_reevaluation_noted_with_candidates"
     }
   ],
   "decision": {
@@ -39,6 +44,28 @@
     "split_revision": "none_splits_unchanged",
     "feature_scope_revision": "results_only",
     "match_timing_revision": "event_start_date_then_round"
+  },
+  "reevaluation": {
+    "status": "planned_not_scheduled",
+    "decided_by": "project_owner",
+    "decided_on": "2026-12-10",
+    "owner_instruction": "ill just go with wikipedia for now and reevaluate later",
+    "candidates": [
+      "matchstat_tennis_api",
+      "oncourt",
+      "balldontlie_atp",
+      "tennis_data_co_uk",
+      "jeff_sackmann_tennis_atp"
+    ],
+    "triggers": [
+      "written_vendor_terms_received",
+      "wikipedia_coverage_audit_gaps",
+      "sackmann_access_and_permission_cleared"
+    ],
+    "owner_action_required": true,
+    "sent_by_tooling": false,
+    "training_start_2007_option": "owner_accepted_if_needed_not_adopted",
+    "basis": "docs/data/HISTORICAL_SOURCE_COMPARISON.md"
   },
   "source": {
     "id": "enwiki_atp_singles_draws",
@@ -319,12 +346,31 @@
     {
       "id": "tennis_data_co_uk",
       "status": "not_approved",
-      "automated_ingestion_allowed": false
+      "automated_ingestion_allowed": false,
+      "reevaluation": "pending_written_permission"
     },
     {
       "id": "sportradar_tennis_api",
       "status": "not_approved",
       "automated_ingestion_allowed": false
+    },
+    {
+      "id": "matchstat_tennis_api",
+      "status": "not_approved",
+      "automated_ingestion_allowed": false,
+      "reevaluation": "pending_written_terms"
+    },
+    {
+      "id": "oncourt",
+      "status": "not_approved",
+      "automated_ingestion_allowed": false,
+      "reevaluation": "pending_written_terms"
+    },
+    {
+      "id": "balldontlie_atp",
+      "status": "not_approved",
+      "automated_ingestion_allowed": false,
+      "reevaluation": "pending_history_depth_confirmation"
     }
   ],
   "deferred_sources": [
