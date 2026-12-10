@@ -26,7 +26,7 @@ def deferred(policy):
 
 def test_owner_decision_selects_wikipedia_and_defers_sackmann(policy):
     assert policy["schema_version"] == 3
-    assert policy["policy_version"] == "2026-12-10.1"
+    assert policy["policy_version"] == "2026-12-10.2"
     assert policy["reviewed_on"] == "2026-12-10"
     decision = policy["decision"]
     assert decision["decided_by"] == "project_owner"
@@ -221,7 +221,9 @@ def test_alternative_sources_are_not_silent_fallbacks(policy, source_id):
 def test_policy_versions_are_recorded_in_order(policy):
     history = policy["history"]
     versions = [entry["policy_version"] for entry in history]
-    assert versions == ["2026-10-07.1", "2026-10-20.1", "2026-11-27.1", "2026-12-10.1"]
+    assert versions == [
+        "2026-10-07.1", "2026-10-20.1", "2026-11-27.1", "2026-12-10.1", "2026-12-10.2",
+    ]
     assert versions == sorted(versions) and len(set(versions)) == len(versions)
     assert versions[-1] == policy["policy_version"]
     assert history[-1]["issue"] == 62
@@ -279,3 +281,20 @@ def test_markdown_matches_the_machine_readable_decisions(policy):
         assert term in privacy_line, term
     for gate in policy["gates"]:
         assert f"`{gate}`" in markdown, gate
+
+
+def test_reevaluation_is_noted_and_approves_nothing(policy):
+    plan = policy["reevaluation"]
+    assert plan["status"] == "planned_not_scheduled"
+    assert plan["decided_by"] == "project_owner"
+    assert plan["owner_action_required"] is True
+    assert plan["sent_by_tooling"] is False
+    assert plan["training_start_2007_option"] == "owner_accepted_if_needed_not_adopted"
+    assert "jeff_sackmann_tennis_atp" in plan["candidates"]
+    assert [d["id"] for d in policy["deferred_sources"]] == ["jeff_sackmann_tennis_atp"]
+    alternatives = {item["id"]: item for item in policy["alternatives"]}
+    for candidate in set(plan["candidates"]) - {"jeff_sackmann_tennis_atp"}:
+        assert alternatives[candidate]["status"] == "not_approved", candidate
+        assert alternatives[candidate]["automated_ingestion_allowed"] is False
+        assert alternatives[candidate]["reevaluation"].startswith("pending_"), candidate
+    assert policy["history"][-1]["change"] == "owner_reevaluation_noted_with_candidates"

@@ -1,6 +1,6 @@
 # Historical ATP Source Policy
 
-Current version: policy **2026-12-10.1**, recorded on **2026-12-10** under [issue #62](https://github.com/chambsnoah/Tennis-Prediction/issues/62). Earlier versions: 2026-10-07.1 and 2026-10-20.1 ([#9](https://github.com/chambsnoah/Tennis-Prediction/issues/9)), 2026-11-27.1 ([#49](https://github.com/chambsnoah/Tennis-Prediction/issues/49)). Future ingestion: [#10](https://github.com/chambsnoah/Tennis-Prediction/issues/10).
+Current version: policy **2026-12-10.2**, recorded on **2026-12-10** under [issue #62](https://github.com/chambsnoah/Tennis-Prediction/issues/62). Earlier versions: 2026-12-10.1 (#62), 2026-10-07.1 and 2026-10-20.1 ([#9](https://github.com/chambsnoah/Tennis-Prediction/issues/9)), 2026-11-27.1 ([#49](https://github.com/chambsnoah/Tennis-Prediction/issues/49)). Future ingestion: [#10](https://github.com/chambsnoah/Tennis-Prediction/issues/10).
 This is source research and project policy, **not legal advice or permission approval**.
 Machine-readable companion: [`historical_source_policy.json`](historical_source_policy.json). Both files carry the same policy version, and its `history` lists every version. `tennis_api.source_policy.evaluate_gates` derives restricted-action permission from that record's evidence alone; offline tests check that both files agree and that no selection or free-access claim unlocks a gate.
 
@@ -31,6 +31,17 @@ The owner's instruction was "lets just use wikipedia for now". The project now s
 | `real_data_ingestion_notice` | Blocked: #10 real-data retrieval may **not** proceed yet. | The dump is pinned and the licence grant is recorded, so `evaluate_gates` allows both ingestion and prize-pool use. |
 
 `evaluate_gates` now understands this source kind. For a `wikimedia_dump` source it needs verified access to one `enwiki-YYYYMMDD` dump, verified terms, a licence listed in its own table whose legal code was read, evidence naming that dump's directory, and a licence grant recorded by the owner for the source id, the dump and the action. The table lists only CC BY-SA 4.0, so a NonCommercial licence can never back a grant. A rights-holder approval does not stand in for a licence grant, and a licence grant does not unlock a GitHub source. With the committed record every action is blocked.
+
+## Re-evaluation Noted: 2026-12-10 (policy 2026-12-10.2)
+
+The owner's instruction was "ill just go with wikipedia for now and reevaluate later". This version records that plan in `reevaluation`; it changes no gate, source or split.
+
+- **Candidates.** The Matchstat Tennis API and OnCourt both claim tour-level history with match statistics, but publish no data licence; they wait on written vendor terms. BALLDONTLIE ATP publishes terms that allow commercial and gambling use, keeping data and model training, but its history depth is unconfirmed. tennis-data.co.uk waits on written permission, because its terms limit use to private individuals. Sackmann stays the deferred source. Evidence: the second review in [`HISTORICAL_SOURCE_COMPARISON.md`](HISTORICAL_SOURCE_COMPARISON.md) (E35 to E45). All of them stay `not_approved`.
+- **Triggers.** Re-evaluate when written vendor terms arrive, when the Wikipedia coverage audit finds gaps, or when Sackmann's access and permission clear.
+- **Owner steps.** Asking vendors for terms is a step for the owner. Ask about paid-entry prize-pool use, keeping a local copy after cancelling, model training and where the data comes from. Repository tooling sent nothing.
+- **Training start.** The owner said a 2007 start would be acceptable if a source needs it. It is not adopted; the splits stay as above.
+
+Any switch or addition still needs its own policy version with evidence and gates.
 
 ## Deferred Source: JeffSackmann/tennis_atp
 
