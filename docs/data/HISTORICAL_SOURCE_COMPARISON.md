@@ -76,10 +76,10 @@ This was the recommendation before the owner's decision. The decision itself is 
 3. **Recommended path.** Keep the Sackmann gates exactly as recorded. If the owner wants a path that does not depend on Sackmann's rights holder, the strongest candidate is English Wikipedia singles draw articles from a dated dump or Enterprise snapshot, with stored wikitext per `oldid`. Pair it with manual prospective logging of 2026 results from Wikipedia current-season pages for the shadow season. Do not use the RapidAPI hosts: their listings are gone and their terms are unknown. Do not use ESPN or Flashscore for automated logging: their terms bar it. Keep Sofascore and BBC Sport out of automated logging too until their terms are verified: Sofascore's main terms could not be read, and the BBC position comes only from secondary sources. Treat tennis-data.co.uk as unresolved until the owner reads its terms directly; the snippets suggest private, non-commercial use only.
 4. **Reasons.** Wikipedia's CC BY-SA 4.0 grant has no NonCommercial condition, which removes the paid-prize-pool question that blocks Sackmann's probable CC BY-NC-SA licence. The remaining open question is whether a shared model or report would be Adapted Material under ShareAlike. Keeping models and reports private avoids that question, because ShareAlike applies only when adapted material is Shared [E3 §3(b)].
 
-### Owner steps before a Wikipedia switch
+### Steps before Wikipedia data can be used
 
-- Decide whether to switch, combine or keep waiting, and record it as a new policy version in both policy files.
-- If switching, extend `evaluate_gates` for a non-GitHub source before any retrieval. Today it accepts README and licence evidence only from a GitHub repository at a 40-character commit, so a Wikipedia source stays blocked whatever is recorded. The extension needs a pinned-evidence form for a dump date or `oldid` set and a licence-based grant in place of a rights-holder approval. It belongs in the same change as the new policy version.
+- Decide whether to switch, combine or keep waiting, and record it as a new policy version in both policy files. Done on 2026-12-10: policy `2026-12-10.1` selects Wikipedia and defers Sackmann.
+- Extend `evaluate_gates` for a non-GitHub source before any retrieval. Today it accepts README and licence evidence only from a GitHub repository at a 40-character commit, so a Wikipedia source stays blocked whatever is recorded. The extension needs a pinned-evidence form for a dump date or `oldid` set and a licence-based grant in place of a rights-holder approval. It belongs in the same change as the new policy version.
 - Get legal advice on ShareAlike for models, aggregates and published reports if any of them will be shared.
 - Read the Wikimedia Enterprise terms before choosing it over the public dumps. Only its pricing page was reviewed here [E9].
 
@@ -100,7 +100,7 @@ The owner chose English Wikipedia for now and asked to re-evaluate later. Policy
 - An approval now has to name the source's `source_id`. Before this change an approval was bound only to a revision, so a fork at the same commit could have reused another source's approval. `test_another_sources_approval_never_carries_over` and `test_a_source_without_an_id_matches_no_approval` cover this.
 - A non-GitHub source cannot pass the pinned-evidence checks at all, so it stays blocked until the evaluator is extended under a new policy version.
 
-No new policy version was recorded and no source was approved.
+Policy `2026-12-10.1` records the owner's selection of Wikipedia but approves no source: every restricted action stays blocked.
 
 ## Evidence register (all read 2026-12-10)
 
