@@ -1,7 +1,7 @@
 # Historical ATP Source Comparison (issue #62)
 
 Reviewed: **2026-12-10**. Scope: [issue #62](https://github.com/chambsnoah/Tennis-Prediction/issues/62), a follow-up to [#49](https://github.com/chambsnoah/Tennis-Prediction/issues/49).
-This is project research, **not legal advice and not a policy decision**. The selected source is still JeffSackmann/tennis_atp, as recorded in policy `2026-11-27.1` ([`historical_source_policy.json`](historical_source_policy.json), [`HISTORICAL_SOURCE_POLICY.md`](HISTORICAL_SOURCE_POLICY.md)). Nothing here changes that record, approves a source or unblocks [#10](https://github.com/chambsnoah/Tennis-Prediction/issues/10). A switch needs the owner's decision, recorded as a new policy version (#62 criterion 3).
+This is project research, **not legal advice and not a policy decision**. When it was written the selected source was JeffSackmann/tennis_atp (policy `2026-11-27.1`). **Decision:** on 2026-12-10 the owner chose English Wikipedia for now and deferred Sackmann, recorded as policy `2026-12-10.1` in [`historical_source_policy.json`](historical_source_policy.json) and [`HISTORICAL_SOURCE_POLICY.md`](HISTORICAL_SOURCE_POLICY.md). The comparison below is unchanged from its 2026-12-10 review.
 
 ## Method
 
@@ -48,7 +48,7 @@ Self-logging builds history only from 2026, which is the shadow season. It canno
 
 Results are facts, and a person who watches or reads a result and writes it down by hand may not be bound by a site's terms at all. Whether that holds for this use is a legal question this review does not answer.
 
-## Recommendation (awaiting the owner's decision)
+## Recommendation (the owner chose Wikipedia on 2026-12-10)
 
 This is a recommendation only. The owner decides under #62 criterion 3, and the decision must be recorded as a new policy version, including a decision to keep waiting on Sackmann.
 
@@ -72,7 +72,7 @@ This is a recommendation only. The owner decides under #62 criterion 3, and the 
 - An approval now has to name the source's `source_id`. Before this change an approval was bound only to a revision, so a fork at the same commit could have reused another source's approval. `test_another_sources_approval_never_carries_over` and `test_a_source_without_an_id_matches_no_approval` cover this.
 - A non-GitHub source cannot pass the pinned-evidence checks at all, so it stays blocked until the evaluator is extended under a new policy version.
 
-No new policy version was recorded and no source was approved.
+This review recorded no policy version and approved no source. Policy `2026-12-10.1` later selected Wikipedia, extended `evaluate_gates` for a pinned Wikimedia dump with a licence grant, and still allows nothing until a dump is pinned and the grant is recorded.
 
 ## Evidence register (all read 2026-12-10)
 

@@ -281,16 +281,32 @@ refresh and adds no provider adapter. Existing legacy API examples in
 the [README](../README.md) do not approve a source for information observations or backtests.
 
 `tennis_api.source_policy.evaluate_gates(policy, as_of)` is the fail-closed check
-a future retrieval preflight should call. It allows `automated_ingestion`,
+a future retrieval preflight should call. Policy 2026-12-10.1 selects English
+Wikipedia draw articles (a `wikimedia_dump` source) and defers JeffSackmann/tennis_atp.
+
+For a GitHub source (the default kind) it allows `automated_ingestion`,
 `publication` or `paid_prize_pool_use` only when the record holds verified access
 at a full 40-character revision and verified terms with a recorded license. It also
 needs README and license evidence whose URL path names the selected repository,
 that revision and the file (a revision in a query or fragment does not count). It
 also needs an unexpired rights-holder approval that names the source id, the action
 and the revision and cites a `restricted:<id>` evidence reference with a nonblank
-identifier. An approval recorded for one source never carries over to a newly chosen
-source, even a fork at the same revision. Owner selection, free-access announcements and
-the declared `allowed_actions` flags are ignored as evidence;
+identifier.
+
+For a `wikimedia_dump` source it needs verified access to one `enwiki-YYYYMMDD`
+dump, verified terms with a recorded terms URL, and dump evidence whose URL is that
+dump's own directory on dumps.wikimedia.org, read on or after the dump date. The
+licence must be one the evaluator lists (only CC BY-SA 4.0 today) and its evidence
+must be that licence's recorded legal-code URL. In place of a rights-holder approval
+it needs a licence grant recorded by the project owner for the source id, the dump,
+the licence and the action, with a review reference. The grant counts only for
+actions the licence itself covers, so a NonCommercial licence can never back one.
+No dump is pinned and no grant is recorded yet, so every action stays blocked.
+
+An approval or grant recorded for one source never carries over to another source,
+even a fork at the same revision, and each source kind accepts only its own
+permission record. An unknown source kind is blocked. Owner selection, free-access
+announcements and the declared `allowed_actions` flags are ignored as evidence;
 `declared_actions_exceed_evidence` names any declared flag the evidence does not
 back. It validates declarations and performs no network access.
 Tests use synthetic records only and never read the separate `/tennis` project.

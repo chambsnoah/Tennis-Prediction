@@ -5,6 +5,13 @@ module derives which restricted actions that record's *evidence* supports; it
 never reads the declared ``allowed_actions`` flags, an owner's source selection or
 a free-access announcement as permission. It validates declarations only: it does
 not contact the source, authenticate correspondence or retrieve any data.
+
+Two kinds of source are understood. A GitHub repository (the default kind) needs
+a rights-holder approval. A Wikimedia dump (``kind: "wikimedia_dump"``) is pinned
+to one dated English Wikipedia dump and may instead rely on its open licence,
+through a licence grant the owner records for that dump. Only licences listed in
+``_LICENSE_ACTIONS`` can back a grant, so a NonCommercial licence never can. Any
+other kind is blocked.
 """
 
 from __future__ import annotations
@@ -22,6 +29,23 @@ _FULL_SHA = re.compile(r"[0-9a-f]{40}")
 _RIGHTS_HOLDER = "rights_holder"
 _VERIFIED_ACCESS = "verified_at_pinned_revision"
 _RESTRICTED_EVIDENCE_PREFIX = "restricted:"
+_GITHUB_REPOSITORY = "github_repository"
+_WIKIMEDIA_DUMP = "wikimedia_dump"
+_DUMP_REVISION = re.compile(r"enwiki-(\d{8})")
+_DUMP_HOST = "dumps.wikimedia.org"
+# Licences whose own text grants an action without a rights-holder approval, and
+# the legal-code URLs that identify each. A licence grant can name only these.
+_LICENSE_ACTIONS: Mapping[str, frozenset[str]] = {
+    "CC-BY-SA-4.0": frozenset(RESTRICTED_ACTIONS),
+}
+_LICENSE_URLS: Mapping[str, frozenset[str]] = {
+    "CC-BY-SA-4.0": frozenset(
+        {
+            "https://creativecommons.org/licenses/by-sa/4.0/legalcode",
+            "https://creativecommons.org/licenses/by-sa/4.0/legalcode.en",
+        }
+    ),
+}
 _TEXT_SUFFIXES = ("", ".MD", ".MARKDOWN", ".RST", ".TXT")  # compared upper-cased
 _README_NAMES = frozenset(f"README{suffix}" for suffix in _TEXT_SUFFIXES)
 _LICENSE_NAMES = frozenset(
@@ -121,7 +145,7 @@ def _pinned(
     )
 
 
-def _source_unmet(source: Mapping[str, Any]) -> list[str]:
+def _github_unmet(source: Mapping[str, Any]) -> list[str]:
     unmet: list[str] = []
     repository = _repository_path(source.get("repository"))
     revision = _text(source.get("revision"))
@@ -143,6 +167,104 @@ def _source_unmet(source: Mapping[str, Any]) -> list[str]:
     ):
         unmet.append("license_not_pinned")
     return unmet
+
+
+def _dump_date(revision: object) -> date | None:
+    """The date of an ``enwiki-YYYYMMDD`` dump identifier, or ``None``."""
+    text = _text(revision)
+    match = _DUMP_REVISION.fullmatch(text) if text is not None else None
+    if match is None:
+        return None
+    stamp = match.group(1)
+    try:
+        return date(int(stamp[:4]), int(stamp[4:6]), int(stamp[6:]))
+    except ValueError:
+        return None
+
+
+def _dump_pinned(evidence: object, revision: str, dumped_on: date) -> bool:
+    """Dump evidence must be that dump's own directory, seen once it existed.
+
+    Only ``https://dumps.wikimedia.org/enwiki/<YYYYMMDD>/`` counts. Another wiki,
+    another date, a ``latest`` alias, a query or fragment, or a retrieval date
+    before the dump date does not pin it.
+    """
+    if not isinstance(evidence, Mapping):
+        return False
+    url = _text(evidence.get("url"))
+    seen = _date(evidence.get("retrieved_on"))
+    if url is None or seen is None or seen < dumped_on:
+        return False
+    parts = _split(url)
+    if parts is None or parts.scheme != "https" or parts.query or parts.fragment:
+        return False
+    wiki, _, stamp = revision.partition("-")
+    return parts.netloc == _DUMP_HOST and parts.path.rstrip("/") == f"/{wiki}/{stamp}"
+
+
+def _license_evidenced(source: Mapping[str, Any]) -> bool:
+    """The licence is a grantable one and its legal code was read on a date."""
+    license_id = _text(source.get("license"))
+    license_url = _text(source.get("license_url"))
+    evidence = source.get("license_evidence")
+    if license_id is None or license_url is None or not isinstance(evidence, Mapping):
+        return False
+    return (
+        license_url in _LICENSE_URLS.get(license_id, frozenset())
+        and evidence.get("url") == license_url
+        and _date(evidence.get("retrieved_on")) is not None
+    )
+
+
+def _wikimedia_unmet(source: Mapping[str, Any]) -> list[str]:
+    unmet: list[str] = []
+    dumped_on = _dump_date(source.get("revision"))
+    if source.get("access_status") != _VERIFIED_ACCESS:
+        unmet.append("source_access_not_verified")
+    if dumped_on is None:
+        unmet.append("no_pinned_dump")
+    if source.get("terms_verified") is not True or _text(source.get("terms_url")) is None:
+        unmet.append("terms_not_verified")
+    if _text(source.get("license")) is None or _text(source.get("license_url")) is None:
+        unmet.append("license_not_recorded")
+    if dumped_on is None or not _dump_pinned(
+        source.get("dump_evidence"), str(source.get("revision")), dumped_on
+    ):
+        unmet.append("dump_not_pinned")
+    if not _license_evidenced(source):
+        unmet.append("license_not_evidenced")
+    return unmet
+
+
+def _valid_license_grant(
+    grant: object,
+    action: str,
+    source: Mapping[str, Any],
+    source_id: str | None,
+    revision: str | None,
+    as_of: date,
+) -> bool:
+    """An owner-recorded grant that the pinned dump's licence covers the action."""
+    if not isinstance(grant, Mapping):
+        return False
+    actions = grant.get("actions")
+    license_id = _text(source.get("license"))
+    decided = _date(grant.get("decided_on"))
+    return (
+        grant.get("decided_by") == "project_owner"
+        and source_id is not None
+        and grant.get("source_id") == source_id
+        and revision is not None
+        and grant.get("source_revision") == revision
+        and license_id is not None
+        and grant.get("license") == license_id
+        and action in _LICENSE_ACTIONS.get(license_id, frozenset())
+        and isinstance(actions, list)
+        and action in actions
+        and _text(grant.get("review_reference")) is not None
+        and decided is not None
+        and decided <= as_of
+    )
 
 
 def _valid_approval(
@@ -179,26 +301,51 @@ def _valid_approval(
 def evaluate_gates(policy: Mapping[str, Any], as_of: date) -> dict[str, GateDecision]:
     """Derive restricted-action permissions from verified evidence only.
 
-    Each action needs verified access at a full 40-character revision, verified
-    terms with a recorded license, README and license evidence pinned to that
-    revision, and an unexpired rights-holder approval naming the source id, the
-    action and the revision, with its evidence held in restricted storage. An
-    approval recorded for another source never carries over, even at the same
-    revision (a fork shares its upstream's commits). Anything else, including
-    selection, cost or declared flags, leaves the action blocked.
+    A GitHub source needs verified access at a full 40-character revision,
+    verified terms with a recorded license, README and license evidence pinned to
+    that revision, and an unexpired rights-holder approval naming the source id,
+    the action and the revision, with its evidence held in restricted storage.
+
+    A Wikimedia dump source needs verified access to one ``enwiki-YYYYMMDD`` dump,
+    verified terms, a grantable licence whose legal code was read, evidence that
+    names that dump's own directory, and a licence grant the project owner
+    recorded for the source id, the dump and the action. The grant counts only
+    if the licence itself covers the action (``_LICENSE_ACTIONS``).
+
+    An approval or grant recorded for another source never carries over, even at
+    the same revision (a fork shares its upstream's commits). Anything else,
+    including selection, cost, declared flags or an unknown source kind, leaves
+    the action blocked.
     """
     source = policy.get("source")
     permissions = policy.get("permissions")
     source = source if isinstance(source, Mapping) else {}
-    approvals = permissions.get("approvals") if isinstance(permissions, Mapping) else None
+    permissions = permissions if isinstance(permissions, Mapping) else {}
+    approvals = permissions.get("approvals")
     approvals = approvals if isinstance(approvals, list) else []
-    source_unmet = _source_unmet(source)
-    revision = _text(source.get("revision")) if not source_unmet else None
+    grants = permissions.get("license_grants")
+    grants = grants if isinstance(grants, list) else []
+    kind = source.get("kind", _GITHUB_REPOSITORY)
     source_id = _text(source.get("id"))
     decisions: dict[str, GateDecision] = {}
+    if kind not in (_GITHUB_REPOSITORY, _WIKIMEDIA_DUMP):
+        for action in RESTRICTED_ACTIONS:
+            decisions[action] = GateDecision(action, False, ("unsupported_source_kind",))
+        return decisions
+    wikimedia = kind == _WIKIMEDIA_DUMP
+    source_unmet = _wikimedia_unmet(source) if wikimedia else _github_unmet(source)
+    revision = _text(source.get("revision")) if not source_unmet else None
     for action in RESTRICTED_ACTIONS:
         unmet = list(source_unmet)
-        if not any(_valid_approval(item, action, source_id, revision, as_of) for item in approvals):
+        if wikimedia:
+            if not any(
+                _valid_license_grant(item, action, source, source_id, revision, as_of)
+                for item in grants
+            ):
+                unmet.append("no_valid_license_grant")
+        elif not any(
+            _valid_approval(item, action, source_id, revision, as_of) for item in approvals
+        ):
             unmet.append("no_valid_rights_holder_approval")
         decisions[action] = GateDecision(action, not unmet, tuple(unmet))
     return decisions
