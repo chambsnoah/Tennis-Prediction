@@ -18,6 +18,7 @@ import re
 from types import UnionType
 from typing import (
     Any,
+    ClassVar,
     Mapping,
     NewType,
     Protocol,
@@ -148,6 +149,10 @@ def _json_value(value: Any) -> Any:
         return {
             field.name: _json_value(getattr(value, field.name))
             for field in fields(value)
+            if not (
+                field.name in value._omitted_when_none
+                and getattr(value, field.name) is None
+            )
         }
     if isinstance(value, (datetime, date)):
         return value.isoformat()
@@ -161,9 +166,14 @@ def _json_value(value: Any) -> Any:
 @dataclass(frozen=True, kw_only=True)
 class Contract:
     schema_version: int = SCHEMA_VERSION
+    # Fields added after records were digested: left out of the JSON while
+    # unset, so existing records keep their digests.
+    _omitted_when_none: ClassVar[frozenset[str]] = frozenset()
 
     def __post_init__(self) -> None:
         for name, annotation in get_type_hints(type(self)).items():
+            if get_origin(annotation) is ClassVar:
+                continue
             _value(getattr(self, name), annotation, wire=False)
         if self.schema_version != SCHEMA_VERSION:
             raise ValueError("Unsupported schema_version")
@@ -277,7 +287,14 @@ class Match(Contract):
     A withdrawal is pre-play availability information, not a played loss. An
     adjudicated walkover has a winner but no played score. None score means the
     source did not supply it; incomplete retirement scores remain representable.
+
+    ``event_start_date`` is set only on a result whose play time is unknown
+    (``occurred_at`` is None): it is the start date of the match's event, the
+    basis for ordering such results by event start then round. It is never a
+    play time.
     """
+
+    _omitted_when_none = frozenset({"event_start_date"})
 
     match_id: MatchId
     event_id: EventId
@@ -293,6 +310,7 @@ class Match(Contract):
     score: MatchScore | None
     provenance: Provenance
     withdrawn_player_id: PlayerId | None = None
+    event_start_date: date | None = None
 
     def __post_init__(self) -> None:
         super().__post_init__()
@@ -302,6 +320,8 @@ class Match(Contract):
             or self.round_number < 1
         ):
             raise ValueError("Invalid players, format or round")
+        if self.event_start_date is not None and self.occurred_at is not None:
+            raise ValueError("Only an undated match carries its event start date")
         decided = self.status in (
             MatchStatus.COMPLETED,
             MatchStatus.RETIRED,
@@ -517,13 +537,31 @@ class Draw(Contract):
             raise ValueError("Both sides of a first-round match cannot be byes")
 
 
-def _before(value: datetime | date | None, cutoff: datetime) -> bool:
+def played_position(match: Match) -> tuple[datetime, int] | None:
+    """Where a result sits in play order, or None when nothing places it.
+
+    A timestamp is its own instant; a date-only result counts as the end of
+    its UTC day. An undated result carrying its event start date sits at the
+    start of that UTC day, and the second element (its round; 0 for dated
+    results) orders it after earlier rounds of events starting that day.
+    """
+    value = match.occurred_at
     if value is None:
-        return False
-    if type(value) is date:
-        # Date-only results become eligible after the entire UTC day, not midnight.
-        value = datetime.combine(value, time.max, tzinfo=timezone.utc)
-    return value < cutoff
+        if match.event_start_date is None:
+            return None
+        start = datetime.combine(match.event_start_date, time.min, tzinfo=timezone.utc)
+        return start, match.round_number
+    if isinstance(value, datetime):
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("match timestamps must be timezone-aware")
+        return value.astimezone(timezone.utc), 0
+    # Date-only results become eligible after the entire UTC day, not midnight.
+    return datetime.combine(value, time.max, tzinfo=timezone.utc), 0
+
+
+def _before(match: Match, cutoff: datetime) -> bool:
+    position = played_position(match)
+    return position is not None and position[0] < cutoff
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -566,7 +604,7 @@ class PredictionContext(Contract):
         for match in self.history:
             match.provenance.require_available(self.cutoff)
             if match.match_id == self.target_match_id or not _before(
-                match.occurred_at, self.cutoff
+                match, self.cutoff
             ):
                 raise ValueError(
                     "Target, unknown-time or future results are not history"

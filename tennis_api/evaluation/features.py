@@ -77,7 +77,6 @@ from tennis_api.evaluation.elo import (
     EloFactory,
     EloParameters,
     EloState,
-    match_instant,
     result_release,
 )
 from tennis_api.evaluation.harness import PredictionUnavailable, TrainingWindow
@@ -94,6 +93,7 @@ from tennis_api.models.canonical import (
     PredictionContext,
     RankingSnapshot,
     Surface,
+    played_position,
 )
 
 FEATURE_VERSION = "as_of_features/1"
@@ -313,6 +313,19 @@ def _is_played(match: Match) -> bool:
     return match.status in RATED_STATUSES and match.winner_id is not None
 
 
+def _position(match: Match) -> tuple[datetime, int]:
+    position = played_position(match)
+    if position is None:
+        raise ValueError(f"match {match.match_id} has no time")
+    return position
+
+
+def _instant(match: Match) -> datetime:
+    """Play instant for windows and rest days; an undated result counts from
+    the start of its event."""
+    return _position(match)[0]
+
+
 class FeatureStore:
     """Every accepted result and statistics record, plus the Elo state.
 
@@ -327,7 +340,7 @@ class FeatureStore:
             config.elo, parameters.k, parameters.half_life_days, surface_aware=True
         )
         self._matches: dict[MatchId, Match] = {}
-        self._by_player: dict[PlayerId, list[tuple[datetime, MatchId]]] = {}
+        self._by_player: dict[PlayerId, list[tuple[datetime, int, MatchId]]] = {}
         self._statistics: dict[tuple[MatchId, PlayerId], PlayerMatchStats] = {}
         self._horizon: datetime | None = None
 
@@ -350,13 +363,12 @@ class FeatureStore:
                 if known != match:
                     raise ValueError(f"conflicting copies of match {match.match_id}")
                 continue
-            if match.occurred_at is None:
+            if played_position(match) is None:
                 raise ValueError(f"match {match.match_id} has no time")
             fresh[match.match_id] = match
         self.elo.apply(fresh.values())
         for match in fresh.values():
-            assert match.occurred_at is not None
-            key = (match_instant(match.occurred_at), match.match_id)
+            key = (*_position(match), match.match_id)
             self._matches[match.match_id] = match
             self._extend(max(key[0], match.provenance.available_at))
             for player in (match.player1_id, match.player2_id):
@@ -378,7 +390,7 @@ class FeatureStore:
     def _played(self, player: PlayerId, at: datetime) -> list[Match]:
         """Played matches known before ``at``, most recent first."""
         played = []
-        for instant, match_id in reversed(self._by_player.get(player, [])):
+        for instant, _, match_id in reversed(self._by_player.get(player, [])):
             match = self._matches[match_id]
             if instant < at and match.provenance.available_at < at and _is_played(match):
                 played.append(match)
@@ -405,8 +417,7 @@ class FeatureStore:
         residuals: list[float] = []
         used: list[Match] = []
         for match in played:
-            assert match.occurred_at is not None
-            if len(used) == limit or match_instant(match.occurred_at) < horizon:
+            if len(used) == limit or _instant(match) < horizon:
                 break
             residual = self._residual(match, player)
             if residual is not None:
@@ -428,10 +439,7 @@ class FeatureStore:
         totals = ([0, 0], [0, 0])
         used: tuple[list[PlayerMatchStats], list[PlayerMatchStats]] = ([], [])
         for match in played:
-            assert match.occurred_at is not None
-            if min(len(items) for items in used) == limit or (
-                match_instant(match.occurred_at) < horizon
-            ):
+            if min(len(items) for items in used) == limit or _instant(match) < horizon:
                 break
             stats = self._statistics.get((match.match_id, player))
             if stats is None or not stats.provenance.available_at < at:
@@ -510,18 +518,11 @@ class FeatureStore:
             config.surface_form_prior,
         )
         if played:
-            last = played[0].occurred_at
-            assert last is not None
-            days = (at - match_instant(last)).total_seconds() / 86400
+            days = (at - _instant(played[0])).total_seconds() / 86400
             values["log_rest_days"] = math.log1p(min(max(days, 0.0), config.rest_cap_days))
             horizon = at - timedelta(days=config.workload_days)
             values["recent_matches"] = float(
-                sum(
-                    1
-                    for match in played
-                    if match.occurred_at is not None
-                    and match_instant(match.occurred_at) >= horizon
-                )
+                sum(1 for match in played if _instant(match) >= horizon)
             )
         else:
             values["log_rest_days"] = values["recent_matches"] = None
@@ -781,7 +782,8 @@ class AsOfFeatures:
         for match in matches:
             if not match.provenance.available_at < cutoff:
                 raise ValueError(f"result {match.match_id} was not published before {cutoff}")
-            if match.occurred_at is None or not match_instant(match.occurred_at) < cutoff:
+            position = played_position(match)
+            if position is None or not position[0] < cutoff:
                 raise ValueError(f"result {match.match_id} was not played before {cutoff}")
         self.store.add_matches(matches)
         self.as_of = cutoff

@@ -91,6 +91,7 @@ from tennis_api.models.canonical import (
     PlayerId,
     PredictionContext,
     Surface,
+    played_position,
 )
 
 OVERALL_MODEL = "elo_baseline/1"
@@ -231,23 +232,33 @@ def rating_groups(matches: Iterable[Match]) -> list[tuple[datetime, tuple[Match,
     """Rated matches split into simultaneous groups, in chronological order.
 
     Matches on one UTC date form a single group when any of them carries only a
-    date; otherwise they group by identical timestamp. Each group is sorted by
-    match ID, so the input order never matters.
+    date; otherwise they group by identical timestamp. Undated matches carrying
+    their event start date group by event start date and round, at the start
+    of that UTC day, ordered by round. Each group is sorted by match ID, so the
+    input order never matters.
     """
     by_day: dict[date, list[Match]] = {}
+    undated: dict[tuple[datetime, int], list[Match]] = {}
     for match in matches:
         if match.status not in RATED_STATUSES or match.winner_id is None:
             continue
         if match.occurred_at is None:
-            raise ValueError(f"match {match.match_id} has no time and cannot be rated")
+            position = played_position(match)
+            if position is None:
+                raise ValueError(f"match {match.match_id} has no time and cannot be rated")
+            undated.setdefault(position, []).append(match)
+            continue
         by_day.setdefault(_utc_day(match.occurred_at), []).append(match)
-    groups: list[tuple[datetime, tuple[Match, ...]]] = []
-    for day in sorted(by_day):
-        items = by_day[day]
+    ranked: list[tuple[datetime, int, tuple[Match, ...]]] = [
+        (instant, round_number, tuple(sorted(items, key=lambda match: match.match_id)))
+        for (instant, round_number), items in undated.items()
+    ]
+    for day, items in by_day.items():
         if any(type(match.occurred_at) is date for match in items):
-            groups.append(
+            ranked.append(
                 (
                     datetime.combine(day, time.max, tzinfo=timezone.utc),
+                    0,
                     tuple(sorted(items, key=lambda match: match.match_id)),
                 )
             )
@@ -256,11 +267,12 @@ def rating_groups(matches: Iterable[Match]) -> list[tuple[datetime, tuple[Match,
         for match in items:
             assert match.occurred_at is not None
             by_instant.setdefault(match_instant(match.occurred_at), []).append(match)
-        groups.extend(
-            (instant, tuple(sorted(by_instant[instant], key=lambda match: match.match_id)))
-            for instant in sorted(by_instant)
+        ranked.extend(
+            (instant, 0, tuple(sorted(group, key=lambda match: match.match_id)))
+            for instant, group in by_instant.items()
         )
-    return groups
+    ranked.sort(key=lambda item: (item[0], item[1]))
+    return [(instant, group) for instant, _, group in ranked]
 
 
 @dataclass
@@ -604,7 +616,8 @@ class EloProvider:
         for match in matches:
             if not match.provenance.available_at < cutoff:
                 raise ValueError(f"result {match.match_id} was not published before {cutoff}")
-            if match.occurred_at is not None and not match_instant(match.occurred_at) < cutoff:
+            position = played_position(match)
+            if position is not None and not position[0] < cutoff:
                 raise ValueError(f"result {match.match_id} was not played before {cutoff}")
         self.state.apply(matches)
         self._as_of = cutoff
