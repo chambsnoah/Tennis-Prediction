@@ -87,6 +87,13 @@ def _relative(path: str) -> str:
     return pure.as_posix()
 
 
+def _policy_text(value: object, name: str) -> str:
+    """A field the manifest copies from the policy: a present, non-blank string."""
+    if not isinstance(value, str) or not value.strip():
+        raise ManifestError(f"policy record lacks {name}")
+    return value
+
+
 def _positive(value: object, name: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
         raise ManifestError(f"{name} must be a positive integer")
@@ -194,9 +201,8 @@ class RawManifest:
 
     @property
     def digest(self) -> str:
-        """SHA-256 of the canonical JSON; equal manifests give equal digests."""
-        canonical = json.dumps(self.to_dict(), sort_keys=True, separators=(",", ":"))
-        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        """SHA-256 of ``to_json()``, so it equals the hash of the stored file."""
+        return hashlib.sha256(self.to_json().encode("utf-8")).hexdigest()
 
     @classmethod
     def from_dict(cls, payload: Mapping[str, Any]) -> RawManifest:
@@ -281,6 +287,10 @@ def build_manifest(
     if unmet:
         raise ManifestBlocked(tuple(unmet))
     assert permission is not None
+    source_id = _policy_text(source.get("id"), "source.id")
+    source_revision = _policy_text(source.get("revision"), "source.revision")
+    policy_version = _policy_text(policy.get("policy_version"), "policy_version")
+    terms_reference = _policy_text(source.get("terms_url"), "source.terms_url")
     entries = []
     for relative_path in sorted(pages):
         normalised = _relative(relative_path)
@@ -302,10 +312,10 @@ def build_manifest(
             )
         )
     return RawManifest(
-        source_id=str(source.get("id")),
-        source_revision=str(source.get("revision")),
-        policy_version=str(policy.get("policy_version")),
-        terms_reference=str(source.get("terms_url")),
+        source_id=source_id,
+        source_revision=source_revision,
+        policy_version=policy_version,
+        terms_reference=terms_reference,
         permission_reference=permission,
         entries=tuple(entries),
     )

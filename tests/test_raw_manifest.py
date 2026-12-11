@@ -223,6 +223,22 @@ def test_page_ids_and_oldids_are_positive_integers(value):
         PageRecord(1, value, RETRIEVED)
 
 
+@pytest.mark.parametrize("missing", [None, "", "   ", 7])
+def test_a_policy_without_a_version_cannot_stamp_a_manifest(allowed, raw, missing):
+    root, pages = raw
+    allowed["policy_version"] = missing
+    with pytest.raises(ManifestError, match="policy_version"):
+        build_manifest(root, pages, allowed, AS_OF)
+
+
+def test_digest_is_the_hash_of_the_stored_file(allowed, raw, tmp_path):
+    root, pages = raw
+    manifest = build_manifest(root, pages, allowed, AS_OF)
+    target = tmp_path / "manifest.json"
+    write_manifest(manifest, target)
+    assert hash_file(target)[0] == manifest.digest
+
+
 def test_stored_manifest_is_immutable_and_reads_back(allowed, raw, tmp_path):
     root, pages = raw
     manifest = build_manifest(root, pages, allowed, AS_OF)

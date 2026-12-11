@@ -333,7 +333,8 @@ the policy selects a `wikimedia_dump` source and `evaluate_gates` allows
 reference come from the policy record, not the caller. Paths must be normalised
 POSIX paths that resolve inside the raw root, and a pinned dump holds one
 revision per page, so a page may not appear at two `oldid`s. Repeat builds over
-the same bytes give the same canonical JSON and `digest`. `verify_manifest`
+the same bytes give the same canonical JSON, and `digest` is the SHA-256 of
+that stored text. A policy field the manifest copies must be a non-blank string. `verify_manifest`
 names missing files and changed byte counts or hashes. `write_manifest` stores a
 manifest once: rewriting the same one is a no-op and a different one at the same
 path raises `ManifestConflict`, so refreshing raw files needs a new manifest.
