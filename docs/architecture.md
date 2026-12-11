@@ -317,6 +317,30 @@ announcements and the declared `allowed_actions` flags are ignored as evidence;
 back. It validates declarations and performs no network access.
 Tests use synthetic records only and never read the separate `/tennis` project.
 
+## Historical Ingestion
+
+`tennis_api.ingestion` holds the #10 ingestion pieces. Nothing in it fetches
+data; real retrieval stays blocked until the source policy's gates allow it.
+
+**Raw manifests.** `build_manifest(root, pages, policy, as_of)` hashes raw files
+already on disk into a `RawManifest` that carries every field the policy's
+`retrieval.manifest_required_fields` lists, one flat row per file: dump id,
+policy version, relative path, UTC retrieval time (to the second), SHA-256, byte
+count, terms reference, the owner's licence-grant reference, page id and
+`oldid`. It refuses to run (`ManifestBlocked`, before reading any file) unless
+the policy selects a `wikimedia_dump` source and `evaluate_gates` allows
+`automated_ingestion`. The dump id, policy version, terms URL and grant
+reference come from the policy record, not the caller. Paths must be normalised
+POSIX paths that resolve inside the raw root, and a pinned dump holds one
+revision per page, so a page may not appear at two `oldid`s. Repeat builds over
+the same bytes give the same canonical JSON, and `digest` is the SHA-256 of
+that stored text. A policy field the manifest copies must be a non-blank string. `verify_manifest`
+names missing files and changed byte counts or hashes. `write_manifest` stores a
+manifest once, as exact UTF-8 bytes published atomically from a temporary
+file: rewriting the same one is a no-op and a different one at the same
+path raises `ManifestConflict`, so refreshing raw files needs a new manifest.
+The builder reads no file format, so it does not depend on the dump's layout.
+
 ## Chronological Evaluation
 
 `tennis_api.evaluation` evaluates `MatchProbabilityProvider` candidates

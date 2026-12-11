@@ -351,6 +351,32 @@ def evaluate_gates(policy: Mapping[str, Any], as_of: date) -> dict[str, GateDeci
     return decisions
 
 
+def license_grant_reference(
+    policy: Mapping[str, Any], action: str, as_of: date
+) -> str | None:
+    """The review reference of the owner's licence grant that allows ``action``.
+
+    ``None`` unless ``evaluate_gates`` allows the action for a Wikimedia dump
+    source; the reference is taken from the first grant that is valid for the
+    pinned dump on ``as_of``. Nothing is fetched.
+    """
+    source = policy.get("source")
+    permissions = policy.get("permissions")
+    if not isinstance(source, Mapping) or not isinstance(permissions, Mapping):
+        return None
+    if source.get("kind") != _WIKIMEDIA_DUMP or action not in RESTRICTED_ACTIONS:
+        return None
+    if not evaluate_gates(policy, as_of)[action].allowed:
+        return None
+    grants = permissions.get("license_grants")
+    source_id = _text(source.get("id"))
+    revision = _text(source.get("revision"))
+    for grant in grants if isinstance(grants, list) else []:
+        if _valid_license_grant(grant, action, source, source_id, revision, as_of):
+            return _text(grant.get("review_reference"))
+    return None
+
+
 def declared_actions_exceed_evidence(
     policy: Mapping[str, Any], as_of: date
 ) -> tuple[str, ...]:
