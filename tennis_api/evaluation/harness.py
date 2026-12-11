@@ -457,8 +457,8 @@ def _eligible(match: Match, config: EvaluationConfig) -> bool:
     return config.include_retirements and match.status is MatchStatus.RETIRED
 
 
-def _played_order(item: PreparedMatch) -> tuple[datetime, str]:
-    return item.occurred, item.match.match_id
+def _played_order(item: PreparedMatch) -> tuple[datetime, int, str]:
+    return *item.position, item.match.match_id
 
 
 class _StatisticsRelease:

@@ -15,7 +15,13 @@ Records are immutable and support JSON-compatible `to_dict()` / `from_dict()`.
 Every nested record requires schema version 1; unknown versions/fields fail
 closed. Missing rankings/statistics are `None`, never plausible numeric defaults.
 Times must be timezone-aware; date-only match times remain dates and are excluded
-from history until the entire UTC day has passed. Availability must strictly
+from history until the entire UTC day has passed. A match with no play time
+(`occurred_at` is `None`) may carry `event_start_date`, its event's start date,
+which is never a play time: such results are ordered by event start date, then
+round (`played_position`), and count as history only for cutoffs after that
+date's start. A match without either is unknown-time and never history. The
+field is left out of `to_dict()` when unset, so existing digests do not change.
+Availability must strictly
 precede the prediction cutoff. When `PredictionContext.target_match_id` is set,
 the target result is rejected from history; it defaults to `None`, so callers
 that omit it must exclude the target result from `history` themselves.
@@ -383,8 +389,14 @@ harness applies nothing itself. `synthetic_observation` in
 
 Ambiguous records are quarantined with a reason and counted in the report:
 duplicate event or match IDs (every copy), non-ATP events, seasons outside the
-plan, unknown events, unknown match times, and matches dated outside their
-event. Identical copies of a ranking or statistics record collapse to one;
+plan, unknown events, matches dated outside their event, and undated matches
+whose `event_start_date` differs from their event's. An undated match is not
+quarantined: `prepare()` attaches its event's start date, as the historical
+source policy declares for draw-only sources (event start date, then round, no
+invented timestamp). Elo rates the results of each event start date and round
+as one simultaneous group, in round order, and the as-of features count an
+undated result's windows and rest days from its event's start date; the
+prior-event feature cutoff is unchanged. Identical copies of a ranking or statistics record collapse to one;
 differing copies with the same key (player-match statistics, or rankings with
 the same player, date and availability) are all quarantined, so record order
 never changes the inputs. A later-available ranking correction stays valid. Walkovers, withdrawals and unplayed matches are excluded rather than

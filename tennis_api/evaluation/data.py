@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from bisect import bisect_left
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta, timezone
 from enum import Enum
 import hashlib
@@ -29,6 +29,7 @@ from tennis_api.models.canonical import (
     PlayerMatchStats,
     RankingSnapshot,
     Tour,
+    played_position,
 )
 from tennis_api.models.information import (
     InformationCollection,
@@ -274,15 +275,6 @@ def event_cutoff(event: Event) -> datetime:
     return datetime.combine(event.start_date, time.min, tzinfo=timezone.utc)
 
 
-def _instant(value: datetime | date | None) -> datetime:
-    if value is None:
-        return datetime.min.replace(tzinfo=timezone.utc)
-    if type(value) is date:
-        return datetime.combine(value, time.max, tzinfo=timezone.utc)
-    assert isinstance(value, datetime)
-    return value
-
-
 def _utc_date(value: datetime | date) -> date:
     if isinstance(value, datetime):
         return value.astimezone(timezone.utc).date()
@@ -300,8 +292,12 @@ class PreparedMatch:
     ended and strictly after the record's availability."""
 
     @property
-    def occurred(self) -> datetime:
-        return _instant(self.match.occurred_at)
+    def position(self) -> tuple[datetime, int]:
+        """Play order: the result's time, or for an undated result its event
+        start date then round (see ``played_position``)."""
+        position = played_position(self.match)
+        assert position is not None  # prepare() accepts only placeable results
+        return position
 
 
 class RankingIndex:
@@ -418,7 +414,12 @@ def prepare(dataset: EvaluationDataset, splits: SeasonSplits) -> PreparedData:
         elif match.round_number > known.round_count:
             reason = "round_outside_event"
         elif match.occurred_at is None:
-            reason = "unknown_match_time"
+            # The policy orders undated results by event start date then
+            # round; the event supplies the date, nothing invents a time.
+            if match.event_start_date is None:
+                match = replace(match, event_start_date=known.start_date)
+            elif match.event_start_date != known.start_date:
+                reason = "event_start_date_differs_from_event"
         elif not known.start_date <= _utc_date(match.occurred_at) <= known.end_date:
             reason = "occurred_outside_event_dates"
         if reason is not None or known is None:
