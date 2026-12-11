@@ -48,7 +48,7 @@ Any switch or addition still needs its own policy version with evidence and gate
 This version records that the predeclared match timing is now implemented ([PR #85](https://github.com/chambsnoah/Tennis-Prediction/pull/85), #10). It changes no decision, gate, source, split or feature scope, and every restricted action stays blocked.
 
 - **Undated matches.** `prepare()` no longer quarantines a match without a play time as `unknown_match_time`. It attaches the event's start date, which is never treated as a play time. A record stating a different start date is quarantined as `event_start_date_differs_from_event`.
-- **Order.** Results are ordered by event start date, then round. Elo rates each (start date, round) as one simultaneous group. The feature store, harness history and prediction-context checks use the same order, and no timestamp is invented.
+- **Order.** `prepare()` still sorts accepted results by release time, which governs when a result may be known. Played order is separate: `played_position()` orders results by event start date, then round. Elo rates each (start date, round) as one simultaneous group. The feature store, harness history and prediction-context checks use the same order, and no timestamp is invented.
 - **Owner check.** Rest days and the form and workload windows count an undated result from its event start date. That is a modelling default the owner can change.
 
 ## Deferred Source: JeffSackmann/tennis_atp

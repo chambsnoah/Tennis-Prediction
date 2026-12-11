@@ -249,7 +249,8 @@
     "feature_cutoff": "prior_event_until_timing_verified",
     "evaluation_path": {
       "status": "implemented",
-      "current_behaviour": "prepare_attaches_event_start_date_and_orders_by_event_start_then_round",
+      "current_behaviour": "prepare_attaches_event_start_date_instead_of_quarantining",
+      "played_order": "played_position_event_start_date_then_round",
       "conflicting_event_start": "quarantine_event_start_date_differs_from_event",
       "tracked_in_issue": 10,
       "implemented_in_pull_request": 85

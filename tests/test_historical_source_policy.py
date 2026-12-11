@@ -151,7 +151,8 @@ def test_match_timing_orders_by_event_and_round_without_inventing_times(policy):
     path = timing["evaluation_path"]
     assert path["status"] == "implemented"
     assert path["tracked_in_issue"] == 10
-    assert path["current_behaviour"] != "prepare_quarantines_unknown_match_time"
+    assert path["current_behaviour"] == "prepare_attaches_event_start_date_instead_of_quarantining"
+    assert path["played_order"] == "played_position_event_start_date_then_round"
     semantics = policy["result_semantics"]
     assert semantics["walkover"] == "walkover_status_not_rated_not_scored"
     assert semantics["bye"] == "no_match_record"
