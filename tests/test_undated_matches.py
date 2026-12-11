@@ -208,6 +208,15 @@ def test_prepare_attaches_the_event_start_instead_of_quarantining(undated, polic
     assert all(match.event_start_date is None for match in undated.matches)
 
 
+def test_policy_records_the_evaluation_path_prepare_implements(undated, policy):
+    path = policy["match_timing"]["evaluation_path"]
+    assert path["status"] == "implemented"
+    assert policy["match_timing"]["ordering"] == "event_start_date_then_round"
+    data = prepare(undated, SeasonSplits.from_policy(policy))
+    assert "unknown_match_time" not in data.quarantined
+    assert path["conflicting_event_start"] == "quarantine_event_start_date_differs_from_event"
+
+
 def test_prepare_quarantines_a_conflicting_event_start(undated, policy):
     wrong = replace(
         undated.matches[0],

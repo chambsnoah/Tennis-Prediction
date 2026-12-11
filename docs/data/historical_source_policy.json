@@ -1,9 +1,10 @@
 {
   "schema_version": 3,
-  "policy_version": "2026-12-10.2",
+  "policy_version": "2026-12-11.1",
   "reviewed_on": "2026-12-10",
   "issues": [
     9,
+    10,
     49,
     62
   ],
@@ -32,6 +33,11 @@
       "policy_version": "2026-12-10.2",
       "issue": 62,
       "change": "owner_reevaluation_noted_with_candidates"
+    },
+    {
+      "policy_version": "2026-12-11.1",
+      "issue": 10,
+      "change": "undated_match_evaluation_path_implemented"
     }
   ],
   "decision": {
@@ -242,9 +248,11 @@
     "invented_timestamps": false,
     "feature_cutoff": "prior_event_until_timing_verified",
     "evaluation_path": {
-      "status": "declared_not_implemented",
-      "current_behaviour": "prepare_quarantines_unknown_match_time",
-      "tracked_in_issue": 10
+      "status": "implemented",
+      "current_behaviour": "prepare_attaches_event_start_date_and_orders_by_event_start_then_round",
+      "conflicting_event_start": "quarantine_event_start_date_differs_from_event",
+      "tracked_in_issue": 10,
+      "implemented_in_pull_request": 85
     }
   },
   "result_semantics": {
