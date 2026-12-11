@@ -317,6 +317,26 @@ announcements and the declared `allowed_actions` flags are ignored as evidence;
 back. It validates declarations and performs no network access.
 Tests use synthetic records only and never read the separate `/tennis` project.
 
+## Historical Ingestion
+
+`tennis_api.ingestion` holds the #10 ingestion pieces. Nothing in it fetches
+data; real retrieval stays blocked until the source policy's gates allow it.
+
+**Wikitext draws.** `parse_draws(wikitext)` reads the tennis bracket templates
+(`{{nTeamBracket-...Tennis...}}`) of a draw article and returns `DrawMatch`
+results: bracket, round number and name, match number, winner and loser (display
+name, link target, raw seed text), `completed`, `retired` or `walkover`, and the
+sets from the winner's side with the set loser's tiebreak points. Round `r`
+slots `2m-1` and `2m` meet in match `m`; the bold entrant wins; `w/o` marks a
+walkover; `r` or `ret` after a set marks a retirement; `Bye` is a bye and gives
+no result. A winner who does not fill the next round's slot in the same bracket,
+an unmarked or doubly marked winner, an unreadable score, or a completed match
+the winner did not win on sets is quarantined with a reason, never guessed.
+The parser was written from the bracket-template convention, not from any real
+article or dump, and is tested on invented wikitext only; the marker forms are
+assumptions for the coverage audit to check against the pinned dump. Mapping
+entrants to reviewed player identities and draws to events is separate work.
+
 ## Chronological Evaluation
 
 `tennis_api.evaluation` evaluates `MatchProbabilityProvider` candidates
