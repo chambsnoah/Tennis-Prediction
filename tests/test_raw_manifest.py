@@ -10,6 +10,7 @@ import copy
 from datetime import date, datetime, timedelta, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -252,6 +253,52 @@ def test_stored_manifest_is_immutable_and_reads_back(allowed, raw, tmp_path):
     with pytest.raises(ManifestConflict):
         write_manifest(refreshed, target)
     assert read_manifest(target) == manifest
+
+
+def test_a_stored_file_differing_only_in_newlines_is_a_conflict(allowed, raw, tmp_path):
+    root, pages = raw
+    manifest = build_manifest(root, pages, allowed, AS_OF)
+    target = tmp_path / "manifest.json"
+    target.write_bytes(manifest.to_json().replace("\n", "\r\n").encode("utf-8"))
+    with pytest.raises(ManifestConflict):
+        write_manifest(manifest, target)
+
+
+def test_a_failed_publish_leaves_no_partial_or_temporary_file(allowed, raw, tmp_path, monkeypatch):
+    root, pages = raw
+    manifest = build_manifest(root, pages, allowed, AS_OF)
+    folder = tmp_path / "manifests"
+
+    def refuse(source, target):
+        raise OSError("simulated publish failure")
+
+    monkeypatch.setattr(os, "link", refuse)
+    with pytest.raises(OSError, match="simulated"):
+        write_manifest(manifest, folder / "manifest.json")
+    assert list(folder.iterdir()) == []
+
+
+@pytest.mark.parametrize("same", [True, False])
+def test_a_concurrent_writer_that_published_first(allowed, raw, tmp_path, monkeypatch, same):
+    root, pages = raw
+    manifest = build_manifest(root, pages, allowed, AS_OF)
+    folder = tmp_path / "manifests"
+    folder.mkdir()
+    target = folder / "manifest.json"
+    publish = os.link
+
+    def race(source, destination):
+        other = manifest.to_json() if same else manifest.to_json() + " "
+        Path(destination).write_bytes(other.encode("utf-8"))
+        publish(source, destination)
+
+    monkeypatch.setattr(os, "link", race)
+    if same:
+        assert write_manifest(manifest, target) == manifest.digest
+    else:
+        with pytest.raises(ManifestConflict):
+            write_manifest(manifest, target)
+    assert [path.name for path in folder.iterdir()] == ["manifest.json"]
 
 
 def test_reading_refuses_malformed_rows(allowed, raw, tmp_path):

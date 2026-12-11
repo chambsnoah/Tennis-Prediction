@@ -24,8 +24,10 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 import hashlib
 import json
+import os
 from pathlib import Path, PurePosixPath
 import re
+import tempfile
 from typing import Any, Mapping
 
 from tennis_api.source_policy import evaluate_gates, license_grant_reference
@@ -346,20 +348,43 @@ def verify_manifest(manifest: RawManifest, root: Path) -> tuple[str, ...]:
     return tuple(problems)
 
 
+def _require_same(path: Path, data: bytes) -> None:
+    """An existing manifest must hold exactly these bytes, newlines included."""
+    if path.read_bytes() != data:
+        raise ManifestConflict(f"a different manifest is already stored at {path}")
+
+
 def write_manifest(manifest: RawManifest, path: Path) -> str:
     """Store the manifest once; return its digest.
 
-    Writing the same manifest again is a no-op. A different manifest already at
-    ``path`` raises ``ManifestConflict``: a stored manifest is immutable.
+    The UTF-8 bytes of ``to_json()`` are written without newline translation, so
+    the stored file's SHA-256 is ``digest`` on every platform. They go to a
+    temporary file beside ``path`` first and are published with a hard link,
+    which never replaces an existing file, so ``path`` only ever holds a
+    complete manifest. Writing the same bytes again, also when a concurrent
+    writer published them first, is a no-op; different bytes already at
+    ``path`` raise ``ManifestConflict``: a stored manifest is immutable.
     """
-    text = manifest.to_json()
+    data = manifest.to_json().encode("utf-8")
     if path.exists():
-        if path.read_text(encoding="utf-8") != text:
-            raise ManifestConflict(f"a different manifest is already stored at {path}")
+        _require_same(path, data)
         return manifest.digest
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("x", encoding="utf-8") as handle:
-        handle.write(text)
+    handle, temporary = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(handle, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        try:
+            os.link(temporary, path)
+        except FileExistsError:
+            _require_same(path, data)
+    finally:
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
     return manifest.digest
 
 
