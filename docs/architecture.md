@@ -330,8 +330,12 @@ sets from the winner's side with the set loser's tiebreak points. Round `r`
 slots `2m-1` and `2m` meet in match `m`; the bold entrant wins; `w/o` marks a
 walkover; `r` or `ret` after a set marks a retirement; `Bye` is a bye and gives
 no result. A winner who does not fill the next round's slot in the same bracket,
-an unmarked or doubly marked winner, an unreadable score, or a completed match
-the winner did not win on sets is quarantined with a reason, never guessed.
+an unmarked or doubly marked winner, a non-empty cell with no readable name, an
+unreadable score (including a gap between played sets or a set number outside
+1-5), a retirement marked on the winner, or a completed match the winner did
+not win on sets is quarantined with a reason, never guessed. Brackets inside
+wrapper templates are found; text inside formatting wrappers such as
+`{{nowrap|...}}` is kept and other templates (flags) are dropped.
 The parser was written from the bracket-template convention, not from any real
 article or dump, and is tested on invented wikitext only; the marker forms are
 assumptions for the coverage audit to check against the pinned dump. Mapping

@@ -50,6 +50,8 @@ _RETIRED = re.compile(
     re.IGNORECASE,
 )
 _WALKOVER = re.compile(r"w/?o\.?", re.IGNORECASE)
+_MAX_SETS = 5
+_WRAPPERS = frozenset({"nowrap", "nobr", "small", "big"})
 
 
 class DrawStatus(str, Enum):
@@ -127,7 +129,11 @@ class _Cell:
 
 
 class _Unparseable(ValueError):
-    pass
+    """A score that cannot be read; ``reason`` is the quarantine reason."""
+
+    def __init__(self, detail: str, reason: str = "unparseable_score") -> None:
+        super().__init__(detail)
+        self.reason = reason
 
 
 def _templates(text: str) -> Iterator[str]:
@@ -178,9 +184,13 @@ def _split_params(body: str) -> list[str]:
     return parts
 
 
-def _strip_templates(value: str) -> str:
+def _unwrap(value: str) -> str:
+    """Keep the text of formatting wrappers such as ``{{nowrap|...}}``; drop
+    every other template (flags and the like)."""
     for body in list(_templates(value)):
-        value = value.replace("{{" + body + "}}", " ")
+        parts = _split_params(body)
+        keep = parts[0].strip().casefold() in _WRAPPERS and len(parts) > 1
+        value = value.replace("{{" + body + "}}", _unwrap(parts[1]) if keep else " ", 1)
     return value
 
 
@@ -190,7 +200,7 @@ def _clean(value: str) -> str:
 
 
 def _is_bye(team: str) -> bool:
-    return _clean(_TAG.sub(" ", _strip_templates(team))).casefold() == "bye"
+    return _clean(_TAG.sub(" ", _unwrap(team))).casefold() == "bye"
 
 
 def _entrant(team: str, seed: str | None) -> DrawEntrant | None:
@@ -203,7 +213,7 @@ def _entrant(team: str, seed: str | None) -> DrawEntrant | None:
         label = match.group(2)
         name = _clean(label if label is not None and label.strip() else target)
         return DrawEntrant(name=name, link=target.replace("_", " "), seed=seed)
-    plain = _clean(_TAG.sub(" ", _strip_templates(winner_free)))
+    plain = _clean(_TAG.sub(" ", _unwrap(winner_free)))
     if not plain or plain.casefold() == "bye":
         return None
     return DrawEntrant(name=plain, link=None, seed=seed)
@@ -241,11 +251,17 @@ def _sets(
         if any(cell.games is not None for cell in cells):
             raise _Unparseable("walkover_with_games")
         return DrawStatus.WALKOVER, ()
-    retired = any(cell.retired for cell in cells)
+    if any(cell.retired for cell in winner_cells):
+        raise _Unparseable("winner_retired", "retirement_marked_on_winner")
+    retired = any(cell.retired for cell in loser_cells)
     sets: list[SetScore] = []
+    gap = False
     for winner_cell, loser_cell in zip(winner_cells, loser_cells):
         if winner_cell.games is None and loser_cell.games is None:
+            gap = True
             continue
+        if gap:
+            raise _Unparseable("gap_between_sets")
         if winner_cell.games is None or loser_cell.games is None:
             raise _Unparseable("one_sided_set")
         tiebreaks = [
@@ -305,6 +321,8 @@ def _scores(cell: dict[str, str]) -> list[str]:
     numbers = sorted(int(key[6:]) for key in cell if key.startswith("score-"))
     if not numbers:
         return []
+    if numbers[0] < 1 or numbers[-1] > _MAX_SETS:
+        raise _Unparseable("set_number_out_of_range")
     return [cell.get(f"score-{n}", "") for n in range(1, max(numbers) + 1)]
 
 
@@ -322,6 +340,15 @@ def _parse_bracket(
         entrants = [
             _entrant(side.get("team", ""), _clean(side.get("seed", "")) or None) for side in sides
         ]
+        unreadable = any(
+            entrant is None and _clean(_TAG.sub(" ", side.get("team", ""))) and not _is_bye(
+                side.get("team", "")
+            )
+            for entrant, side in zip(entrants, sides)
+        )
+        if unreadable:
+            problems.append(DrawProblem(index, round_number, match_number, "unreadable_entrant"))
+            continue
         present = [entrant for entrant in entrants if entrant is not None]
         if not present:
             continue
@@ -345,8 +372,8 @@ def _parse_bracket(
             for side_cells in cells:
                 side_cells.extend([_Cell(None, None, False, False)] * (width - len(side_cells)))
             status, sets = _sets(cells[winner_side], cells[1 - winner_side])
-        except _Unparseable:
-            problems.append(DrawProblem(index, round_number, match_number, "unparseable_score"))
+        except _Unparseable as error:
+            problems.append(DrawProblem(index, round_number, match_number, error.reason))
             continue
         if not _consistent(status, sets):
             problems.append(
@@ -395,6 +422,18 @@ def _check_advancement(
     return kept
 
 
+def _brackets(text: str) -> Iterator[str]:
+    """Tennis bracket bodies in article order, also inside wrapper templates.
+
+    A bracket's own parameters are not searched, so each is parsed once.
+    """
+    for body in _templates(text):
+        if _BRACKET_NAME.fullmatch(body.split("|", 1)[0]):
+            yield body
+        else:
+            yield from _brackets(body)
+
+
 def parse_draws(wikitext: str) -> ParsedDraw:
     """Every result in the article's tennis bracket templates.
 
@@ -407,10 +446,7 @@ def parse_draws(wikitext: str) -> ParsedDraw:
     problems: list[DrawProblem] = []
     byes = 0
     unfilled = 0
-    brackets = (
-        body for body in _templates(text) if _BRACKET_NAME.fullmatch(body.split("|", 1)[0])
-    )
-    for index, body in enumerate(brackets):
+    for index, body in enumerate(_brackets(text)):
         found, bye_count, unfilled_count, trouble = _parse_bracket(index, body)
         matches.extend(found)
         byes += bye_count

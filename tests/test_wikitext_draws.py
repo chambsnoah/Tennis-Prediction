@@ -223,3 +223,53 @@ def test_nested_templates_and_file_links_do_not_split_parameters():
 
 def test_parsing_is_deterministic():
     assert parse_draws(FOUR) == parse_draws(FOUR)
+
+
+def _pair(winner_team: str, winner_scores: tuple[str, ...], loser_team: str,
+          loser_scores: tuple[str, ...]) -> str:
+    lines = [f"| RD1-team01={winner_team}"]
+    lines += [f"| RD1-score01-{n}={value}" for n, value in enumerate(winner_scores, 1)]
+    lines.append(f"| RD1-team02={loser_team}")
+    lines += [f"| RD1-score02-{n}={value}" for n, value in enumerate(loser_scores, 1)]
+    return _bracket("\n".join(lines), name="2TeamBracket-Tennis3")
+
+
+def test_brackets_inside_wrapper_templates_are_found_once():
+    inner = _pair("'''[[Alpha Invented]]'''", ("6",), "[[Beta Invented]]", ("1",))
+    text = "{{Invented wrapper|title=Draw|content=\n" + inner + "\n}}"
+    parsed = parse_draws(text)
+    assert [(m.bracket, m.winner.link) for m in parsed.matches] == [(0, "Alpha Invented")]
+
+
+def test_unlinked_names_inside_formatting_wrappers_are_kept():
+    text = _pair("{{nowrap|'''Plain Winner'''}}", ("6",), "{{flagicon|BBB}} Plain Loser", ("2",))
+    (match,) = parse_draws(text).matches
+    assert (match.winner.name, match.loser.name) == ("Plain Winner", "Plain Loser")
+
+
+def test_a_cell_with_no_readable_name_is_quarantined_not_unfilled():
+    text = _pair("'''{{flagicon|AAA}}'''", ("6",), "[[Beta Invented]]", ("1",))
+    parsed = parse_draws(text)
+    assert parsed.matches == () and parsed.unfilled == 0
+    assert [p.reason for p in parsed.quarantined] == ["unreadable_entrant"]
+
+
+def test_a_retirement_marked_on_the_winner_is_quarantined():
+    text = _pair("'''[[Alpha Invented]]'''", ("6", "2 ret."), "[[Beta Invented]]", ("3", "4"))
+    assert [p.reason for p in parse_draws(text).quarantined] == ["retirement_marked_on_winner"]
+
+
+def test_an_empty_set_between_played_sets_is_quarantined():
+    text = _pair("'''[[Alpha Invented]]'''", ("6", "", "6"), "[[Beta Invented]]", ("3", "", "2"))
+    assert [p.reason for p in parse_draws(text).quarantined] == ["unparseable_score"]
+
+
+@pytest.mark.parametrize("set_number", [0, 6, 1_000_000_000])
+def test_set_numbers_outside_one_to_five_are_quarantined(set_number):
+    text = _bracket(f"""
+| RD1-team01='''[[Alpha Invented]]'''
+| RD1-score01-{set_number}=6
+| RD1-team02=[[Beta Invented]]
+| RD1-score02-1=1
+""", name="2TeamBracket-Tennis3")
+    assert [p.reason for p in parse_draws(text).quarantined] == ["unparseable_score"]
