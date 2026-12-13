@@ -7,6 +7,8 @@ convention described in ``tennis_api.ingestion.wikitext_draws``.
 
 from __future__ import annotations
 
+import sys
+
 import pytest
 
 from tennis_api.ingestion.wikitext_draws import (
@@ -264,17 +266,51 @@ def test_an_empty_set_between_played_sets_is_quarantined():
     assert [p.reason for p in parse_draws(text).quarantined] == ["unparseable_score"]
 
 
-@pytest.mark.parametrize("set_number", [0, 6, 1_000_000_000])
-def test_set_numbers_outside_one_to_five_are_quarantined(set_number):
+@pytest.mark.parametrize(
+    ("set_number", "reason"),
+    [(0, "unparseable_score"), (6, "unparseable_score"), (1_000_000_000, "unreadable_parameter")],
+)
+def test_set_numbers_outside_one_to_five_are_quarantined(set_number, reason):
     text = _bracket(f"""
 | RD1-team01='''[[Alpha Invented]]'''
 | RD1-score01-{set_number}=6
 | RD1-team02=[[Beta Invented]]
 | RD1-score02-1=1
 """, name="2TeamBracket-Tennis3")
-    assert [p.reason for p in parse_draws(text).quarantined] == ["unparseable_score"]
+    assert [p.reason for p in parse_draws(text).quarantined] == [reason]
 
 
 def test_a_tiebreak_superscript_on_the_set_winner_is_quarantined():
     text = _pair("'''[[Alpha Invented]]'''", ("7<sup>5</sup>",), "[[Beta Invented]]", ("6",))
     assert [p.reason for p in parse_draws(text).quarantined] == ["unparseable_score"]
+
+
+def test_sets_played_after_a_retirement_are_quarantined():
+    text = _pair("'''[[Alpha Invented]]'''", ("6", "6", "6"), "[[Beta Invented]]", ("1 ret.", "1", "1"))
+    assert [p.reason for p in parse_draws(text).quarantined] == ["unparseable_score"]
+    ok = _pair("'''[[Alpha Invented]]'''", ("6", "3"), "[[Beta Invented]]", ("1", "1 ret."))
+    assert parse_draws(ok).matches[0].status is DrawStatus.RETIRED
+
+
+def test_an_overlong_parameter_number_quarantines_the_bracket():
+    digits = "9" * 5000
+    text = _bracket(f"""
+| RD1-team01='''[[Alpha Invented]]'''
+| RD1-score01-{digits}=6
+| RD1-team02=[[Beta Invented]]
+| RD{digits}=Invented round
+""", name="2TeamBracket-Tennis3")
+    parsed = parse_draws(text)
+    assert parsed.matches == ()
+    assert [(p.round_number, p.match_number, p.reason) for p in parsed.quarantined] == [
+        (0, 0, "unreadable_parameter")
+    ]
+
+
+def test_deeply_nested_wrappers_do_not_exhaust_the_call_stack():
+    depth = sys.getrecursionlimit() + 100
+    inner = _pair("{{nowrap|" * depth + "'''Plain Winner'''" + "}}" * depth, ("6",),
+                  "[[Beta Invented]]", ("1",))
+    text = "{{Invented wrapper|" * depth + inner + "}}" * depth
+    (match,) = parse_draws(text).matches
+    assert match.winner.name == "Plain Winner"

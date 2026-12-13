@@ -51,6 +51,7 @@ _RETIRED = re.compile(
 )
 _WALKOVER = re.compile(r"w/?o\.?", re.IGNORECASE)
 _MAX_SETS = 5
+_MAX_DIGITS = 4
 _WRAPPERS = frozenset({"nowrap", "nobr", "small", "big"})
 
 
@@ -186,12 +187,16 @@ def _split_params(body: str) -> list[str]:
 
 def _unwrap(value: str) -> str:
     """Keep the text of formatting wrappers such as ``{{nowrap|...}}``; drop
-    every other template (flags and the like)."""
-    for body in list(_templates(value)):
-        parts = _split_params(body)
-        keep = parts[0].strip().casefold() in _WRAPPERS and len(parts) > 1
-        value = value.replace("{{" + body + "}}", _unwrap(parts[1]) if keep else " ", 1)
-    return value
+    every other template (flags and the like). One nesting level per pass, so
+    depth is bounded by the input, not the call stack."""
+    while True:
+        bodies = list(_templates(value))
+        if not bodies:
+            return value
+        for body in bodies:
+            parts = _split_params(body)
+            keep = parts[0].strip().casefold() in _WRAPPERS and len(parts) > 1
+            value = value.replace("{{" + body + "}}", parts[1] if keep else " ", 1)
 
 
 def _clean(value: str) -> str:
@@ -254,6 +259,14 @@ def _sets(
     if any(cell.retired for cell in winner_cells):
         raise _Unparseable("winner_retired", "retirement_marked_on_winner")
     retired = any(cell.retired for cell in loser_cells)
+    if retired:
+        played = [
+            i for i, (w, lo) in enumerate(zip(winner_cells, loser_cells))
+            if w.games is not None or lo.games is not None
+        ]
+        marked = max(i for i, cell in enumerate(loser_cells) if cell.retired)
+        if played and marked < played[-1]:
+            raise _Unparseable("play_after_retirement")
     sets: list[SetScore] = []
     gap = False
     for winner_cell, loser_cell in zip(winner_cells, loser_cells):
@@ -301,15 +314,23 @@ def _consistent(status: DrawStatus, sets: tuple[SetScore, ...]) -> bool:
     return won > len(outcomes) - won
 
 
-def _bracket_params(body: str) -> tuple[dict[int, str], dict[tuple[int, int], dict[str, str]]]:
-    """Round names and, per (round, slot), the seed, team and score cells."""
+def _bracket_params(
+    body: str,
+) -> tuple[dict[int, str], dict[tuple[int, int], dict[str, str]], bool]:
+    """Round names, per (round, slot) the seed, team and score cells, and
+    whether any round, slot or set number is too long to read."""
     rounds: dict[int, str] = {}
     slots: dict[tuple[int, int], dict[str, str]] = {}
+    unreadable = False
     for part in _split_params(body)[1:]:
         key, separator, value = part.partition("=")
         if not separator:
             continue
         key = key.strip()
+        param = _PARAM.fullmatch(key) or _ROUND_NAME.fullmatch(key)
+        if param and any(len(group) > _MAX_DIGITS for group in param.groups() if group and group.isdigit()):
+            unreadable = True
+            continue
         param = _PARAM.fullmatch(key)
         if param:
             round_number, kind, slot, set_number = param.groups()
@@ -320,7 +341,7 @@ def _bracket_params(body: str) -> tuple[dict[int, str], dict[tuple[int, int], di
         round_name = _ROUND_NAME.fullmatch(key)
         if round_name:
             rounds[int(round_name.group(1))] = _clean(_TAG.sub(" ", value))
-    return rounds, slots
+    return rounds, slots, unreadable
 
 
 def _scores(cell: dict[str, str]) -> list[str]:
@@ -335,7 +356,9 @@ def _scores(cell: dict[str, str]) -> list[str]:
 def _parse_bracket(
     index: int, body: str
 ) -> tuple[list[DrawMatch], int, int, list[DrawProblem]]:
-    rounds, slots = _bracket_params(body)
+    rounds, slots, unreadable_parameter = _bracket_params(body)
+    if unreadable_parameter:
+        return [], 0, 0, [DrawProblem(index, 0, 0, "unreadable_parameter")]
     matches: list[DrawMatch] = []
     problems: list[DrawProblem] = []
     byes = 0
@@ -433,11 +456,13 @@ def _brackets(text: str) -> Iterator[str]:
 
     A bracket's own parameters are not searched, so each is parsed once.
     """
-    for body in _templates(text):
+    pending = list(reversed(list(_templates(text))))
+    while pending:
+        body = pending.pop()
         if _BRACKET_NAME.fullmatch(body.split("|", 1)[0]):
             yield body
         else:
-            yield from _brackets(body)
+            pending.extend(reversed(list(_templates(body))))
 
 
 def parse_draws(wikitext: str) -> ParsedDraw:
