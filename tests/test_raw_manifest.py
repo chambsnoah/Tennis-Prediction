@@ -243,6 +243,7 @@ def test_digest_is_the_hash_of_the_stored_file(allowed, raw, tmp_path):
 def test_stored_manifest_is_immutable_and_reads_back(allowed, raw, tmp_path):
     root, pages = raw
     manifest = build_manifest(root, pages, allowed, AS_OF)
+    (tmp_path / "manifests").mkdir()
     target = tmp_path / "manifests" / f"{DUMP}.json"
     digest = write_manifest(manifest, target)
     assert digest == manifest.digest
@@ -268,6 +269,7 @@ def test_a_failed_publish_leaves_no_partial_or_temporary_file(allowed, raw, tmp_
     root, pages = raw
     manifest = build_manifest(root, pages, allowed, AS_OF)
     folder = tmp_path / "manifests"
+    folder.mkdir()
 
     def refuse(source, target):
         raise OSError("simulated publish failure")
@@ -286,9 +288,11 @@ def test_a_long_target_name_still_publishes(allowed, raw, tmp_path):
     assert [path.name for path in tmp_path.iterdir() if path.name != "raw"] == [target.name]
 
 
-def test_publication_syncs_the_file_and_each_new_directory(allowed, raw, tmp_path, monkeypatch):
+def test_publication_syncs_the_file_then_its_directory(allowed, raw, tmp_path, monkeypatch):
     root, pages = raw
     manifest = build_manifest(root, pages, allowed, AS_OF)
+    folder = tmp_path / "manifests"
+    folder.mkdir()
     synced: list[str] = []
     opened: dict[int, str] = {}
     real_open, real_fsync = os.open, os.fsync
@@ -305,12 +309,16 @@ def test_publication_syncs_the_file_and_each_new_directory(allowed, raw, tmp_pat
 
     monkeypatch.setattr(os, "open", tracking_open)
     monkeypatch.setattr(os, "fsync", tracking_fsync)
-    target = tmp_path / "a" / "b" / "manifest.json"
-    write_manifest(manifest, target)
-    if os.name == "nt":
-        assert synced == ["file"]
-    else:
-        assert synced == [str(tmp_path), str(tmp_path / "a"), "file", str(tmp_path / "a" / "b")]
+    write_manifest(manifest, folder / "manifest.json")
+    assert synced == (["file"] if os.name == "nt" else ["file", str(folder)])
+
+
+def test_the_manifest_directory_must_already_exist(allowed, raw, tmp_path):
+    root, pages = raw
+    manifest = build_manifest(root, pages, allowed, AS_OF)
+    with pytest.raises(ManifestError, match="does not exist"):
+        write_manifest(manifest, tmp_path / "missing" / "manifest.json")
+    assert not (tmp_path / "missing").exists()
 
 
 @pytest.mark.parametrize("same", [True, False])

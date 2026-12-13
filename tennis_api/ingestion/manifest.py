@@ -372,8 +372,9 @@ def write_manifest(manifest: RawManifest, path: Path) -> str:
     the stored file's SHA-256 is ``digest`` on every platform. They go to a
     temporary file beside ``path`` first and are published with a hard link,
     which never replaces an existing file, so ``path`` only ever holds a
-    complete manifest. The file and then its directory (and any directory this
-    call created) are synced before returning. Writing the same bytes again, also when a concurrent
+    complete manifest. The file and then its directory are synced before
+    returning. The directory must already exist: creating it, and persisting
+    its own entry, is the caller's step, so a retry never skips that sync. Writing the same bytes again, also when a concurrent
     writer published them first, is a no-op; different bytes already at
     ``path`` raise ``ManifestConflict``: a stored manifest is immutable.
     """
@@ -381,10 +382,8 @@ def write_manifest(manifest: RawManifest, path: Path) -> str:
     if path.exists():
         _require_same(path, data)
         return manifest.digest
-    created = [folder for folder in (path.parent, *path.parent.parents) if not folder.exists()]
-    path.parent.mkdir(parents=True, exist_ok=True)
-    for folder in reversed(created):
-        _sync_directory(folder.parent)
+    if not path.parent.is_dir():
+        raise ManifestError(f"manifest directory does not exist: {path.parent}")
     handle, temporary = tempfile.mkstemp(prefix=".manifest-", suffix=".tmp", dir=path.parent)
     try:
         with os.fdopen(handle, "wb") as stream:
