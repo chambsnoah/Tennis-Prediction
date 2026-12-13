@@ -353,3 +353,11 @@ def test_an_explicit_bye_in_the_winners_next_slot_is_quarantined():
     parsed = parse_draws(text)
     assert parsed.matches == ()
     assert [p.reason for p in parsed.quarantined] == ["winner_does_not_advance"]
+
+
+def test_bold_inside_a_dropped_template_does_not_mark_the_winner():
+    text = _pair("{{flagicon|'''[[Flag Invented]]'''}} [[Alpha Invented]]", ("6",),
+                 "[[Beta Invented]]", ("1",))
+    parsed = parse_draws(text)
+    assert parsed.matches == ()
+    assert [p.reason for p in parsed.quarantined] == ["no_winner_marked"]

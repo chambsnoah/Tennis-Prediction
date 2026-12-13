@@ -231,8 +231,9 @@ def _entrant(team: str, seed: str | None) -> DrawEntrant | None:
 
 
 def _bold(team: str) -> bool:
-    """Bold marks the winner, also inside a wrapper such as ``{{nowrap|...}}``."""
-    return "'''" in team
+    """Bold marks the winner, also inside a formatting wrapper such as
+    ``{{nowrap|...}}``; bold inside a dropped template (a flag) does not count."""
+    return "'''" in _unwrap(team)
 
 
 def _cell(value: str) -> _Cell:
