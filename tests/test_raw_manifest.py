@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import stat
 from typing import Any
 
 import pytest
@@ -311,6 +312,31 @@ def test_publication_syncs_the_file_then_its_directory(allowed, raw, tmp_path, m
     monkeypatch.setattr(os, "fsync", tracking_fsync)
     write_manifest(manifest, folder / "manifest.json")
     assert synced == (["file"] if os.name == "nt" else ["file", str(folder)])
+
+
+@pytest.mark.skipif(os.name == "nt", reason="directories are not synced on Windows")
+def test_a_retry_after_a_failed_directory_sync_syncs_again(allowed, raw, tmp_path, monkeypatch):
+    root, pages = raw
+    manifest = build_manifest(root, pages, allowed, AS_OF)
+    folder = tmp_path / "manifests"
+    folder.mkdir()
+    target = folder / "manifest.json"
+    real_fsync = os.fsync
+    directory_syncs: list[bool] = []
+
+    def failing_directory_sync(handle):
+        if stat.S_ISDIR(os.fstat(handle).st_mode):
+            directory_syncs.append(True)
+            if len(directory_syncs) == 1:
+                raise OSError("simulated directory sync failure")
+        real_fsync(handle)
+
+    monkeypatch.setattr(os, "fsync", failing_directory_sync)
+    with pytest.raises(OSError, match="simulated"):
+        write_manifest(manifest, target)
+    assert target.read_bytes() == manifest.to_json().encode("utf-8")
+    assert write_manifest(manifest, target) == manifest.digest
+    assert len(directory_syncs) == 2
 
 
 def test_the_manifest_directory_must_already_exist(allowed, raw, tmp_path):

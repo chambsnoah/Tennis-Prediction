@@ -381,6 +381,8 @@ def write_manifest(manifest: RawManifest, path: Path) -> str:
     data = manifest.to_json().encode("utf-8")
     if path.exists():
         _require_same(path, data)
+        # A retry after a failed directory sync must still persist the entry.
+        _sync_directory(path.parent)
         return manifest.digest
     if not path.parent.is_dir():
         raise ManifestError(f"manifest directory does not exist: {path.parent}")
