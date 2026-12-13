@@ -278,6 +278,41 @@ def test_a_failed_publish_leaves_no_partial_or_temporary_file(allowed, raw, tmp_
     assert list(folder.iterdir()) == []
 
 
+def test_a_long_target_name_still_publishes(allowed, raw, tmp_path):
+    root, pages = raw
+    manifest = build_manifest(root, pages, allowed, AS_OF)
+    target = tmp_path / ("m" * 245 + ".json")
+    assert write_manifest(manifest, target) == manifest.digest
+    assert [path.name for path in tmp_path.iterdir() if path.name != "raw"] == [target.name]
+
+
+def test_publication_syncs_the_file_and_each_new_directory(allowed, raw, tmp_path, monkeypatch):
+    root, pages = raw
+    manifest = build_manifest(root, pages, allowed, AS_OF)
+    synced: list[str] = []
+    opened: dict[int, str] = {}
+    real_open, real_fsync = os.open, os.fsync
+
+    def tracking_open(path, flags, *args):
+        handle = real_open(path, flags, *args)
+        opened[handle] = str(path)
+        return handle
+
+    def tracking_fsync(handle):
+        name = opened.get(handle, "file")
+        synced.append("file" if name.endswith(".tmp") else name)
+        real_fsync(handle)
+
+    monkeypatch.setattr(os, "open", tracking_open)
+    monkeypatch.setattr(os, "fsync", tracking_fsync)
+    target = tmp_path / "a" / "b" / "manifest.json"
+    write_manifest(manifest, target)
+    if os.name == "nt":
+        assert synced == ["file"]
+    else:
+        assert synced == [str(tmp_path), str(tmp_path / "a"), "file", str(tmp_path / "a" / "b")]
+
+
 @pytest.mark.parametrize("same", [True, False])
 def test_a_concurrent_writer_that_published_first(allowed, raw, tmp_path, monkeypatch, same):
     root, pages = raw
