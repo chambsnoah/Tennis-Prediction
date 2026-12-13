@@ -1,6 +1,6 @@
 # Historical ATP Source Policy
 
-Current version: policy **2026-12-10.2**, recorded on **2026-12-10** under [issue #62](https://github.com/chambsnoah/Tennis-Prediction/issues/62). Earlier versions: 2026-12-10.1 (#62), 2026-10-07.1 and 2026-10-20.1 ([#9](https://github.com/chambsnoah/Tennis-Prediction/issues/9)), 2026-11-27.1 ([#49](https://github.com/chambsnoah/Tennis-Prediction/issues/49)). Future ingestion: [#10](https://github.com/chambsnoah/Tennis-Prediction/issues/10).
+Current version: policy **2026-12-11.1**, recorded on **2026-12-11** under [issue #10](https://github.com/chambsnoah/Tennis-Prediction/issues/10). Earlier versions: 2026-12-10.2 and 2026-12-10.1 ([#62](https://github.com/chambsnoah/Tennis-Prediction/issues/62)), 2026-10-07.1 and 2026-10-20.1 ([#9](https://github.com/chambsnoah/Tennis-Prediction/issues/9)), 2026-11-27.1 ([#49](https://github.com/chambsnoah/Tennis-Prediction/issues/49)). Future ingestion: [#10](https://github.com/chambsnoah/Tennis-Prediction/issues/10).
 This is source research and project policy, **not legal advice or permission approval**.
 Machine-readable companion: [`historical_source_policy.json`](historical_source_policy.json). Both files carry the same policy version, and its `history` lists every version. `tennis_api.source_policy.evaluate_gates` derives restricted-action permission from that record's evidence alone; offline tests check that both files agree and that no selection or free-access claim unlocks a gate.
 
@@ -14,7 +14,7 @@ The owner's instruction was "lets just use wikipedia for now". The project now s
 - **Attribution.** Anything shared later must credit Wikipedia contributors, link each article revision and the licence, and say what was changed. Shared adaptations carry CC BY-SA.
 - **Splits.** Unchanged: training 2000-2022, validation 2023-2024, holdout 2025, shadow 2026.
 - **Feature scope (predeclared).** Results only. Models may use winners and losers, set scores, match status, rounds, event dates and surfaces, and seeds as published. Serve and return statistics and rankings are excluded because the draws do not carry them. Adding a field needs a new policy version before model development.
-- **Match timing (predeclared).** Draws carry no per-match date. Matches are ordered by event start date, then round, and no timestamp is invented. The feature cutoff stays `prior_event_until_timing_verified`, so features for an event use earlier events only. Today `prepare()` still quarantines every undated match as `unknown_match_time`; changing that evaluation path belongs to #10.
+- **Match timing (predeclared).** Draws carry no per-match date. Matches are ordered by event start date, then round, and no timestamp is invented. The feature cutoff stays `prior_event_until_timing_verified`, so features for an event use earlier events only. Since policy 2026-12-11.1 the evaluation path implements this: `prepare()` attaches the event's start date to an undated match instead of quarantining it, and a record that states a different start date is quarantined as `event_start_date_differs_from_event`.
 - **Results.** A retirement keeps the `retired` status, which Elo rates and the harness scores according to its configuration. A walkover keeps the `walkover` status and is neither rated nor scored. A bye is not a match. A score that cannot be parsed is quarantined.
 - **Draw inclusion.** Main-draw singles of the Grand Slams, the Tour Finals, Masters 1000 and ATP 500 and 250 events (with their pre-2009 equivalents), and the Olympics. Qualifying, Challenger, Futures, doubles and team-event draws are **excluded**.
 
@@ -42,6 +42,14 @@ The owner's instruction was "ill just go with wikipedia for now and reevaluate l
 - **Training start.** The owner said a 2007 start would be acceptable if a source needs it. It is not adopted; the splits stay as above.
 
 Any switch or addition still needs its own policy version with evidence and gates.
+
+## Evaluation Path Implemented: 2026-12-11 (policy 2026-12-11.1)
+
+This version records that the predeclared match timing is now implemented ([PR #85](https://github.com/chambsnoah/Tennis-Prediction/pull/85), #10). It changes no decision, gate, source, split or feature scope, and every restricted action stays blocked.
+
+- **Undated matches.** `prepare()` no longer quarantines a match without a play time as `unknown_match_time`. It attaches the event's start date, which is never treated as a play time. A record stating a different start date is quarantined as `event_start_date_differs_from_event`.
+- **Order.** `prepare()` still sorts accepted results by release time, which governs when a result may be known. Played order is separate: `played_position()` orders results by event start date, then round. Elo rates each (start date, round) as one simultaneous group. The feature store and the harness history use the same order, and no timestamp is invented. The `PredictionContext` history check is a cutoff test, not an ordering: it admits an undated result only when its event start is before the cutoff, without comparing rounds. Same-event results stay out of features because the harness keeps the prior-event cutoff.
+- **Owner check.** Rest days and the form and workload windows count an undated result from its event start date. That is a modelling default the owner can change.
 
 ## Deferred Source: JeffSackmann/tennis_atp
 

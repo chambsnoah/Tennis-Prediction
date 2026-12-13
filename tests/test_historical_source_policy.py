@@ -26,7 +26,7 @@ def deferred(policy):
 
 def test_owner_decision_selects_wikipedia_and_defers_sackmann(policy):
     assert policy["schema_version"] == 3
-    assert policy["policy_version"] == "2026-12-10.2"
+    assert policy["policy_version"] == "2026-12-11.1"
     assert policy["reviewed_on"] == "2026-12-10"
     decision = policy["decision"]
     assert decision["decided_by"] == "project_owner"
@@ -148,7 +148,11 @@ def test_match_timing_orders_by_event_and_round_without_inventing_times(policy):
     assert timing["ordering"] == "event_start_date_then_round"
     assert timing["invented_timestamps"] is False
     assert timing["feature_cutoff"] == policy["coverage"]["feature_cutoff_policy"]
-    assert timing["evaluation_path"]["status"] == "declared_not_implemented"
+    path = timing["evaluation_path"]
+    assert path["status"] == "implemented"
+    assert path["tracked_in_issue"] == 10
+    assert path["current_behaviour"] == "prepare_attaches_event_start_date_instead_of_quarantining"
+    assert path["played_order"] == "played_position_event_start_date_then_round"
     semantics = policy["result_semantics"]
     assert semantics["walkover"] == "walkover_status_not_rated_not_scored"
     assert semantics["bye"] == "no_match_record"
@@ -223,11 +227,13 @@ def test_policy_versions_are_recorded_in_order(policy):
     versions = [entry["policy_version"] for entry in history]
     assert versions == [
         "2026-10-07.1", "2026-10-20.1", "2026-11-27.1", "2026-12-10.1", "2026-12-10.2",
+        "2026-12-11.1",
     ]
     assert versions == sorted(versions) and len(set(versions)) == len(versions)
     assert versions[-1] == policy["policy_version"]
-    assert history[-1]["issue"] == 62
-    assert policy["issues"] == [9, 49, 62]
+    assert history[-1]["issue"] == 10
+    assert history[-1]["change"] == "undated_match_evaluation_path_implemented"
+    assert policy["issues"] == sorted({entry["issue"] for entry in history}) == [9, 10, 49, 62]
 
 
 def test_every_access_check_failed_and_none_invents_a_revision(deferred):
@@ -297,4 +303,5 @@ def test_reevaluation_is_noted_and_approves_nothing(policy):
         assert alternatives[candidate]["status"] == "not_approved", candidate
         assert alternatives[candidate]["automated_ingestion_allowed"] is False
         assert alternatives[candidate]["reevaluation"].startswith("pending_"), candidate
-    assert policy["history"][-1]["change"] == "owner_reevaluation_noted_with_candidates"
+    noted = next(entry for entry in policy["history"] if entry["policy_version"] == "2026-12-10.2")
+    assert noted["change"] == "owner_reevaluation_noted_with_candidates"
