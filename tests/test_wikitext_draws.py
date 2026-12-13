@@ -314,3 +314,42 @@ def test_deeply_nested_wrappers_do_not_exhaust_the_call_stack():
     text = "{{Invented wrapper|" * depth + inner + "}}" * depth
     (match,) = parse_draws(text).matches
     assert match.winner.name == "Plain Winner"
+
+
+def test_a_link_inside_a_flag_template_is_not_taken_for_the_entrant():
+    text = _pair("'''{{flagicon|[[Flag Invented]]}} [[Alpha Invented]]'''", ("6",),
+                 "{{nowrap|[[Beta Invented]]}}", ("1",))
+    (match,) = parse_draws(text).matches
+    assert (match.winner.link, match.loser.link) == ("Alpha Invented", "Beta Invented")
+
+
+def test_a_cell_holding_only_a_file_link_is_quarantined():
+    text = _pair("'''[[File:Invented.svg|20px]]'''", ("6",), "[[Beta Invented]]", ("1",))
+    parsed = parse_draws(text)
+    assert parsed.matches == ()
+    assert [p.reason for p in parsed.quarantined] == ["unreadable_entrant"]
+
+
+def test_a_walkover_with_a_retirement_marker_is_quarantined():
+    text = _pair("'''[[Alpha Invented]]'''", ("w/o",), "[[Beta Invented]]", ("r",))
+    assert [p.reason for p in parse_draws(text).quarantined] == ["unparseable_score"]
+
+
+def test_the_earliest_retirement_marker_must_be_in_the_last_played_set():
+    text = _pair("'''[[Alpha Invented]]'''", ("6", "6"), "[[Beta Invented]]", ("1 ret.", "1 ret."))
+    assert [p.reason for p in parse_draws(text).quarantined] == ["unparseable_score"]
+
+
+def test_an_explicit_bye_in_the_winners_next_slot_is_quarantined():
+    text = _bracket("""
+| RD1-team01='''[[Alpha Invented]]'''
+| RD1-score01-1='''6'''
+| RD1-score01-2='''6'''
+| RD1-team02=[[Beta Invented]]
+| RD1-score02-1=1
+| RD1-score02-2=1
+| RD2-team01=Bye
+""")
+    parsed = parse_draws(text)
+    assert parsed.matches == ()
+    assert [p.reason for p in parsed.quarantined] == ["winner_does_not_advance"]

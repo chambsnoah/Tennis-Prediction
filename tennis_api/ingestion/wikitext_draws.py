@@ -210,7 +210,9 @@ def _is_bye(team: str) -> bool:
 
 def _entrant(team: str, seed: str | None) -> DrawEntrant | None:
     """The entrant in a team cell, or ``None`` for an empty cell or a bye."""
-    winner_free = team.replace("'''", "")
+    # Flag and other non-formatting templates go first, so a link inside one
+    # is never taken for the entrant; links inside formatting wrappers stay.
+    winner_free = _unwrap(team.replace("'''", ""))
     for match in _LINK.finditer(winner_free):
         target = match.group(1).strip()
         if _FILE_LINK.match(target):
@@ -218,7 +220,11 @@ def _entrant(team: str, seed: str | None) -> DrawEntrant | None:
         label = match.group(2)
         name = _clean(label if label is not None and label.strip() else target)
         return DrawEntrant(name=name, link=target.replace("_", " "), seed=seed)
-    plain = _clean(_TAG.sub(" ", _unwrap(winner_free)))
+    without_files = _LINK.sub(
+        lambda link: " " if _FILE_LINK.match(link.group(1).strip()) else link.group(0),
+        winner_free,
+    )
+    plain = _clean(_TAG.sub(" ", without_files))
     if not plain or plain.casefold() == "bye":
         return None
     return DrawEntrant(name=plain, link=None, seed=seed)
@@ -255,6 +261,8 @@ def _sets(
     if any(cell.walkover for cell in cells):
         if any(cell.games is not None for cell in cells):
             raise _Unparseable("walkover_with_games")
+        if any(cell.retired for cell in cells):
+            raise _Unparseable("walkover_and_retirement")
         return DrawStatus.WALKOVER, ()
     if any(cell.retired for cell in winner_cells):
         raise _Unparseable("winner_retired", "retirement_marked_on_winner")
@@ -264,7 +272,7 @@ def _sets(
             i for i, (w, lo) in enumerate(zip(winner_cells, loser_cells))
             if w.games is not None or lo.games is not None
         ]
-        marked = max(i for i, cell in enumerate(loser_cells) if cell.retired)
+        marked = min(i for i, cell in enumerate(loser_cells) if cell.retired)
         if played and marked < played[-1]:
             raise _Unparseable("play_after_retirement")
     sets: list[SetScore] = []
@@ -440,8 +448,11 @@ def _check_advancement(
     for match in matches:
         later = slots.get((match.round_number + 1, match.match_number))
         if later is not None:
-            entrant = _entrant(later.get("team", ""), None)
-            if entrant is not None and not _same_entrant(entrant, match.winner):
+            team = later.get("team", "")
+            entrant = _entrant(team, None)
+            if _is_bye(team) or (
+                entrant is not None and not _same_entrant(entrant, match.winner)
+            ):
                 problems.append(
                     DrawProblem(index, match.round_number, match.match_number,
                                 "winner_does_not_advance")
