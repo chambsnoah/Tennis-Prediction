@@ -273,3 +273,8 @@ def test_set_numbers_outside_one_to_five_are_quarantined(set_number):
 | RD1-score02-1=1
 """, name="2TeamBracket-Tennis3")
     assert [p.reason for p in parse_draws(text).quarantined] == ["unparseable_score"]
+
+
+def test_a_tiebreak_superscript_on_the_set_winner_is_quarantined():
+    text = _pair("'''[[Alpha Invented]]'''", ("7<sup>5</sup>",), "[[Beta Invented]]", ("6",))
+    assert [p.reason for p in parse_draws(text).quarantined] == ["unparseable_score"]

@@ -269,6 +269,12 @@ def _sets(
         ]
         if len(tiebreaks) > 1:
             raise _Unparseable("two_tiebreak_scores")
+        # The superscript belongs to the side that lost the set.
+        won, lost = winner_cell.games, loser_cell.games
+        if (winner_cell.tiebreak is not None and won >= lost) or (
+            loser_cell.tiebreak is not None and lost >= won
+        ):
+            raise _Unparseable("tiebreak_on_set_winner")
         sets.append(
             SetScore(winner_cell.games, loser_cell.games, tiebreaks[0] if tiebreaks else None)
         )
