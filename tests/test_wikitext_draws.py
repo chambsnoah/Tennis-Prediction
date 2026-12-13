@@ -361,3 +361,16 @@ def test_bold_inside_a_dropped_template_does_not_mark_the_winner():
     parsed = parse_draws(text)
     assert parsed.matches == ()
     assert [p.reason for p in parsed.quarantined] == ["no_winner_marked"]
+
+
+def test_bold_around_only_a_dropped_flag_does_not_mark_the_winner():
+    text = _pair("'''{{flagicon|AAA}}''' [[Alpha Invented]]", ("6",), "[[Beta Invented]]", ("1",))
+    parsed = parse_draws(text)
+    assert parsed.matches == ()
+    assert [p.reason for p in parsed.quarantined] == ["no_winner_marked"]
+
+
+def test_unclosed_bold_still_marks_the_winner():
+    text = _pair("'''[[Alpha Invented]]", ("6",), "[[Beta Invented]]", ("1",))
+    (match,) = parse_draws(text).matches
+    assert match.winner.link == "Alpha Invented"

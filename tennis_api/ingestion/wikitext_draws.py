@@ -42,6 +42,7 @@ _PARAM = re.compile(r"RD(\d+)-(seed|team|score)(\d+)(?:-(\d+))?", re.IGNORECASE)
 _ROUND_NAME = re.compile(r"RD(\d+)", re.IGNORECASE)
 _COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
 _LINK = re.compile(r"\[\[([^\[\]|]+)(?:\|([^\[\]]*))?\]\]")
+_BOLD = re.compile(r"'''(.*?)'''", re.DOTALL)
 _FILE_LINK = re.compile(r"(?:file|image):", re.IGNORECASE)
 _TAG = re.compile(r"</?[a-z][^>]*>", re.IGNORECASE)
 _GAMES = re.compile(r"(\d{1,2})(?:<sup>\s*(\d{1,2})\s*</sup>)?")
@@ -231,9 +232,14 @@ def _entrant(team: str, seed: str | None) -> DrawEntrant | None:
 
 
 def _bold(team: str) -> bool:
-    """Bold marks the winner, also inside a formatting wrapper such as
-    ``{{nowrap|...}}``; bold inside a dropped template (a flag) does not count."""
-    return "'''" in _unwrap(team)
+    """Bold marks the winner when it covers a readable name, also inside a
+    formatting wrapper such as ``{{nowrap|...}}``. Bold inside or around a
+    dropped template (a flag) alone does not count; an unclosed bold runs to
+    the end of the cell, as in wikitext."""
+    text = _unwrap(team)
+    if text.count("'''") % 2:
+        text += "'''"
+    return any(_entrant(span, None) is not None for span in _BOLD.findall(text))
 
 
 def _cell(value: str) -> _Cell:
