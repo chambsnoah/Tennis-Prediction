@@ -96,22 +96,26 @@ def fetch_with_redirects(
 
     That is titles absent from the index, and redirect targets still unfetched
     when the round limit is reached, so a deep chain is reported, not dropped.
+    Every title in a chain is fetched again, also when an earlier run stored
+    it, so a retry follows a stored redirect to its target; stored bytes are
+    write-once, so a refetch only confirms them.
     """
-    missing: list[str] = []
+    unresolved: list[str] = []
+    visited: set[str] = set()
     wanted = set(titles)
     for _ in range(_MAX_REDIRECT_ROUNDS + 1):
         if not wanted:
             break
+        visited |= wanted
         pages, absent = fetch_pages(read_range, index, wanted, file_size)
         store_pages(pages.values(), root, retrieved_at)
-        missing.extend(absent)
-        have = {str(record["title"]) for record in _stored(root).values()}
+        unresolved.extend(absent)
         wanted = {
             page.redirect for page in pages.values()
-            if page.redirect is not None and page.redirect not in have
+            if page.redirect is not None and page.redirect not in visited
         }
-    missing.extend(wanted)
-    return tuple(sorted(set(missing)))
+    unresolved.extend(wanted)
+    return tuple(sorted(set(unresolved)))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -150,10 +154,11 @@ def main(argv: list[str] | None = None) -> int:
     missing = fetch_with_redirects(
         http_range_reader(data_url), index, titles, size, args.raw_root, now
     )
-    print(f"requested {len(titles)} titles; {len(missing)} not in the index; "
+    print(f"requested {len(titles)} titles; {len(missing)} unresolved "
+          "(not in the index, or redirects past the round limit); "
           f"{len(_stored(args.raw_root))} pages stored")
     for title in missing:
-        print(f"not in index: {title}", file=sys.stderr)
+        print(f"unresolved: {title}", file=sys.stderr)
     if args.manifest_dir is not None:
         manifest = build_manifest(args.raw_root, load_records(args.raw_root), policy, now.date())
         args.manifest_dir.mkdir(parents=True, exist_ok=True)

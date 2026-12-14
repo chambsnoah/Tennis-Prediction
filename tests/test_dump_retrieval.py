@@ -190,3 +190,39 @@ def test_redirect_chains_past_the_round_limit_are_reported(tmp_path):
     missing = fetch_with_redirects(Reader(data), index, {"Hop 0"}, len(data), tmp_path, RETRIEVED)
     assert missing == ("Hop 4",)
     assert len(load_records(tmp_path)) == 4
+
+
+def test_a_retry_follows_a_stored_redirect_to_its_target(tmp_path):
+    chain = [
+        _page(20, "Start", redirect="Middle"),
+        _page(21, "Middle", redirect="End"),
+        _page(22, "End", "draw"),
+    ]
+    data, index = _multistream([[page] for page in chain])
+    partial, _ = fetch_pages(Reader(data), index, {"Start", "Middle"}, len(data))
+    store_pages(partial.values(), tmp_path, RETRIEVED)
+    missing = fetch_with_redirects(Reader(data), index, {"Start"}, len(data), tmp_path, RETRIEVED)
+    assert missing == ()
+    assert sorted(r.page_id for r in load_records(tmp_path).values()) == [20, 21, 22]
+
+
+def test_a_store_waits_for_the_raw_roots_lock(dump, tmp_path):
+    import threading
+    import time
+
+    from tennis_api.ingestion.dump_retrieval import _locked
+
+    data, index = dump
+    pages, _ = fetch_pages(Reader(data), index, {"Synthetic Open – Singles"}, len(data))
+    done = threading.Event()
+    with _locked(tmp_path):
+        worker = threading.Thread(
+            target=lambda: (store_pages(pages.values(), tmp_path, RETRIEVED), done.set())
+        )
+        worker.start()
+        time.sleep(0.2)
+        assert not done.is_set()
+        assert not (tmp_path / "pages.json").exists()
+    worker.join(timeout=5)
+    assert done.is_set()
+    assert list(load_records(tmp_path)) == ["pages/3-30.xml"]

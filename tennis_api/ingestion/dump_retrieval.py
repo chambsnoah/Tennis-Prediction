@@ -18,8 +18,10 @@ that already exists with different bytes is an error, not an overwrite.
 from __future__ import annotations
 
 import bz2
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
+import fcntl
 import hashlib
 import html
 import json
@@ -40,6 +42,8 @@ _DUMP_ID = re.compile(r"enwiki-(\d{8})")
 _INDEX_LINE = re.compile(r"(\d+):(\d+):(.*)")
 _PAGE = re.compile(rb"<page>.*?</page>", re.DOTALL)
 RECORDS_FILE = "pages.json"
+LOCK_FILE = ".lock"
+"""Held (POSIX ``flock``) while a store reads, writes and commits ``pages.json``."""
 """Per-file retrieval records kept beside the raw pages, for the manifest."""
 
 RangeReader = Callable[[int, int], bytes]
@@ -251,13 +255,33 @@ def _write_once(target: Path, data: bytes) -> None:
     os.replace(temporary, target)
 
 
+@contextmanager
+def _locked(root: Path) -> Iterator[None]:
+    """One exclusive lock per raw root, so concurrent stores cannot drop each
+    other's records or collide on a ``.part`` file."""
+    root.mkdir(parents=True, exist_ok=True)
+    with (root / LOCK_FILE).open("a") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+
+
 def store_pages(
     pages: Iterable[DumpPage], root: Path, retrieved_at: datetime
 ) -> dict[str, PageRecord]:
     """Write each page's raw bytes under ``root`` and record it in ``pages.json``.
 
-    An earlier record for the same file keeps its retrieval time.
+    An earlier record for the same file keeps its retrieval time. The whole
+    read-write-commit sequence holds the raw root's lock.
     """
+    with _locked(root):
+        _store_locked(list(pages), root, retrieved_at)
+    return load_records(root)
+
+
+def _store_locked(pages: list[DumpPage], root: Path, retrieved_at: datetime) -> None:
     stamp = retrieved_at.astimezone(timezone.utc).replace(microsecond=0)
     records_path = root / RECORDS_FILE
     records: dict[str, dict[str, Any]] = (
@@ -277,11 +301,9 @@ def store_pages(
                 "retrieved_at_utc": stamp.strftime("%Y-%m-%dT%H:%M:%SZ"),
             },
         )
-    root.mkdir(parents=True, exist_ok=True)
     temporary = records_path.with_name(RECORDS_FILE + ".part")
     temporary.write_text(json.dumps(records, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     os.replace(temporary, records_path)
-    return load_records(root)
 
 
 def load_records(root: Path) -> dict[str, PageRecord]:
