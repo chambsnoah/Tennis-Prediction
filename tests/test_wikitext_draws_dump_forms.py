@@ -207,3 +207,18 @@ def test_different_links_with_one_display_name_stay_two_results():
     ])
     parsed = parse_draws(first + "\n" + second)
     assert (len(parsed.matches), parsed.repeats) == (2, 0)
+
+
+def test_a_plain_showing_does_not_merge_two_different_linked_players():
+    def showing(team: str, loser_games: int) -> str:
+        return _bracket([
+            f"| RD1-team01='''{team}'''", "| RD1-score01-1='''6'''",
+            "| RD1-team02=[[Beta Invented|B Invented]]", f"| RD1-score02-1={loser_games}",
+        ])
+    parsed = parse_draws("\n".join([
+        showing("A Invented", 3),
+        showing("[[Alpha Invented|A Invented]]", 3),
+        showing("[[Alan Invented|A Invented]]", 3),
+    ]))
+    assert sorted(m.winner.link or "" for m in parsed.matches) == ["", "Alan Invented"]
+    assert parsed.repeats == 1

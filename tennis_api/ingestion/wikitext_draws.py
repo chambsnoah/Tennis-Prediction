@@ -723,10 +723,14 @@ def _drop_repeats(
             for other in by_token.get(token, ())
             if other > number and other not in claimed
         })
-        group = [match] + [
-            matches[other] for other in candidates if _same_pair(match, matches[other])
-        ]
-        claimed.update(other for other in candidates if _same_pair(match, matches[other]))
+        # A showing joins only if it is the same pair as every showing already
+        # grouped: name matching is not transitive, so a plain-text showing must
+        # not join two different linked players into one result.
+        group = [match]
+        for other in candidates:
+            if all(_same_pair(member, matches[other]) for member in group):
+                group.append(matches[other])
+                claimed.add(other)
         if len(group) == 1:
             kept.append(match)
             continue
