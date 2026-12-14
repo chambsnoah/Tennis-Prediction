@@ -26,7 +26,7 @@ def deferred(policy):
 
 def test_owner_decision_selects_wikipedia_and_defers_sackmann(policy):
     assert policy["schema_version"] == 3
-    assert policy["policy_version"] == "2026-12-11.1"
+    assert policy["policy_version"] == "2026-12-14.1"
     assert policy["reviewed_on"] == "2026-12-10"
     decision = policy["decision"]
     assert decision["decided_by"] == "project_owner"
@@ -37,15 +37,18 @@ def test_owner_decision_selects_wikipedia_and_defers_sackmann(policy):
     assert (DATA_DIR / Path(decision["basis"]).name).is_file()
 
 
-def test_selected_source_is_an_unpinned_wikipedia_dump(policy):
+def test_selected_source_is_the_pinned_wikipedia_dump(policy):
     source = policy["source"]
     assert source["kind"] == "wikimedia_dump"
     assert source["wiki"] == "enwiki"
-    assert source["selection"] == "selected_interim_pending_dump_pin"
+    assert source["selection"] == "selected_interim_dump_pinned"
     assert source["selected_by"] == "project_owner"
-    assert source["access_status"] == "dump_not_pinned"
-    assert source["revision"] is None
-    assert source["dump_evidence"] is None
+    assert source["access_status"] == "verified_at_pinned_revision"
+    assert source["revision"] == "enwiki-20261201"
+    evidence = source["dump_evidence"]
+    assert evidence["url"] == "https://dumps.wikimedia.org/enwiki/20261201/"
+    assert evidence["retrieved_on"] == "2026-12-14"
+    assert evidence["pinned_by"] == "project_owner"
     assert source["terms_url"] == "https://foundation.wikimedia.org/wiki/Policy:Terms_of_Use"
     assert source["terms_verified"] is True
     assert source["terms_reviewed_on"] == policy["reviewed_on"]
@@ -59,14 +62,21 @@ def test_selected_source_is_an_unpinned_wikipedia_dump(policy):
     assert attribution["share_alike_on_shared_adaptations"] is True
 
 
-def test_license_grant_is_planned_but_not_recorded_and_publication_is_withheld(policy):
+def test_owner_license_grant_is_recorded_and_publication_is_withheld(policy):
     permissions = policy["permissions"]
     assert permissions["approvals"] == []
-    assert permissions["license_grants"] == []
-    planned = permissions["planned_license_grant"]
-    assert planned["actions"] == ["automated_ingestion", "paid_prize_pool_use"]
-    assert planned["withheld_actions"] == ["publication"]
-    assert not any(permissions["allowed_actions"].values())
+    assert "planned_license_grant" not in permissions
+    [grant] = permissions["license_grants"]
+    assert grant["decided_by"] == "project_owner"
+    assert grant["decided_on"] == "2026-12-14"
+    assert grant["source_id"] == policy["source"]["id"]
+    assert grant["source_revision"] == policy["source"]["revision"] == "enwiki-20261201"
+    assert grant["license"] == policy["source"]["license"]
+    assert grant["actions"] == ["automated_ingestion", "paid_prize_pool_use"]
+    assert grant["withheld_actions"] == ["publication"]
+    assert permissions["allowed_actions"] == {
+        "automated_ingestion": True, "publication": False, "paid_prize_pool_use": True,
+    }
 
 
 def test_deferred_sackmann_record_keeps_its_gates_and_invents_nothing(deferred):
@@ -108,12 +118,12 @@ def test_historical_free_announcement_is_not_current_license_evidence(deferred):
     assert date.fromisoformat(cost["announced_on"]) == date(2015, 3, 24)
 
 
-@pytest.mark.parametrize("action", ["automated_ingestion", "publication", "paid_prize_pool_use"])
-def test_unresolved_use_case_never_grants_permission(policy, action):
+def test_unresolved_publication_use_case_stays_withheld(policy):
     permissions = policy["permissions"]
-    assert permissions["status"] == "blocked_until_dump_pinned_and_license_grant_recorded"
+    assert permissions["status"] == "license_grant_recorded_publication_withheld"
     assert permissions["approvals"] == []
-    assert permissions["allowed_actions"][action] is False
+    assert permissions["allowed_actions"]["publication"] is False
+    assert permissions["required_review"] == ["model_and_report_publication"]
     assert permissions["private_cache_is_not_permission"] is True
     assert permissions["confidential_evidence_location"] == "external_private_storage"
 
@@ -162,7 +172,7 @@ def test_match_timing_orders_by_event_and_round_without_inventing_times(policy):
 def test_unknown_source_timing_is_separate_from_conservative_cutoff_policy(policy):
     assert policy["coverage"]["date_precision"] is None
     assert policy["coverage"]["feature_cutoff_policy"] == "prior_event_until_timing_verified"
-    assert policy["permissions"]["allowed_actions"]["automated_ingestion"] is False
+    assert policy["match_timing"]["feature_cutoff"] == "prior_event_until_timing_verified"
 
 
 def test_frozen_season_partitions_are_exhaustive_ordered_and_disjoint(policy):
@@ -227,12 +237,12 @@ def test_policy_versions_are_recorded_in_order(policy):
     versions = [entry["policy_version"] for entry in history]
     assert versions == [
         "2026-10-07.1", "2026-10-20.1", "2026-11-27.1", "2026-12-10.1", "2026-12-10.2",
-        "2026-12-11.1",
+        "2026-12-11.1", "2026-12-14.1",
     ]
     assert versions == sorted(versions) and len(set(versions)) == len(versions)
     assert versions[-1] == policy["policy_version"]
     assert history[-1]["issue"] == 10
-    assert history[-1]["change"] == "undated_match_evaluation_path_implemented"
+    assert history[-1]["change"] == "dump_pinned_and_owner_license_grant_recorded"
     assert policy["issues"] == sorted({entry["issue"] for entry in history}) == [9, 10, 49, 62]
 
 
@@ -247,18 +257,22 @@ def test_every_access_check_failed_and_none_invents_a_revision(deferred):
     assert all("revision" not in check and "sha" not in check for check in checks)
 
 
-def test_gates_stay_blocked_except_work_needing_no_source_permission(policy):
+def test_pin_and_grant_gates_are_complete_and_publication_stays_withheld(policy):
     gates = policy["gates"]
-    assert gates["source_access_and_pinned_revision"]["status"] == "pending_dump_pin"
+    assert gates["source_access_and_pinned_revision"] == {
+        "status": "complete", "completed_on": "2026-12-14", "revision": "enwiki-20261201",
+    }
     assert gates["current_terms_and_license_scope"]["status"] == "complete_private_use"
-    assert gates["license_grant"]["status"] == "pending"
+    assert gates["license_grant"] == {
+        "status": "complete", "completed_on": "2026-12-14", "withheld_actions": ["publication"],
+    }
     assert gates["coverage_quality_audit"]["status"] == "not_started"
     assert gates["workbook_privacy_audit"]["status"] == "not_started"
     assert gates["evaluation_splits"]["status"] == "preserved"
     assert gates["feature_scope_and_timing_revision"]["status"] == "predeclared"
     assert gates["policy_consistency"]["status"] == "complete"
     assert gates["real_data_ingestion_notice"] == {
-        "status": "blocked", "real_data_retrieval_allowed": False,
+        "status": "open_for_pinned_dump", "real_data_retrieval_allowed": True,
     }
     for name, gate in gates.items():
         assert set(gate.get("blocked_by", [])) <= set(gates) | {"private_audit_authorization"}, name

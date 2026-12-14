@@ -90,14 +90,21 @@ def test_fields_match_the_policy_manifest_requirements(committed):
     assert set(committed["retrieval"]["manifest_required_fields"]) == REQUIRED_FIELDS
 
 
-def test_committed_policy_blocks_before_any_file_is_read(committed, tmp_path):
+def test_committed_policy_blocks_before_its_grant_date(committed, tmp_path):
     missing_root = tmp_path / "never-created"
     pages = {"x.txt": PageRecord(page_id=1, oldid=2, retrieved_at=RETRIEVED)}
     with pytest.raises(ManifestBlocked) as blocked:
         build_manifest(missing_root, pages, committed, AS_OF)
-    assert "no_pinned_dump" in blocked.value.unmet
-    assert "no_valid_license_grant" in blocked.value.unmet
+    assert blocked.value.unmet == ("no_valid_license_grant",)
     assert license_grant_reference(committed, "automated_ingestion", AS_OF) is None
+
+
+def test_committed_policy_names_the_owner_grant_once_it_is_recorded(committed):
+    granted_on = date(2026, 12, 14)
+    assert license_grant_reference(committed, "automated_ingestion", granted_on) == (
+        "docs/data/HISTORICAL_SOURCE_POLICY.md#licence-grant-2026-12-14"
+    )
+    assert license_grant_reference(committed, "publication", granted_on) is None
 
 
 def test_a_grant_without_ingestion_blocks(committed, raw):

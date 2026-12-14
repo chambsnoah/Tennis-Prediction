@@ -1,6 +1,6 @@
 {
   "schema_version": 3,
-  "policy_version": "2026-12-11.1",
+  "policy_version": "2026-12-14.1",
   "reviewed_on": "2026-12-10",
   "issues": [
     9,
@@ -38,6 +38,11 @@
       "policy_version": "2026-12-11.1",
       "issue": 10,
       "change": "undated_match_evaluation_path_implemented"
+    },
+    {
+      "policy_version": "2026-12-14.1",
+      "issue": 10,
+      "change": "dump_pinned_and_owner_license_grant_recorded"
     }
   ],
   "decision": {
@@ -78,7 +83,7 @@
     "kind": "wikimedia_dump",
     "wiki": "enwiki",
     "content": "English Wikipedia ATP tour-level men's singles draw articles",
-    "selection": "selected_interim_pending_dump_pin",
+    "selection": "selected_interim_dump_pinned",
     "selected_by": "project_owner",
     "selected_on": "2026-12-10",
     "cost": {
@@ -86,9 +91,17 @@
       "evidence_url": "https://en.wikipedia.org/wiki/Wikipedia:Database_download",
       "reviewed_on": "2026-12-10"
     },
-    "access_status": "dump_not_pinned",
-    "revision": null,
-    "dump_evidence": null,
+    "access_status": "verified_at_pinned_revision",
+    "revision": "enwiki-20261201",
+    "dump_evidence": {
+      "url": "https://dumps.wikimedia.org/enwiki/20261201/",
+      "retrieved_on": "2026-12-14",
+      "status_file": "https://dumps.wikimedia.org/enwiki/20261201/dumpstatus.json",
+      "articles_multistream_status": "done",
+      "checksum_file": "https://dumps.wikimedia.org/enwiki/20261201/enwiki-20261201-sha1sums.txt",
+      "pinned_by": "project_owner",
+      "owner_instruction": "enwiki-20261201 (Recommended)"
+    },
     "terms_url": "https://foundation.wikimedia.org/wiki/Policy:Terms_of_Use",
     "terms_reviewed_on": "2026-12-10",
     "terms_verified": true,
@@ -119,30 +132,36 @@
     }
   },
   "permissions": {
-    "status": "blocked_until_dump_pinned_and_license_grant_recorded",
+    "status": "license_grant_recorded_publication_withheld",
     "approvals": [],
-    "license_grants": [],
-    "planned_license_grant": {
-      "actions": [
-        "automated_ingestion",
-        "paid_prize_pool_use"
-      ],
-      "withheld_actions": [
-        "publication"
-      ],
-      "withheld_reason": "sharealike_scope_for_shared_models_and_reports_unresolved",
-      "recorded_when": "a_dump_is_pinned_and_its_access_verified"
-    },
+    "license_grants": [
+      {
+        "decided_by": "project_owner",
+        "decided_on": "2026-12-14",
+        "owner_instruction": "Yes, I grant it",
+        "source_id": "enwiki_atp_singles_draws",
+        "source_revision": "enwiki-20261201",
+        "license": "CC-BY-SA-4.0",
+        "actions": [
+          "automated_ingestion",
+          "paid_prize_pool_use"
+        ],
+        "withheld_actions": [
+          "publication"
+        ],
+        "withheld_reason": "sharealike_scope_for_shared_models_and_reports_unresolved",
+        "attribution_required": true,
+        "review_reference": "docs/data/HISTORICAL_SOURCE_POLICY.md#licence-grant-2026-12-14"
+      }
+    ],
     "allowed_actions": {
-      "automated_ingestion": false,
+      "automated_ingestion": true,
       "publication": false,
-      "paid_prize_pool_use": false
+      "paid_prize_pool_use": true
     },
     "private_cache_is_not_permission": true,
     "confidential_evidence_location": "external_private_storage",
     "required_review": [
-      "dump_pin_and_access",
-      "license_grant_record",
       "model_and_report_publication"
     ],
     "permitted_without_source_permission": [
@@ -152,7 +171,9 @@
   },
   "gates": {
     "source_access_and_pinned_revision": {
-      "status": "pending_dump_pin"
+      "status": "complete",
+      "completed_on": "2026-12-14",
+      "revision": "enwiki-20261201"
     },
     "current_terms_and_license_scope": {
       "status": "complete_private_use",
@@ -160,16 +181,14 @@
       "open_question": "sharealike_scope_for_shared_models_and_reports"
     },
     "license_grant": {
-      "status": "pending",
-      "blocked_by": [
-        "source_access_and_pinned_revision"
+      "status": "complete",
+      "completed_on": "2026-12-14",
+      "withheld_actions": [
+        "publication"
       ]
     },
     "coverage_quality_audit": {
-      "status": "not_started",
-      "blocked_by": [
-        "license_grant"
-      ]
+      "status": "not_started"
     },
     "evaluation_splits": {
       "status": "preserved"
@@ -189,8 +208,8 @@
       "completed_on": "2026-12-10"
     },
     "real_data_ingestion_notice": {
-      "status": "blocked",
-      "real_data_retrieval_allowed": false
+      "status": "open_for_pinned_dump",
+      "real_data_retrieval_allowed": true
     }
   },
   "coverage": {
@@ -304,7 +323,9 @@
       "permission_reference",
       "page_id",
       "oldid"
-    ]
+    ],
+    "fetch_strategy": "multistream_index_then_selected_streams",
+    "fetch_strategy_chosen_by": "project_owner"
   },
   "workbook_privacy": {
     "review_status": "not_reviewed",
