@@ -76,7 +76,7 @@ def test_a_disqualification_is_quarantined_with_its_own_reason(cell):
     assert parsed.quarantined[0].reason == "disqualification"
 
 
-def test_qualifying_brackets_are_skipped_and_not_numbered():
+def test_qualifying_brackets_are_skipped_but_keep_their_position():
     text = (
         "==Draw==\n" + _one_match(["'''6'''"], ["1"])
         + "\n==Qualifying==\n===Qualifying draw===\n====First qualifier====\n"
@@ -86,7 +86,7 @@ def test_qualifying_brackets_are_skipped_and_not_numbered():
     parsed = parse_draws(text)
     assert parsed.qualifying_brackets == 1
     assert [(m.bracket, m.winner.name) for m in parsed.matches] == [
-        (0, "A Invented"), (1, "A After"),
+        (0, "A Invented"), (2, "A After"),
     ]
 
 

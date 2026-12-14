@@ -142,7 +142,9 @@ class ParsedDraw:
     repeats: int = 0
     """Results shown again in a later bracket, such as a "Finals" bracket."""
     qualifying_brackets: int = 0
-    """Brackets under a qualifying heading, skipped as excluded draws."""
+    """Brackets under a qualifying heading, skipped as excluded draws. They
+    keep their place in the bracket numbering, so ``bracket`` stays the
+    template's position in the article."""
 
 
 @dataclass(frozen=True)
@@ -603,11 +605,12 @@ def parse_draws(wikitext: str) -> ParsedDraw:
     index = 0
     for excluded, section in _sections(text):
         for body in _brackets(section):
+            position = index
+            index += 1
             if excluded:
                 qualifying += 1
                 continue
-            found, bye_count, unfilled_count, trouble = _parse_bracket(index, body)
-            index += 1
+            found, bye_count, unfilled_count, trouble = _parse_bracket(position, body)
             matches.extend(found)
             byes += bye_count
             unfilled += unfilled_count
