@@ -469,7 +469,11 @@ def _bracket_params(
             third_name = _clean(_TAG.sub(" ", value)) or None
     if set(third) - {1, 2}:
         return rounds, slots, True, None
-    third = {slot: cell for slot, cell in third.items() if any(v for v in cell.values())}
+    third = {
+        slot: cell
+        for slot, cell in third.items()
+        if any(_clean(_TAG.sub(" ", _unwrap(value))) for value in cell.values())
+    }
     if third:
         if not slots:
             return rounds, slots, True, None
@@ -734,11 +738,14 @@ def _drop_repeats(
         if len(group) == 1:
             kept.append(match)
             continue
+        # Pairwise, like the grouping: a plain-name showing matches two
+        # different linked winners by name, but they still disagree.
         same = all(
-            _same_entrant(other.winner, match.winner)
-            and other.status is match.status
-            and other.sets == match.sets
-            for other in group[1:]
+            _same_entrant(first.winner, second.winner)
+            and first.status is second.status
+            and first.sets == second.sets
+            for first in group
+            for second in group
         )
         if same:
             kept.append(match)
