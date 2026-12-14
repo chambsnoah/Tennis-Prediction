@@ -319,8 +319,20 @@ Tests use synthetic records only and never read the separate `/tennis` project.
 
 ## Historical Ingestion
 
-`tennis_api.ingestion` holds the #10 ingestion pieces. Nothing in it fetches
-data; real retrieval stays blocked until the source policy's gates allow it.
+`tennis_api.ingestion` holds the #10 ingestion pieces. Only `dump_retrieval`
+and the `fetch_enwiki` command fetch data, and only from the dump the source
+policy pins, on a day `evaluate_gates` allows `automated_ingestion`.
+
+**Dump retrieval.** The pinned dump's `pages-articles-multistream` file is a
+sequence of bzip2 streams of about 100 pages, with an index of
+`offset:page id:title` lines. `fetch_pages` looks the wanted titles up in the
+index and reads only their streams with HTTP byte ranges; `store_pages` keeps
+each wanted page's exact `<page>` bytes as `pages/<page id>-<oldid>.xml`,
+write-once, with its retrieval time in `pages.json`. `season_calendar.draw_titles`
+picks the singles draws a season article's schedule links (plain links or the
+`dl2` template). `python -m tennis_api.ingestion.fetch_enwiki` fetches the
+season articles, then their draws, follows redirects, and writes a raw manifest.
+Raw pages and manifests live outside git (the ignored `cache/` folder).
 
 **Raw manifests.** `build_manifest(root, pages, policy, as_of)` hashes raw files
 already on disk into a `RawManifest` that carries every field the policy's
