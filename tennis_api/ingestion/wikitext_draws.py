@@ -14,16 +14,23 @@ with numbered parameters::
     | RD1-score02-2='''7'''
 
 Round ``r`` slot ``2m-1`` meets slot ``2m`` in match ``m``; the winner is the
-bold entrant; a superscript is the loser's tiebreak points in that set; ``w/o``
-marks a walkover; ``r`` or ``ret`` after a set marks a retirement; ``Bye`` is a
-bye, which is not a match (policy ``result_semantics.bye``).
+bold entrant; a superscript is a player's tiebreak points in that set, written
+for the set loser only or for both players; ``w/o`` marks a walkover; ``r`` or
+``ret`` after a set marks a retirement; ``Bye`` is a bye, which is not a match
+(policy ``result_semantics.bye``).
 
-This module was written from that general convention, **not** from any real
-article or dump: no draw text was read, and the tests use invented wikitext
-only. The marker forms above are assumptions for the coverage audit to check
-against the pinned dump. Anything the parser does not recognise is quarantined
-with a reason (``unparseable_score`` and others) rather than guessed, so an
-unexpected layout lowers coverage instead of inventing results.
+The module was first written from that general convention, then checked
+against the draw articles of the pinned ``enwiki-20261201`` dump, which use a
+few more forms: tiebreak points on both players, markers wrapped in
+``<small>`` or ``{{small|...}}``, ``1/r`` and ``6<sup>4r</sup>`` for
+retirements, and ``d`` for a disqualification (quarantined as
+``disqualification``: the policy defines no result for it). Brackets under a
+qualifying heading are skipped, because qualifying draws are excluded (policy
+``included_events``), and the "Finals" bracket that repeats a section's last
+rounds is counted once. The tests still use invented wikitext only. Anything
+the parser does not recognise is quarantined with a reason
+(``unparseable_score`` and others) rather than guessed, so an unexpected layout
+lowers coverage instead of inventing results.
 
 The output is draw-level: display names, link targets and raw seed text, not
 canonical player ids or ``Match`` records. Mapping entrants to reviewed player
@@ -37,9 +44,11 @@ from enum import Enum
 import re
 from typing import Iterator
 
-_BRACKET_NAME = re.compile(r"\s*\d+TeamBracket[-\w]*Tennis[-\w]*\s*", re.IGNORECASE)
+_BRACKET_NAME = re.compile(r"\s*\d+TeamBracket(?:-[-\w]*)?\s*", re.IGNORECASE)
 _PARAM = re.compile(r"RD(\d+)-(seed|team|score)(\d+)(?:-(\d+))?", re.IGNORECASE)
 _ROUND_NAME = re.compile(r"RD(\d+)", re.IGNORECASE)
+_THIRD = re.compile(r"3rd-(seed|team|score)(\d+)(?:-(\d+))?", re.IGNORECASE)
+_THIRD_NAME = re.compile(r"3rd", re.IGNORECASE)
 _COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
 _LINK = re.compile(r"\[\[([^\[\]|]+)(?:\|([^\[\]]*))?\]\]")
 _BOLD = re.compile(r"'''(.*?)'''", re.DOTALL)
@@ -51,6 +60,18 @@ _RETIRED = re.compile(
     re.IGNORECASE,
 )
 _WALKOVER = re.compile(r"w/?o\.?", re.IGNORECASE)
+_DISQUALIFIED = re.compile(
+    r"(?:(\d{1,2})(?:<sup>\s*\d{1,2}\s*</sup>)?)?\s*(?:<sup>)?\s*(?:d|def|dq)\.?\s*(?:</sup>)?",
+    re.IGNORECASE,
+)
+_SUP = re.compile(r"<\s*(/?)\s*sup\s*>", re.IGNORECASE)
+_SIZE_TAG = re.compile(r"</?\s*(?:small|big|span)\b[^>]*>", re.IGNORECASE)
+_SUP_RETIRED = re.compile(r"<sup>\s*(\d{1,2})\s*((?:r|ret)\.?)\s*</sup>", re.IGNORECASE)
+_SLASH_RETIRED = re.compile(r"(\d)\s*/\s*(?=(?:r|ret)\b)", re.IGNORECASE)
+_HEADING = re.compile(r"^(=+)\s*(.*?)\s*\1\s*$", re.MULTILINE)
+_QUALIFYING = re.compile(r"qualif", re.IGNORECASE)
+_TIEBREAK_TARGETS = (7, 10)
+"""Points a tiebreak is played to: 7, or 10 for a deciding-set tiebreak."""
 _MAX_SETS = 5
 _MAX_DIGITS = 4
 _WRAPPERS = frozenset({"nowrap", "nobr", "small", "big"})
@@ -118,6 +139,10 @@ class ParsedDraw:
     unfilled: int
     """Pairs with one entrant and an empty opponent slot, e.g. not yet played."""
     quarantined: tuple[DrawProblem, ...]
+    repeats: int = 0
+    """Results shown again in a later bracket, such as a "Finals" bracket."""
+    qualifying_brackets: int = 0
+    """Brackets under a qualifying heading, skipped as excluded draws."""
 
 
 @dataclass(frozen=True)
@@ -186,18 +211,31 @@ def _split_params(body: str) -> list[str]:
     return parts
 
 
+def _kept(parts: list[str]) -> str:
+    """What a template leaves in a cell: a formatting wrapper its text, a flag
+    template its linked athlete (``{{flagIOCathlete|[[Name]]|ARG|...}}``),
+    anything else nothing."""
+    name = parts[0].strip().casefold()
+    if name in _WRAPPERS and len(parts) > 1:
+        return parts[1]
+    if name.startswith("flag") and name.endswith(("athlete", "medalist")):
+        for part in parts[1:]:
+            if "[[" in part and "=" not in part.split("[[", 1)[0]:
+                return part
+    return " "
+
+
 def _unwrap(value: str) -> str:
-    """Keep the text of formatting wrappers such as ``{{nowrap|...}}``; drop
-    every other template (flags and the like). One nesting level per pass, so
-    depth is bounded by the input, not the call stack."""
+    """Keep the text of formatting wrappers such as ``{{nowrap|...}}`` and the
+    linked athlete of a flag template; drop every other template (flag icons
+    and the like). One nesting level per pass, so depth is bounded by the
+    input, not the call stack."""
     while True:
         bodies = list(_templates(value))
         if not bodies:
             return value
         for body in bodies:
-            parts = _split_params(body)
-            keep = parts[0].strip().casefold() in _WRAPPERS and len(parts) > 1
-            value = value.replace("{{" + body + "}}", parts[1] if keep else " ", 1)
+            value = value.replace("{{" + body + "}}", _kept(_split_params(body)), 1)
 
 
 def _clean(value: str) -> str:
@@ -242,11 +280,28 @@ def _bold(team: str) -> bool:
     return any(_entrant(span, None) is not None for span in _BOLD.findall(text))
 
 
+def _score_text(value: str) -> str:
+    """A score cell reduced to digits, ``<sup>`` and markers.
+
+    Size wrappers (``<small>``, ``{{small|...}}``) keep their text, a link keeps
+    its label, other templates go, ``<SUP>`` is lower-cased, and the
+    retirement forms ``1/r`` and ``6<sup>4r</sup>`` become ``1 r`` and
+    ``6<sup>4</sup> r``.
+    """
+    text = _LINK.sub(
+        lambda link: link.group(2) if link.group(2) is not None else link.group(1),
+        _unwrap(value),
+    )
+    text = _SUP.sub(lambda tag: f"<{tag.group(1)}sup>", _SIZE_TAG.sub(" ", text))
+    text = _SUP_RETIRED.sub(r"<sup>\1</sup> \2", text)
+    return _clean(_SLASH_RETIRED.sub(r"\1 ", text))
+
+
 def _cell(value: str) -> _Cell:
-    text = _clean(value)
+    text = _score_text(value)
     if not text:
         return _Cell(None, None, False, False)
-    if _WALKOVER.fullmatch(text):
+    if _WALKOVER.fullmatch(_clean(_TAG.sub(" ", text))):
         return _Cell(None, None, False, True)
     games = _GAMES.fullmatch(text)
     if games:
@@ -257,6 +312,8 @@ def _cell(value: str) -> _Cell:
         played = int(retired.group(1)) if retired.group(1) else None
         tiebreak = int(retired.group(2)) if retired.group(2) else None
         return _Cell(played, tiebreak, True, False)
+    if _DISQUALIFIED.fullmatch(text):
+        raise _Unparseable(text, "disqualification")
     raise _Unparseable(text)
 
 
@@ -292,23 +349,40 @@ def _sets(
             raise _Unparseable("gap_between_sets")
         if winner_cell.games is None or loser_cell.games is None:
             raise _Unparseable("one_sided_set")
-        tiebreaks = [
-            cell.tiebreak for cell in (winner_cell, loser_cell) if cell.tiebreak is not None
-        ]
-        if len(tiebreaks) > 1:
-            raise _Unparseable("two_tiebreak_scores")
-        # The superscript belongs to the side that lost the set.
         won, lost = winner_cell.games, loser_cell.games
-        if (winner_cell.tiebreak is not None and won >= lost) or (
-            loser_cell.tiebreak is not None and lost >= won
-        ):
-            raise _Unparseable("tiebreak_on_set_winner")
-        sets.append(
-            SetScore(winner_cell.games, loser_cell.games, tiebreaks[0] if tiebreaks else None)
-        )
+        tiebreak: int | None
+        if winner_cell.tiebreak is not None and loser_cell.tiebreak is not None:
+            tiebreak = _both_tiebreaks(won, lost, winner_cell.tiebreak, loser_cell.tiebreak)
+        else:
+            # A single superscript belongs to the side that lost the set.
+            if (winner_cell.tiebreak is not None and won >= lost) or (
+                loser_cell.tiebreak is not None and lost >= won
+            ):
+                raise _Unparseable("tiebreak_on_set_winner")
+            tiebreak = (
+                winner_cell.tiebreak if winner_cell.tiebreak is not None else loser_cell.tiebreak
+            )
+        sets.append(SetScore(won, lost, tiebreak))
     if not sets and not retired:
         raise _Unparseable("no_score")
     return (DrawStatus.RETIRED if retired else DrawStatus.COMPLETED), tuple(sets)
+
+
+def _both_tiebreaks(won: int, lost: int, winner_points: int, loser_points: int) -> int:
+    """The set loser's points when both players' tiebreak points are shown.
+
+    The set must be one game apart, and the set winner's points must be what a
+    tiebreak to 7 or to 10 ends on: the target, or two clear past it.
+    Otherwise the score contradicts itself and is quarantined.
+    """
+    set_winner, set_loser = (
+        (winner_points, loser_points) if won > lost else (loser_points, winner_points)
+    )
+    if abs(won - lost) != 1 or not any(
+        set_winner == max(target, set_loser + 2) for target in _TIEBREAK_TARGETS
+    ):
+        raise _Unparseable("tiebreak_points", "tiebreak_points_inconsistent")
+    return set_loser
 
 
 def _set_won(score: SetScore) -> bool | None:
@@ -331,32 +405,57 @@ def _consistent(status: DrawStatus, sets: tuple[SetScore, ...]) -> bool:
 
 def _bracket_params(
     body: str,
-) -> tuple[dict[int, str], dict[tuple[int, int], dict[str, str]], bool]:
-    """Round names, per (round, slot) the seed, team and score cells, and
-    whether any round, slot or set number is too long to read."""
+) -> tuple[dict[int, str], dict[tuple[int, int], dict[str, str]], bool, str | None]:
+    """Round names, per (round, slot) the seed, team and score cells, whether
+    any round, slot or set number is too long to read, and the name of a
+    third-place match.
+
+    A third-place match (``3rd-team1``, ``3rd-score2-1``, named by ``3rd``) is
+    placed in the final round as match 2, slots 3 and 4: it is played at the
+    final's stage and nobody advances from it.
+    """
     rounds: dict[int, str] = {}
     slots: dict[tuple[int, int], dict[str, str]] = {}
+    third: dict[int, dict[str, str]] = {}
+    third_name: str | None = None
     unreadable = False
     for part in _split_params(body)[1:]:
         key, separator, value = part.partition("=")
         if not separator:
             continue
         key = key.strip()
-        param = _PARAM.fullmatch(key) or _ROUND_NAME.fullmatch(key)
+        param = _PARAM.fullmatch(key) or _ROUND_NAME.fullmatch(key) or _THIRD.fullmatch(key)
         if param and any(len(group) > _MAX_DIGITS for group in param.groups() if group and group.isdigit()):
             unreadable = True
             continue
         param = _PARAM.fullmatch(key)
-        if param:
-            round_number, kind, slot, set_number = param.groups()
-            cell = slots.setdefault((int(round_number), int(slot)), {})
+        third_param = _THIRD.fullmatch(key)
+        if param or third_param:
+            if param:
+                round_number, kind, slot, set_number = param.groups()
+                cell = slots.setdefault((int(round_number), int(slot)), {})
+            else:
+                assert third_param is not None
+                kind, slot, set_number = third_param.groups()
+                cell = third.setdefault(int(slot), {})
             name = kind.lower() if set_number is None else f"score-{int(set_number)}"
             cell[name] = value.strip()
             continue
         round_name = _ROUND_NAME.fullmatch(key)
         if round_name:
             rounds[int(round_name.group(1))] = _clean(_TAG.sub(" ", value))
-    return rounds, slots, unreadable
+        elif _THIRD_NAME.fullmatch(key):
+            third_name = _clean(_TAG.sub(" ", value)) or None
+    if third:
+        if set(third) - {1, 2} or not slots:
+            return rounds, slots, True, None
+        final_round = max(round_number for round_number, _ in slots)
+        if any(slot > 2 for round_number, slot in slots if round_number == final_round):
+            return rounds, slots, True, None
+        for slot, cell in third.items():
+            slots[(final_round, slot + 2)] = cell
+        third_name = third_name or "Third place"
+    return rounds, slots, unreadable, third_name if third else None
 
 
 def _scores(cell: dict[str, str]) -> list[str]:
@@ -371,7 +470,8 @@ def _scores(cell: dict[str, str]) -> list[str]:
 def _parse_bracket(
     index: int, body: str
 ) -> tuple[list[DrawMatch], int, int, list[DrawProblem]]:
-    rounds, slots, unreadable_parameter = _bracket_params(body)
+    rounds, slots, unreadable_parameter, third_name = _bracket_params(body)
+    final_round = max((round_number for round_number, _ in slots), default=0)
     if unreadable_parameter:
         return [], 0, 0, [DrawProblem(index, 0, 0, "unreadable_parameter")]
     matches: list[DrawMatch] = []
@@ -429,7 +529,11 @@ def _parse_bracket(
             DrawMatch(
                 bracket=index,
                 round_number=round_number,
-                round_name=rounds.get(round_number),
+                round_name=(
+                    third_name
+                    if third_name is not None and (round_number, match_number) == (final_round, 2)
+                    else rounds.get(round_number)
+                ),
                 match_number=match_number,
                 winner=winner,
                 loser=loser,
@@ -495,10 +599,76 @@ def parse_draws(wikitext: str) -> ParsedDraw:
     problems: list[DrawProblem] = []
     byes = 0
     unfilled = 0
-    for index, body in enumerate(_brackets(text)):
-        found, bye_count, unfilled_count, trouble = _parse_bracket(index, body)
-        matches.extend(found)
-        byes += bye_count
-        unfilled += unfilled_count
-        problems.extend(trouble)
-    return ParsedDraw(tuple(matches), byes, unfilled, tuple(problems))
+    qualifying = 0
+    index = 0
+    for excluded, section in _sections(text):
+        for body in _brackets(section):
+            if excluded:
+                qualifying += 1
+                continue
+            found, bye_count, unfilled_count, trouble = _parse_bracket(index, body)
+            index += 1
+            matches.extend(found)
+            byes += bye_count
+            unfilled += unfilled_count
+            problems.extend(trouble)
+    kept, repeats = _drop_repeats(matches, problems)
+    return ParsedDraw(tuple(kept), byes, unfilled, tuple(problems), repeats, qualifying)
+
+
+def _sections(text: str) -> Iterator[tuple[bool, str]]:
+    """Article text split at headings, each flagged if it sits under a
+    qualifying heading at any level."""
+    path: list[tuple[int, str]] = []
+    start = 0
+    for heading in _HEADING.finditer(text):
+        yield any(_QUALIFYING.search(name) for _, name in path), text[start:heading.start()]
+        level = len(heading.group(1))
+        path = [entry for entry in path if entry[0] < level] + [(level, heading.group(2))]
+        start = heading.start()
+    yield any(_QUALIFYING.search(name) for _, name in path), text[start:]
+
+
+def _entrant_key(entrant: DrawEntrant) -> str:
+    return (entrant.link if entrant.link is not None else entrant.name).strip().casefold()
+
+
+def _drop_repeats(
+    matches: list[DrawMatch], problems: list[DrawProblem]
+) -> tuple[list[DrawMatch], int]:
+    """Keep the first showing of each result.
+
+    In a knockout draw two players meet at most once, so the same pair in two
+    brackets is one match shown twice (a "Finals" bracket repeats the
+    sections' last rounds). Identical showings count as repeats; showings that
+    disagree on the winner, status or score are all quarantined.
+    """
+    groups: dict[frozenset[str], list[DrawMatch]] = {}
+    for match in matches:
+        pair = frozenset((_entrant_key(match.winner), _entrant_key(match.loser)))
+        groups.setdefault(pair, []).append(match)
+    kept: list[DrawMatch] = []
+    repeats = 0
+    for match in matches:
+        group = groups[frozenset((_entrant_key(match.winner), _entrant_key(match.loser)))]
+        if match is not group[0]:
+            continue
+        if len(group) == 1:
+            kept.append(match)
+            continue
+        same = all(
+            _entrant_key(other.winner) == _entrant_key(match.winner)
+            and other.status is match.status
+            and other.sets == match.sets
+            for other in group[1:]
+        )
+        if same:
+            kept.append(match)
+            repeats += len(group) - 1
+        else:
+            problems.extend(
+                DrawProblem(other.bracket, other.round_number, other.match_number,
+                            "repeated_result_disagrees")
+                for other in group
+            )
+    return kept, repeats

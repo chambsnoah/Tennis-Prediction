@@ -151,14 +151,14 @@ def test_unreadable_pairs_are_quarantined_with_a_reason(winner_team, loser_team,
     ]
 
 
-def test_two_tiebreak_scores_in_one_set_are_unparseable():
+def test_tiebreak_points_that_cannot_end_a_tiebreak_are_quarantined():
     text = _bracket("""
 | RD1-team01='''[[A Invented]]'''
 | RD1-score01-1='''7'''<sup>5</sup>
 | RD1-team02=[[B Invented]]
 | RD1-score02-1=6<sup>3</sup>
 """, name="2TeamBracket-Tennis3")
-    assert parse_draws(text).quarantined[0].reason == "unparseable_score"
+    assert parse_draws(text).quarantined[0].reason == "tiebreak_points_inconsistent"
 
 
 def test_a_winner_who_does_not_advance_is_quarantined():
@@ -190,9 +190,10 @@ def test_advancement_matches_unlinked_later_rounds_by_display_name():
     assert len(parsed.matches) == 1 and parsed.quarantined == ()
 
 
-def test_only_tennis_bracket_templates_are_read_in_article_order():
+def test_only_bracket_templates_are_read_in_article_order():
+    # Some draw articles use the generic NTeamBracket templates for the draw.
     other = "{{Infobox tennis event|edition=Invented}}"
-    football = _bracket("| RD1-team01='''[[X]]'''\n| RD1-team02=[[Y]]", name="4TeamBracket")
+    generic = _bracket("| RD1-team01='''[[X]]'''\n| RD1-team02=[[Y]]", name="4TeamBracket")
     finals = _bracket("""
 | RD1-team01='''[[Alpha Invented]]'''
 | RD1-score01-1='''6'''
@@ -205,10 +206,11 @@ def test_only_tennis_bracket_templates_are_read_in_article_order():
 | RD1-team02='''[[Delta Invented]]'''
 | RD1-score02-1='''6'''
 """, name="16TeamBracket-Compact-Tennis3")
-    parsed = parse_draws("\n".join((other, football, finals, section)))
+    parsed = parse_draws("\n".join((other, generic, finals, section)))
     assert [(m.bracket, m.winner.link) for m in parsed.matches] == [
-        (0, "Alpha Invented"), (1, "Delta Invented"),
+        (1, "Alpha Invented"), (2, "Delta Invented"),
     ]
+    assert [(p.bracket, p.reason) for p in parsed.quarantined] == [(0, "unparseable_score")]
 
 
 def test_nested_templates_and_file_links_do_not_split_parameters():
