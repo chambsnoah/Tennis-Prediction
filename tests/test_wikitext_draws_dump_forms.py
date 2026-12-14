@@ -151,3 +151,59 @@ def test_a_third_place_slot_beyond_two_is_unreadable():
     parsed = parse_draws(text)
     assert parsed.matches == ()
     assert [p.reason for p in parsed.quarantined] == ["unreadable_parameter"]
+
+
+@pytest.mark.parametrize("cell", ["{{Unknown score|6}}", "{{small|{{Unknown score|6}}}}"])
+def test_a_score_in_an_unsupported_template_is_quarantined_not_dropped(cell):
+    parsed = parse_draws(_one_match(["'''6'''", cell], ["4", "3"]))
+    assert parsed.matches == ()
+    assert [p.reason for p in parsed.quarantined] == ["unparseable_score"]
+
+
+def test_empty_third_place_parameters_leave_the_semifinals_alone():
+    rows = [
+        "| RD1=Semifinals", "| RD2=Final",
+        "| RD1-team01='''[[A Invented]]'''", "| RD1-score01-1='''6'''",
+        "| RD1-team02=[[B Invented]]", "| RD1-score02-1=1",
+        "| RD1-team03='''[[C Invented]]'''", "| RD1-score03-1='''6'''",
+        "| RD1-team04=[[D Invented]]", "| RD1-score04-1=2",
+        "| 3rd-team1=", "| 3rd-team2=", "| 3rd-seed1=", "| 3rd-score1-1=",
+    ]
+    parsed = parse_draws(_bracket(rows, "4TeamBracket-Tennis3"))
+    assert parsed.quarantined == ()
+    assert len(parsed.matches) == 2
+
+
+def test_a_wrapper_spanning_a_heading_keeps_both_brackets():
+    first = _one_match(["'''6'''", "'''6'''"], ["1", "1"], "First")
+    second = _one_match(["'''6'''", "'''6'''"], ["2", "2"], "Second")
+    parsed = parse_draws("{{Wrapper|\n" + first + "\n== Draw ==\n" + second + "\n}}")
+    assert [(m.bracket, m.winner.name) for m in parsed.matches] == [
+        (0, "A First"), (1, "A Second")
+    ]
+
+
+def test_a_repeat_linked_once_and_shown_as_text_once_counts_once():
+    linked = _bracket([
+        "| RD1-team01='''[[Alpha Invented|A Invented]]'''", "| RD1-score01-1='''6'''",
+        "| RD1-team02=[[Beta Invented|B Invented]]", "| RD1-score02-1=3",
+    ])
+    plain = _bracket([
+        "| RD1-team01='''A Invented'''", "| RD1-score01-1='''6'''",
+        "| RD1-team02=B Invented", "| RD1-score02-1=3",
+    ])
+    parsed = parse_draws(linked + "\n" + plain)
+    assert (len(parsed.matches), parsed.repeats, parsed.quarantined) == (1, 1, ())
+
+
+def test_different_links_with_one_display_name_stay_two_results():
+    first = _bracket([
+        "| RD1-team01='''[[Alpha Invented|A Invented]]'''", "| RD1-score01-1='''6'''",
+        "| RD1-team02=[[Beta Invented|B Invented]]", "| RD1-score02-1=3",
+    ])
+    second = _bracket([
+        "| RD1-team01='''[[Alan Invented|A Invented]]'''", "| RD1-score01-1='''6'''",
+        "| RD1-team02=[[Beta Invented|B Invented]]", "| RD1-score02-1=3",
+    ])
+    parsed = parse_draws(first + "\n" + second)
+    assert (len(parsed.matches), parsed.repeats) == (2, 0)

@@ -282,6 +282,22 @@ def _bold(team: str) -> bool:
     return any(_entrant(span, None) is not None for span in _BOLD.findall(text))
 
 
+def _foreign_templates(value: str) -> list[str]:
+    """Templates in a score cell other than formatting wrappers, at any depth.
+
+    A score inside one (``{{Unknown score|6}}``) cannot be read, and dropping
+    it would shorten the score instead of quarantining it."""
+    found: list[str] = []
+    pending = list(_templates(value))
+    while pending:
+        parts = _split_params(pending.pop())
+        if parts[0].strip().casefold() not in _WRAPPERS:
+            found.append("{{" + "|".join(parts) + "}}")
+        else:
+            pending.extend(body for part in parts[1:] for body in _templates(part))
+    return found
+
+
 def _score_text(value: str) -> str:
     """A score cell reduced to digits, ``<sup>`` and markers.
 
@@ -290,6 +306,9 @@ def _score_text(value: str) -> str:
     retirement forms ``1/r`` and ``6<sup>4r</sup>`` become ``1 r`` and
     ``6<sup>4</sup> r``.
     """
+    unsupported = _foreign_templates(value)
+    if unsupported:
+        raise _Unparseable(unsupported[0])
     text = _LINK.sub(
         lambda link: link.group(2) if link.group(2) is not None else link.group(1),
         _unwrap(value),
@@ -448,8 +467,11 @@ def _bracket_params(
             rounds[int(round_name.group(1))] = _clean(_TAG.sub(" ", value))
         elif _THIRD_NAME.fullmatch(key):
             third_name = _clean(_TAG.sub(" ", value)) or None
+    if set(third) - {1, 2}:
+        return rounds, slots, True, None
+    third = {slot: cell for slot, cell in third.items() if any(v for v in cell.values())}
     if third:
-        if set(third) - {1, 2} or not slots:
+        if not slots:
             return rounds, slots, True, None
         final_round = max(round_number for round_number, _ in slots)
         if any(slot > 2 for round_number, slot in slots if round_number == final_round):
@@ -575,18 +597,38 @@ def _check_advancement(
     return kept
 
 
-def _brackets(text: str) -> Iterator[str]:
-    """Tennis bracket bodies in article order, also inside wrapper templates.
-
-    A bracket's own parameters are not searched, so each is parsed once.
-    """
-    pending = list(reversed(list(_templates(text))))
-    while pending:
-        body = pending.pop()
-        if _BRACKET_NAME.fullmatch(body.split("|", 1)[0]):
-            yield body
+def _template_spans(text: str, base: int = 0) -> Iterator[tuple[int, str]]:
+    """Each outermost ``{{...}}`` body with the offset where it starts."""
+    depth = 0
+    start = 0
+    index = 0
+    while index < len(text) - 1:
+        pair = text[index:index + 2]
+        if pair == "{{":
+            if depth == 0:
+                start = index
+            depth += 1
+            index += 2
+        elif pair == "}}" and depth:
+            depth -= 1
+            if depth == 0:
+                yield base + start, text[start + 2:index]
+            index += 2
         else:
-            pending.extend(reversed(list(_templates(body))))
+            index += 1
+
+
+def _brackets(text: str) -> Iterator[tuple[int, str]]:
+    """Bracket bodies and their offsets in article order, also inside wrapper
+    templates. A bracket's own parameters are not searched, so each is parsed
+    once."""
+    pending = list(reversed(list(_template_spans(text))))
+    while pending:
+        offset, body = pending.pop()
+        if _BRACKET_NAME.fullmatch(body.split("|", 1)[0]):
+            yield offset, body
+        else:
+            pending.extend(reversed(list(_template_spans(body, offset + 2))))
 
 
 def parse_draws(wikitext: str) -> ParsedDraw:
@@ -603,37 +645,55 @@ def parse_draws(wikitext: str) -> ParsedDraw:
     unfilled = 0
     qualifying = 0
     index = 0
-    for excluded, section in _sections(text):
-        for body in _brackets(section):
-            position = index
-            index += 1
-            if excluded:
-                qualifying += 1
-                continue
-            found, bye_count, unfilled_count, trouble = _parse_bracket(position, body)
-            matches.extend(found)
-            byes += bye_count
-            unfilled += unfilled_count
-            problems.extend(trouble)
+    qualifying_from = _qualifying_ranges(text)
+    for offset, body in _brackets(text):
+        position = index
+        index += 1
+        if any(start <= offset < end for start, end in qualifying_from):
+            qualifying += 1
+            continue
+        found, bye_count, unfilled_count, trouble = _parse_bracket(position, body)
+        matches.extend(found)
+        byes += bye_count
+        unfilled += unfilled_count
+        problems.extend(trouble)
     kept, repeats = _drop_repeats(matches, problems)
     return ParsedDraw(tuple(kept), byes, unfilled, tuple(problems), repeats, qualifying)
 
 
-def _sections(text: str) -> Iterator[tuple[bool, str]]:
-    """Article text split at headings, each flagged if it sits under a
-    qualifying heading at any level."""
+def _qualifying_ranges(text: str) -> list[tuple[int, int]]:
+    """Spans of text that sit under a qualifying heading at any level.
+
+    Brackets are found in the whole text first and only then placed by
+    offset, so a wrapper template that spans a heading is not cut in two."""
+    ranges: list[tuple[int, int]] = []
     path: list[tuple[int, str]] = []
     start = 0
     for heading in _HEADING.finditer(text):
-        yield any(_QUALIFYING.search(name) for _, name in path), text[start:heading.start()]
+        if any(_QUALIFYING.search(name) for _, name in path):
+            ranges.append((start, heading.start()))
         level = len(heading.group(1))
         path = [entry for entry in path if entry[0] < level] + [(level, heading.group(2))]
         start = heading.start()
-    yield any(_QUALIFYING.search(name) for _, name in path), text[start:]
+    if any(_QUALIFYING.search(name) for _, name in path):
+        ranges.append((start, len(text)))
+    return ranges
 
 
-def _entrant_key(entrant: DrawEntrant) -> str:
-    return (entrant.link if entrant.link is not None else entrant.name).strip().casefold()
+def _tokens(entrant: DrawEntrant) -> set[str]:
+    """Strings two showings of this entrant must share at least one of."""
+    found = {"name:" + entrant.name.strip().casefold()}
+    if entrant.link is not None:
+        found.add("link:" + entrant.link.strip().casefold())
+    return found
+
+
+def _same_pair(first: DrawMatch, second: DrawMatch) -> bool:
+    return (
+        _same_entrant(first.winner, second.winner) and _same_entrant(first.loser, second.loser)
+    ) or (
+        _same_entrant(first.winner, second.loser) and _same_entrant(first.loser, second.winner)
+    )
 
 
 def _drop_repeats(
@@ -646,21 +706,32 @@ def _drop_repeats(
     sections' last rounds). Identical showings count as repeats; showings that
     disagree on the winner, status or score are all quarantined.
     """
-    groups: dict[frozenset[str], list[DrawMatch]] = {}
-    for match in matches:
-        pair = frozenset((_entrant_key(match.winner), _entrant_key(match.loser)))
-        groups.setdefault(pair, []).append(match)
+    by_token: dict[str, list[int]] = {}
+    for number, match in enumerate(matches):
+        for token in _tokens(match.winner):
+            by_token.setdefault(token, []).append(number)
+    claimed: set[int] = set()
     kept: list[DrawMatch] = []
     repeats = 0
-    for match in matches:
-        group = groups[frozenset((_entrant_key(match.winner), _entrant_key(match.loser)))]
-        if match is not group[0]:
+    for number, match in enumerate(matches):
+        if number in claimed:
             continue
+        candidates = sorted({
+            other
+            for entrant in (match.winner, match.loser)
+            for token in _tokens(entrant)
+            for other in by_token.get(token, ())
+            if other > number and other not in claimed
+        })
+        group = [match] + [
+            matches[other] for other in candidates if _same_pair(match, matches[other])
+        ]
+        claimed.update(other for other in candidates if _same_pair(match, matches[other]))
         if len(group) == 1:
             kept.append(match)
             continue
         same = all(
-            _entrant_key(other.winner) == _entrant_key(match.winner)
+            _same_entrant(other.winner, match.winner)
             and other.status is match.status
             and other.sets == match.sets
             for other in group[1:]
