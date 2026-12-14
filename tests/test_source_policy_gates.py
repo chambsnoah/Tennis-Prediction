@@ -7,7 +7,7 @@ evidence reference are placeholders, not real upstream or approval records.
 from __future__ import annotations
 
 import copy
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -45,6 +45,9 @@ def sackmann(committed: dict[str, Any]) -> dict[str, Any]:
         item for item in policy["deferred_sources"] if item["id"] == "jeff_sackmann_tennis_atp"
     )
     policy["source"] = copy.deepcopy(deferred)
+    permissions = policy["permissions"]
+    permissions["license_grants"] = []
+    permissions["allowed_actions"] = dict.fromkeys(RESTRICTED_ACTIONS, False)
     return policy
 
 
@@ -85,18 +88,22 @@ def _allowed(policy: dict[str, Any], as_of: date = AS_OF) -> set[str]:
     return {a for a, d in evaluate_gates(policy, as_of).items() if d.allowed}
 
 
-def test_committed_policy_unlocks_nothing_and_declares_nothing_extra(committed):
-    decisions = evaluate_gates(committed, AS_OF)
+GRANTED_ON = date(2026, 12, 14)
+
+
+def test_committed_policy_unlocks_only_the_owner_grant_and_declares_nothing_extra(committed):
+    decisions = evaluate_gates(committed, GRANTED_ON)
     assert set(decisions) == set(RESTRICTED_ACTIONS)
-    for decision in decisions.values():
-        assert not decision.allowed
-        assert decision.unmet == (
-            "source_access_not_verified",
-            "no_pinned_dump",
-            "dump_not_pinned",
-            "no_valid_license_grant",
-        )
-    assert declared_actions_exceed_evidence(committed, AS_OF) == ()
+    assert {a for a, d in decisions.items() if d.allowed} == {
+        "automated_ingestion", "paid_prize_pool_use",
+    }
+    assert decisions["publication"].unmet == ("no_valid_license_grant",)
+    assert declared_actions_exceed_evidence(committed, GRANTED_ON) == ()
+
+
+def test_committed_grant_does_not_apply_before_it_was_decided(committed):
+    for decision in evaluate_gates(committed, GRANTED_ON - timedelta(days=1)).values():
+        assert decision.unmet == ("no_valid_license_grant",)
 
 
 def test_deferred_sackmann_record_still_unlocks_nothing(sackmann):
@@ -346,8 +353,8 @@ def test_load_policy_rejects_non_object(tmp_path):
         load_policy(path)
 
 
-# Wikimedia dump sources (policy 2026-12-10.1). Every dump id, date and grant
-# below is a synthetic placeholder; no dump was pinned or read.
+# Wikimedia dump sources (policy 2026-12-10.1). Every date and grant below is a
+# synthetic placeholder; the dump id matches the one pinned in policy 2026-12-14.1.
 
 DUMP = "enwiki-20261201"
 DUMP_URL = "https://dumps.wikimedia.org/enwiki/20261201/"
@@ -384,12 +391,13 @@ def test_committed_source_is_the_licensed_wikipedia_dump_kind(committed):
     source = committed["source"]
     assert source["kind"] == "wikimedia_dump"
     assert source["license"] == "CC-BY-SA-4.0"
-    assert source["revision"] is None and source["dump_evidence"] is None
+    assert source["revision"] == "enwiki-20261201"
+    assert source["dump_evidence"]["url"] == "https://dumps.wikimedia.org/enwiki/20261201/"
 
 
 def test_a_pinned_dump_with_a_license_grant_unlocks_only_the_granted_actions(committed):
-    planned = committed["permissions"]["planned_license_grant"]["actions"]
-    policy = _dump_verified(committed, planned)
+    granted = committed["permissions"]["license_grants"][0]["actions"]
+    policy = _dump_verified(committed, granted)
     assert _wiki_allowed(policy) == {"automated_ingestion", "paid_prize_pool_use"}
     assert evaluate_gates(policy, WIKI_AS_OF)["publication"].unmet == (
         "no_valid_license_grant",
