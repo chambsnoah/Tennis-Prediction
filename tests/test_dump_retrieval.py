@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import bz2
 import copy
+import hashlib
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -24,6 +25,7 @@ from tennis_api.ingestion.dump_retrieval import (
     split_pages,
     store_pages,
     stream_ranges,
+    verify_index,
 )
 from tennis_api.ingestion.fetch_enwiki import fetch_with_redirects
 from tennis_api.ingestion.manifest import ManifestBlocked
@@ -159,3 +161,32 @@ def test_a_non_dump_source_is_blocked():
     with pytest.raises(ManifestBlocked) as blocked:
         dump_urls(policy, GRANTED_ON)
     assert blocked.value.unmet[0] == "source_is_not_a_wikimedia_dump"
+
+
+INDEX_URL = (
+    "https://dumps.wikimedia.org/enwiki/20261201/"
+    "enwiki-20261201-pages-articles-multistream-index.txt.bz2"
+)
+
+
+def test_the_index_must_match_the_pinned_dumps_published_sha1(tmp_path):
+    index = tmp_path / "index.bz2"
+    index.write_bytes(b"synthetic index bytes")
+    good = hashlib.sha1(b"synthetic index bytes", usedforsecurity=False).hexdigest()
+    name = INDEX_URL.rsplit("/", 1)[1]
+    other = "enwiki-20261101-pages-articles-multistream-index.txt.bz2"
+    assert verify_index(index, f"{'0' * 40}  x.bz2\n{good}  {name}\n", INDEX_URL) == good
+    with pytest.raises(RetrievalError, match="does not match"):
+        verify_index(index, f"{'0' * 40}  {name}\n", INDEX_URL)
+    with pytest.raises(RetrievalError, match="not listed"):
+        verify_index(index, f"{good}  {other}\n", INDEX_URL)
+
+
+def test_redirect_chains_past_the_round_limit_are_reported(tmp_path):
+    chain = [
+        _page(10 + n, f"Hop {n}", redirect=f"Hop {n + 1}") for n in range(6)
+    ]
+    data, index = _multistream([[page] for page in chain])
+    missing = fetch_with_redirects(Reader(data), index, {"Hop 0"}, len(data), tmp_path, RETRIEVED)
+    assert missing == ("Hop 4",)
+    assert len(load_records(tmp_path)) == 4

@@ -20,6 +20,7 @@ from __future__ import annotations
 import bz2
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
+import hashlib
 import html
 import json
 import os
@@ -90,6 +91,34 @@ def dump_urls(policy: Mapping[str, Any], as_of: date) -> tuple[str, str]:
         f"{base}-pages-articles-multistream.xml.bz2",
         f"{base}-pages-articles-multistream-index.txt.bz2",
     )
+
+
+def verify_index(path: Path, sha1sums: str, index_url: str) -> str:
+    """Check a local index file against the pinned dump's published SHA-1.
+
+    ``sha1sums`` is the dump's ``sha1sums.txt``; the line checked is the one for
+    the pinned index's file name (taken from ``index_url``, which ``dump_urls``
+    derives from the policy). Returns the SHA-1; raises ``RetrievalError`` if
+    the file is not listed or its bytes differ, so an index from another dump
+    can never supply offsets for this one.
+    """
+    name = index_url.rsplit("/", 1)[-1]
+    published = {
+        parts[1]: parts[0]
+        for parts in (line.split() for line in sha1sums.splitlines())
+        if len(parts) == 2
+    }
+    expected = published.get(name)
+    if expected is None:
+        raise RetrievalError(f"{name} is not listed in the dump's sha1sums")
+    digest = hashlib.sha1(usedforsecurity=False)
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    actual = digest.hexdigest()
+    if actual != expected.lower():
+        raise RetrievalError(f"{path.name} does not match the published SHA-1 of {name}")
+    return actual
 
 
 def read_index(lines: Iterable[str]) -> Iterator[IndexEntry]:

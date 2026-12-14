@@ -6,8 +6,9 @@ Usage::
         (--titles FILE | --title-regex REGEX | --season-draws FIRST-LAST) \\
         [--file-size BYTES] [--manifest-dir DIR]
 
-``INDEX.bz2`` is the dump's multistream index, downloaded beforehand and checked
-against the dump's published ``sha1sums.txt``. ``--season-draws`` reads the
+``INDEX.bz2`` is the dump's multistream index, downloaded beforehand. Before it
+is used, its SHA-1 is checked against the pinned dump's published
+``sha1sums.txt``, fetched from the pinned dump's directory. ``--season-draws`` reads the
 season articles already in ``RAW`` (fetch them first with
 ``--title-regex '20(0\\d|1\\d|2[0-6]) ATP (World )?Tour'``) and fetches the
 singles draws their schedules link. Redirect pages are kept and their targets
@@ -39,6 +40,7 @@ from tennis_api.ingestion.dump_retrieval import (
     load_records,
     read_index,
     store_pages,
+    verify_index,
 )
 from tennis_api.ingestion.manifest import build_manifest, write_manifest
 from tennis_api.ingestion.season_calendar import draw_titles
@@ -53,6 +55,13 @@ def _remote_size(url: str) -> int:
     request = urllib.request.Request(url, method="HEAD", headers={"User-Agent": USER_AGENT})
     with urllib.request.urlopen(request, timeout=60) as response:  # noqa: S310
         return int(response.headers["Content-Length"])
+
+
+def _remote_text(url: str) -> str:
+    request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    with urllib.request.urlopen(request, timeout=60) as response:  # noqa: S310
+        text: str = response.read().decode("utf-8")
+        return text
 
 
 def _stored(root: Path) -> dict[str, dict[str, object]]:
@@ -83,7 +92,11 @@ def fetch_with_redirects(
     root: Path,
     retrieved_at: datetime,
 ) -> tuple[str, ...]:
-    """Fetch titles and then redirect targets; return titles not in the index."""
+    """Fetch titles and then redirect targets; return the titles not obtained.
+
+    That is titles absent from the index, and redirect targets still unfetched
+    when the round limit is reached, so a deep chain is reported, not dropped.
+    """
     missing: list[str] = []
     wanted = set(titles)
     for _ in range(_MAX_REDIRECT_ROUNDS + 1):
@@ -97,6 +110,7 @@ def fetch_with_redirects(
             page.redirect for page in pages.values()
             if page.redirect is not None and page.redirect not in have
         }
+    missing.extend(wanted)
     return tuple(sorted(set(missing)))
 
 
@@ -114,7 +128,10 @@ def main(argv: list[str] | None = None) -> int:
 
     now = datetime.now(timezone.utc)
     policy = load_policy(POLICY)
-    data_url, _ = dump_urls(policy, now.date())
+    data_url, index_url = dump_urls(policy, now.date())
+    directory, index_name = index_url.rsplit("/", 1)
+    dump_id = index_name.split("-pages-")[0]
+    verify_index(args.index, _remote_text(f"{directory}/{dump_id}-sha1sums.txt"), index_url)
     with bz2.open(args.index, "rt", encoding="utf-8") as handle:
         index = list(read_index(handle))
     if args.titles is not None:
