@@ -380,8 +380,31 @@ under a qualifying heading are skipped (`qualifying_brackets`), and a result
 shown again in a later bracket, such as the "Finals" bracket, is kept once
 (`repeats`); repeats that disagree are all quarantined. On the 1,719 singles
 draws for 2000-2026 this gives 71,119 results and 133 quarantined pairs. The
-tests use invented wikitext only, so no article text is published. Mapping
-entrants to reviewed player identities and draws to events is separate work.
+tests use invented wikitext only, so no article text is published.
+
+**Canonical records.** `draw_adapter.adapt_draw` turns one parsed draw into an
+`Event` and its `Match` records under the two rules the project owner set on
+2026-12-14. A player is the article an entrant's link reaches in the pinned
+dump after redirects, with the id `enwiki:<page_id>`; an unlinked entrant, a
+link the dump lacks, or one that does not end at a tennis biography
+quarantines the match. Event metadata comes from the season article's
+schedule row (`season_calendar.schedule_entries`): the listed week starts the
+event, which ends 13 days later for draws of 96 or more places and 6 days
+later otherwise; the row gives surface and level. Grand Slams are best of five,
+other events best of three, and a match whose winner took three sets is best of
+five. Results are undated (`event_start_date` set) and, like their event,
+available the day after it ends. Tiebreak points are not carried, since the
+draws give only the loser's. Rounds are mapped from each bracket template to
+the draw (`ceil(log2(places))` rounds; a Finals bracket ends at the last
+round), every round label must agree, a result repeated under another link is
+kept once, and a draw whose rounds still do not fit is quarantined whole.
+`python -m tennis_api.ingestion.enwiki_dataset --raw-root R --manifest M`
+verifies a raw manifest, adapts every draw it lists and prints the
+`EvaluationDataset` digest and the quarantine by reason; the same manifest
+always gives the same digest. On manifest `raw-a1d99df2c77e3745` (3,734 pages,
+fetched 2026-12-14, including the 1,824 player articles and redirects the
+draws link) it gives 1,717 events and 71,004 matches with 218 results
+quarantined, and `evaluation.data.prepare` quarantines none of them.
 
 ## Chronological Evaluation
 

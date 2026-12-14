@@ -5,7 +5,9 @@ The wikitext below is invented in the shape the season articles use.
 
 from __future__ import annotations
 
-from tennis_api.ingestion.season_calendar import draw_titles, schedule_section
+from datetime import date
+
+from tennis_api.ingestion.season_calendar import draw_titles, schedule_entries, schedule_section
 
 SEASON = """Intro links [[1999 Old Open – Singles|old]].
 ==Schedule==
@@ -46,3 +48,57 @@ def test_singles_draws_of_the_season_are_picked_once_in_order():
 
 def test_another_season_picks_no_draws_but_olympics():
     assert draw_titles(SEASON, 2016) == ("Tennis at the 2014 Summer Olympics – Men's singles",)
+
+
+SCHEDULE = """
+==Schedule==
+===January===
+{|class=wikitable
+! Week !! Tournament !! Champion
+|-
+|rowspan=3|29 Dec||[[2031 Harbour Classic|Harbour Classic]]<br />[[Portville]], Nowhere<br />ATP Tour 250<br />Hard – $500,000 – 28S/16D<br />[[2031 Harbour Classic – Singles|Singles]] – [[2031 Harbour Classic – Doubles|Doubles]]|| [[Invented Winner]]
+|-
+| style="background:#fff;" |[[2031 Lake Open|Lake Open]]<br />[[Lakeside]], Nowhere<br />International Series<br />$380,000 – hard <br> [[2031 Lake Open – Men's singles|Singles]]|| [[Invented Winner]]
+|-
+|[[2031 Hall Cup]]<br />[[Hallton]], Nowhere<br />ATP 500<br />€597,900 − Clay (red) − 32S/16Q/16D <br> [[2031 Hall Cup – Singles|Singles]]|| [[Invented Winner]]
+|-
+|Jan 12<br />Jan 19||[[2031 Invented Slam|Invented Slam]]<br />[[Bigcity]], Nowhere<br />Grand Slam<br />Hard – {{A$|1,000,000}}<br />128S/64D/32X<br />[[2031 Invented Slam – Men's singles|Singles]]|| [[Invented Winner]]
+|-
+|{{nowrap|3 Nov}}||[[2031 Indoor Trophy|Indoor Trophy]]<br />[[Roofton]], Nowhere<br />ATP Tour 250<br />$791,750 – carpet (i) 32S/16D <br> [[2031 Indoor Trophy – Singles|Singles]]|| [[Invented Winner]]
+|-
+|[[2031 Bare Event|Bare Event]]<br />[[Bareville]], Nowhere<br />{{dl2|2031 Bare Event|S=1}}|| [[Invented Winner]]
+|}
+"""
+
+
+def test_schedule_entries_read_week_surface_category_and_draw_size():
+    entries = {entry.draw_title: entry for entry in schedule_entries(SCHEDULE, 2031)}
+    harbour = entries["2031 Harbour Classic – Singles"]
+    assert harbour.week_starts == (date(2030, 12, 29),)
+    assert (harbour.category, harbour.surface, harbour.indoor, harbour.draw_size) == (
+        "ATP Tour 250", "hard", False, 28
+    )
+    lake = entries["2031 Lake Open – Men's singles"]
+    assert lake.week_starts == (date(2030, 12, 29),)
+    assert (lake.category, lake.surface, lake.draw_size) == ("International Series", "hard", None)
+    hall = entries["2031 Hall Cup – Singles"]
+    assert (hall.category, hall.surface, hall.draw_size) == ("ATP 500", "clay", 32)
+    slam = entries["2031 Invented Slam – Men's singles"]
+    assert slam.week_starts == (date(2031, 1, 12), date(2031, 1, 19))
+    assert (slam.category, slam.surface, slam.draw_size) == ("Grand Slam", "hard", 128)
+    indoor = entries["2031 Indoor Trophy – Singles"]
+    assert indoor.week_starts == (date(2031, 11, 3),)
+    assert (indoor.surface, indoor.indoor, indoor.draw_size) == ("carpet", True, 32)
+
+
+def test_a_row_without_surface_line_leaves_the_metadata_empty():
+    entries = {entry.draw_title: entry for entry in schedule_entries(SCHEDULE, 2031)}
+    bare = entries["2031 Bare Event – Singles"]
+    assert bare.week_starts == (date(2031, 11, 3),)
+    assert (bare.category, bare.surface, bare.draw_size) == (None, None, None)
+
+
+def test_entries_follow_draw_titles_order():
+    assert [entry.draw_title for entry in schedule_entries(SCHEDULE, 2031)] == list(
+        draw_titles(SCHEDULE, 2031)
+    )
