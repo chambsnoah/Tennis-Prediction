@@ -151,3 +151,93 @@ def test_a_third_place_slot_beyond_two_is_unreadable():
     parsed = parse_draws(text)
     assert parsed.matches == ()
     assert [p.reason for p in parsed.quarantined] == ["unreadable_parameter"]
+
+
+@pytest.mark.parametrize(("winner", "loser"), [
+    ("{{Unknown score|6}}", "3"),
+    ("{{small|{{Unknown score|6}}}}", "3"),
+    ("{{Unknown score|6}}", "{{Unknown score|3}}"),
+])
+def test_a_score_in_an_unsupported_template_is_quarantined_not_dropped(winner, loser):
+    parsed = parse_draws(_one_match(["'''6'''", winner], ["4", loser]))
+    assert parsed.matches == ()
+    assert [p.reason for p in parsed.quarantined] == ["unparseable_score"]
+
+
+def test_empty_third_place_parameters_leave_the_semifinals_alone():
+    rows = [
+        "| RD1=Semifinals", "| RD2=Final",
+        "| RD1-team01='''[[A Invented]]'''", "| RD1-score01-1='''6'''",
+        "| RD1-team02=[[B Invented]]", "| RD1-score02-1=1",
+        "| RD1-team03='''[[C Invented]]'''", "| RD1-score03-1='''6'''",
+        "| RD1-team04=[[D Invented]]", "| RD1-score04-1=2",
+        "| 3rd-team1=", "| 3rd-team2=&nbsp;", "| 3rd-seed1=", "| 3rd-score1-1=&nbsp;",
+    ]
+    parsed = parse_draws(_bracket(rows, "4TeamBracket-Tennis3"))
+    assert parsed.quarantined == ()
+    assert len(parsed.matches) == 2
+
+
+def test_a_wrapper_spanning_a_heading_keeps_both_brackets():
+    first = _one_match(["'''6'''", "'''6'''"], ["1", "1"], "First")
+    second = _one_match(["'''6'''", "'''6'''"], ["2", "2"], "Second")
+    parsed = parse_draws("{{Wrapper|\n" + first + "\n== Draw ==\n" + second + "\n}}")
+    assert [(m.bracket, m.winner.name) for m in parsed.matches] == [
+        (0, "A First"), (1, "A Second")
+    ]
+
+
+def test_a_repeat_linked_once_and_shown_as_text_once_counts_once():
+    linked = _bracket([
+        "| RD1-team01='''[[Alpha Invented|A Invented]]'''", "| RD1-score01-1='''6'''",
+        "| RD1-team02=[[Beta Invented|B Invented]]", "| RD1-score02-1=3",
+    ])
+    plain = _bracket([
+        "| RD1-team01='''A Invented'''", "| RD1-score01-1='''6'''",
+        "| RD1-team02=B Invented", "| RD1-score02-1=3",
+    ])
+    parsed = parse_draws(linked + "\n" + plain)
+    assert (len(parsed.matches), parsed.repeats, parsed.quarantined) == (1, 1, ())
+
+
+def test_different_links_with_one_display_name_stay_two_results():
+    first = _bracket([
+        "| RD1-team01='''[[Alpha Invented|A Invented]]'''", "| RD1-score01-1='''6'''",
+        "| RD1-team02=[[Beta Invented|B Invented]]", "| RD1-score02-1=3",
+    ])
+    second = _bracket([
+        "| RD1-team01='''[[Alan Invented|A Invented]]'''", "| RD1-score01-1='''6'''",
+        "| RD1-team02=[[Beta Invented|B Invented]]", "| RD1-score02-1=3",
+    ])
+    parsed = parse_draws(first + "\n" + second)
+    assert (len(parsed.matches), parsed.repeats) == (2, 0)
+
+
+def test_a_plain_showing_does_not_merge_two_different_linked_players():
+    def showing(team: str, loser_games: int) -> str:
+        return _bracket([
+            f"| RD1-team01='''{team}'''", "| RD1-score01-1='''6'''",
+            "| RD1-team02=[[Beta Invented|B Invented]]", f"| RD1-score02-1={loser_games}",
+        ])
+    parsed = parse_draws("\n".join([
+        showing("A Invented", 3),
+        showing("[[Alpha Invented|A Invented]]", 3),
+        showing("[[Alan Invented|A Invented]]", 3),
+    ]))
+    assert sorted(m.winner.link or "" for m in parsed.matches) == ["", "Alan Invented"]
+    assert parsed.repeats == 1
+
+
+def test_linked_winners_that_differ_quarantine_a_group_joined_by_a_plain_showing():
+    def showing(first: str, second: str) -> str:
+        return _bracket([
+            f"| RD1-team01='''{first}'''", "| RD1-score01-1='''6'''",
+            f"| RD1-team02={second}", "| RD1-score02-1=3",
+        ])
+    parsed = parse_draws("\n".join([
+        showing("A Invented", "A Invented"),
+        showing("[[Alpha Invented|A Invented]]", "[[Alan Invented|A Invented]]"),
+        showing("[[Alan Invented|A Invented]]", "[[Alpha Invented|A Invented]]"),
+    ]))
+    assert parsed.matches == ()
+    assert [p.reason for p in parsed.quarantined] == ["repeated_result_disagrees"] * 3
