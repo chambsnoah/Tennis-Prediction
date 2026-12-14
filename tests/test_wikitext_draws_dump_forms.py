@@ -241,3 +241,16 @@ def test_linked_winners_that_differ_quarantine_a_group_joined_by_a_plain_showing
     ]))
     assert parsed.matches == ()
     assert [p.reason for p in parsed.quarantined] == ["repeated_result_disagrees"] * 3
+
+
+def test_an_unreadable_third_place_entrant_is_quarantined_not_unfilled():
+    rows = [
+        "| RD1=Final",
+        "| RD1-team01='''[[A Invented]]'''", "| RD1-score01-1='''6'''",
+        "| RD1-team02=[[B Invented]]", "| RD1-score02-1=1",
+        "| 3rd-team1={{Unknown entrant|[[C Invented]]}}", "| 3rd-score1-1=2",
+        "| 3rd-team2='''[[D Invented]]'''", "| 3rd-score2-1='''6'''",
+    ]
+    parsed = parse_draws(_bracket(rows))
+    assert [m.winner.name for m in parsed.matches] == ["A Invented"]
+    assert [p.reason for p in parsed.quarantined] == ["unreadable_entrant"]

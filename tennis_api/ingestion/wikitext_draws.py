@@ -472,7 +472,9 @@ def _bracket_params(
     third = {
         slot: cell
         for slot, cell in third.items()
-        if any(_clean(_TAG.sub(" ", _unwrap(value))) for value in cell.values())
+        # Empty means only whitespace, &nbsp; or markup; a template stays, so an
+        # unreadable entrant inside one is still quarantined.
+        if any(_clean(_TAG.sub(" ", value)) for value in cell.values())
     }
     if third:
         if not slots:
