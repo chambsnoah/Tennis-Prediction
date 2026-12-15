@@ -6,7 +6,11 @@ builds the canonical dataset from a verified raw manifest
 and runs one development report: the ranking, overall-Elo and surface-Elo
 baselines, Elo newcomer-offset variants, and the logistic, boosted-tree and
 blend candidates with and without calibration, all on the same folds. The
-holdout and shadow seasons are never read.
+dataset is built whole, holdout and shadow included, because the harness
+partitions it and a holdout registration (#95) binds the whole dataset's
+digest; ``evaluate_development`` never fits, predicts or scores a holdout or
+shadow result, and the reports count those seasons' records only by
+partition and season.
 
 Publication is withheld by the source policy, so every metric goes to JSON
 files under ``O`` and nothing else: ``O`` must lie outside the repository or
@@ -14,7 +18,8 @@ under its ignored ``cache/`` folder, and standard output carries only digests,
 counts and file names. The files are:
 
 ``dataset.json``
-    record counts by partition, season, status, surface, level and format, the
+    record counts by partition and season, development results by status,
+    event counts by surface, level and format, the
     adapter's and ``prepare``'s quarantine by reason, and the players.
 ``development.json``
     the full ``EvaluationReport``.
@@ -52,8 +57,10 @@ import hashlib
 import importlib
 import json
 import math
+import os
 from pathlib import Path
 import sys
+import tempfile
 from typing import Any, Mapping, Sequence
 
 from tennis_api.evaluation.calibration import CalibrationConfig
@@ -66,6 +73,7 @@ from tennis_api.evaluation.candidates import (
 )
 from tennis_api.evaluation.data import (
     EvaluationDataset,
+    Partition,
     PreparedData,
     SeasonSplits,
     prepare,
@@ -228,7 +236,14 @@ def dataset_summary(
         "events_by_partition": _count(list(partition.values())),
         "matches_by_partition": _count([item.partition.value for item in data.matches]),
         "matches_by_season": _count([item.season for item in data.matches]),
-        "matches_by_status": _count([item.match.status.value for item in data.matches]),
+        # Results are summarised for the development seasons only.
+        "development_matches_by_status": _count(
+            [
+                item.match.status.value
+                for item in data.matches
+                if item.partition in (Partition.TRAIN, Partition.VALIDATION)
+            ]
+        ),
         "events_by_surface": _count([event.surface.value for event in data.events.values()]),
         "events_by_level": _count([event.level for event in data.events.values()]),
         "events_by_best_of": _count([event.best_of for event in data.events.values()]),
@@ -344,7 +359,7 @@ def comparison_summary(
     return {
         "baseline_comparison": baseline_comparison(report, names),
         "calibration_comparison": calibration_comparison(
-            report, plan.calibrated, dataset=dataset
+            report, plan.calibrated, dataset=dataset, bins=plan.config.reliability_bins
         ),
         "release_decisions": {
             name: release_decision(report, dataset, name).to_dict() for name in names
@@ -424,8 +439,20 @@ def monitoring_summary(
 
 
 def _write(out: Path, name: str, payload: Any) -> str:
+    """Write ``out/name`` through a temporary file and an atomic replace.
+
+    ``os.replace`` swaps the directory entry itself, so a symlink planted at
+    ``out/name`` is replaced, never followed out of the private folder.
+    """
     text = json.dumps(payload, indent=1, sort_keys=True, default=str) + "\n"
-    (out / name).write_text(text, encoding="utf-8")
+    handle, temporary = tempfile.mkstemp(dir=out, prefix=f".{name}.", suffix=".tmp")
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as stream:
+            stream.write(text)
+        os.replace(temporary, out / name)
+    except BaseException:
+        Path(temporary).unlink(missing_ok=True)
+        raise
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 

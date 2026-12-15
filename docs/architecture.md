@@ -454,9 +454,14 @@ missingness, the baseline and calibration comparisons with a
 `release_decision` per candidate, the thresholds with the values observed
 against them, and validation cohort sizes against the monitoring window.
 Standard output lists only digests, counts and file names. `--ledger` appends
-the run to a private development ledger. The runner never touches the
-holdout or the shadow season, registers no thresholds and promotes nothing;
-those stay with the project owner. Its tests use invented data only.
+the run to a private development ledger. The dataset is built whole, since
+the harness partitions it and a holdout registration binds the whole
+dataset's digest. The runner never fits, predicts or scores a holdout or
+shadow result, and summarises results by status for the development seasons
+only. Each file replaces its predecessor atomically, so a symlink planted in
+`O` is replaced, never followed. The runner registers no thresholds and
+promotes nothing; those stay with the project owner. Its tests use invented
+data only.
 
 **Splits and folds.** `SeasonSplits.from_policy` accepts only the frozen
 partitions: 2000-2022 train, 2023-2024 validation, 2025 holdout, 2026 shadow,

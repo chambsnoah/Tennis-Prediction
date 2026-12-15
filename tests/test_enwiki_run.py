@@ -118,6 +118,12 @@ def test_the_dataset_report_counts_records_and_both_quarantines(outcome, dataset
     assert sum(report["matches_by_partition"].values()) == len(dataset.matches)
     assert set(report["events_by_partition"]) == {"train", "validation", "holdout", "shadow"}
     assert report["adapter_quarantine"] == {"invented_reason": 2}
+    # Result statuses are summarised for the development seasons only.
+    assert "matches_by_status" not in report
+    development = report["matches_by_partition"]["train"] + report["matches_by_partition"][
+        "validation"
+    ]
+    assert sum(report["development_matches_by_status"].values()) == development
     assert report["prepare_quarantine"] == {}
     assert report["rankings"] > 0 and report["statistics"] == 0
 
@@ -192,6 +198,34 @@ def test_a_real_dataset_is_refused_before_anything_is_written(tmp_path, dataset)
             code_version="test", plan=_plan())
     assert "automated_ingestion:no_valid_license_grant" in error.value.args[0]
     assert not (tmp_path / "out").exists()
+
+
+def test_a_planted_report_symlink_is_replaced_not_followed(tmp_path, dataset):
+    out = tmp_path / "out"
+    out.mkdir()
+    target = tmp_path / "tracked.json"
+    target.write_text("keep\n")
+    (out / "development.json").symlink_to(target)
+    (out / "run.json").symlink_to(target)
+    run(dataset, out, policy=POLICY, as_of=RUN_AT.date(), run_at=RUN_AT,
+        code_version="test", plan=_plan())
+    assert target.read_text() == "keep\n"
+    for name in ("development.json", "run.json"):
+        assert not (out / name).is_symlink()
+        json.loads((out / name).read_text())
+    assert not [path for path in out.iterdir() if path.name.startswith(".")]
+
+
+def test_the_calibration_comparison_uses_the_configured_bins(tmp_path, dataset):
+    plan = _plan()
+    plan = RunPlan(**{**plan.__dict__, "config": EvaluationConfig(
+        bootstrap_replicates=0, reliability_bins=4)})
+    run(dataset, tmp_path / "out", policy=POLICY, as_of=RUN_AT.date(), run_at=RUN_AT,
+        code_version="test", plan=plan)
+    comparison = json.loads((tmp_path / "out" / "comparison.json").read_text())
+    entry = comparison["calibration_comparison"]["validation-2024"]["logistic_calibrated"]
+    for side in ("before", "after"):
+        assert 0 < len(entry[side]["reliability"]) <= 4
 
 
 def test_the_command_refuses_a_tracked_output_before_reading_the_manifest(tmp_path, capsys):

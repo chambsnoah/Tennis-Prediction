@@ -322,6 +322,21 @@ def test_only_players_debuting_after_the_first_year_take_the_offset():
     assert state.rating(C, None, at).overall != probe.rating(C, None, at).overall
 
 
+def test_an_extreme_newcomer_offset_cannot_overflow():
+    first = make_event("first", date(2020, 3, 1))
+    later = make_event("later", date(2021, 6, 1))
+    for offset in (-200000.0, 200000.0):
+        state = EloState(replace(CONFIG, newcomer_offset=offset), 32.0, None, False)
+        state.apply([make_match("m1", first, A, B, A)])
+        state.apply([make_match("m2", later, C, A, C), make_match("m3", later, D, B, B)])
+        at = utc(date(2022, 1, 1))
+        for player in (A, B, C, D):
+            assert math.isfinite(state.rating(player, None, at).overall)
+        for match_id in ("synthetic:m2", "synthetic:m3"):
+            expected = state.pre_match_expectation(MatchId(match_id))
+            assert expected is not None and 0.0 <= expected <= 1.0
+
+
 def test_the_default_offset_keeps_every_earlier_digest():
     assert "newcomer_offset" not in CONFIG.to_dict()
     assert "newcomer_after_days" not in CONFIG.to_dict()

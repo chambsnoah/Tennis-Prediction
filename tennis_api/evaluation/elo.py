@@ -413,7 +413,10 @@ class EloState:
         return self.k * (1 + self.config.new_player_boost * offset / (matches + offset))
 
     def _expected(self, winner: float, loser: float) -> float:
-        return 1 / (1 + 10 ** ((loser - winner) / self.config.update_scale))
+        # Clamped so an extreme gap (a large newcomer offset) cannot overflow;
+        # ordinary gaps are computed exactly as before.
+        exponent = min(max((loser - winner) / self.config.update_scale, -300.0), 300.0)
+        return 1 / (1 + 10**exponent)
 
     def apply(self, matches: Iterable[Match], *, checkpoint: bool = True) -> int:
         """Accept results and update the ratings; returns how many rated ones
