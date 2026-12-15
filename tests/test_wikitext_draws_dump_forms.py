@@ -260,3 +260,16 @@ def test_an_unreadable_third_place_entrant_is_quarantined_not_unfilled():
     assert [m.winner.name for m in parsed.matches] == ["A Invented"]
     assert [p.reason for p in parsed.quarantined] == ["unreadable_entrant"]
     assert parsed.unfilled == 0
+
+
+def test_a_plain_showing_takes_no_link_when_its_repeats_name_two_targets():
+    def showing(team: str) -> str:
+        return _bracket([
+            f"| RD1-team01='''{team}'''", "| RD1-score01-1='''6'''",
+            "| RD1-team02=[[Beta Invented|B Invented]]", "| RD1-score02-1=3",
+        ])
+    for order in (("Alpha Invented", "Alpha invented"), ("Alpha invented", "Alpha Invented")):
+        parsed = parse_draws("\n".join(
+            [showing("A Invented")] + [showing(f"[[{link}|A Invented]]") for link in order]
+        ))
+        assert [m.winner.link for m in parsed.matches] == [None]

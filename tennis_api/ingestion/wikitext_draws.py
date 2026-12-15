@@ -707,6 +707,14 @@ def _same_pair(first: DrawMatch, second: DrawMatch) -> bool:
     )
 
 
+def _linked(entrant: DrawEntrant, showings: list[DrawEntrant]) -> DrawEntrant:
+    """``entrant`` with the one link its showings agree on, if they do."""
+    links = {showing.link for showing in showings if showing.link}
+    if entrant.link or len(links) != 1:
+        return entrant
+    return next(showing for showing in showings if showing.link)
+
+
 def _drop_repeats(
     matches: list[DrawMatch], problems: list[DrawProblem]
 ) -> tuple[list[DrawMatch], int]:
@@ -756,11 +764,14 @@ def _drop_repeats(
             for second in group
         )
         if same:
-            # A plain-name showing takes the link a repeat of it carries.
+            # A plain-name showing takes the link its repeats carry, but only
+            # when they all name one exact target: titles are case-sensitive
+            # past the first letter, while name matching here is not, so two
+            # different targets are left for the adapter to quarantine.
             kept.append(replace(
                 match,
-                winner=next((m.winner for m in group if m.winner.link), match.winner),
-                loser=next((m.loser for m in group if m.loser.link), match.loser),
+                winner=_linked(match.winner, [m.winner for m in group]),
+                loser=_linked(match.loser, [m.loser for m in group]),
             ))
             repeats += len(group) - 1
         else:
