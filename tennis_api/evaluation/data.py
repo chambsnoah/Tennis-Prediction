@@ -49,6 +49,9 @@ CUTOFF_POLICY = "prior_event_until_timing_verified"
 REQUIRED_ACTIONS = ("automated_ingestion", "paid_prize_pool_use")
 DECIDED = (MatchStatus.COMPLETED, MatchStatus.RETIRED, MatchStatus.WALKOVER)
 _SYNTHETIC_PREFIX = "synthetic"
+# The 2023/2024 legacy prediction outputs are regression fixtures, never
+# training truth (see ``legacy_outputs``); no dataset may name them as source.
+_LEGACY_PREFIX = "legacy"
 _Record = TypeVar("_Record", PlayerMatchStats, RankingSnapshot)
 
 
@@ -184,6 +187,10 @@ class EvaluationDataset:
     def __post_init__(self) -> None:
         if not self.source_id.strip() or not self.source_version.strip():
             raise ValueError("dataset source id and version are required")
+        if self.source_id.strip().lower().startswith(_LEGACY_PREFIX):
+            raise ValueError(
+                "legacy prediction outputs are regression fixtures, not training truth"
+            )
         synthetic_id = self.source_id.startswith(_SYNTHETIC_PREFIX)
         if (self.origin is DatasetOrigin.SYNTHETIC) != synthetic_id:
             raise ValueError("only synthetic datasets may use a synthetic source id")
