@@ -4,7 +4,7 @@
 builds the canonical dataset from a verified raw manifest
 (``tennis_api.ingestion.enwiki_dataset``), checks ``require_data_permission``
 and runs one development report: the ranking, overall-Elo and surface-Elo
-baselines, Elo newcomer-prior variants, and the logistic, boosted-tree and
+baselines, Elo newcomer-offset variants, and the logistic, boosted-tree and
 blend candidates with and without calibration, all on the same folds. The
 holdout and shadow seasons are never read.
 
@@ -20,7 +20,7 @@ counts and file names. The files are:
     the full ``EvaluationReport``.
 ``baselines.json``
     each Elo-type provider's tuned values per fold (its model versions), the
-    best-of-5 decision, and the newcomer-prior variants' log loss on the
+    best-of-5 decision, and the newcomer-offset variants' log loss on the
     matches all of them predicted.
 ``features.json``
     per candidate and fold, how often each coverage group was missing and
@@ -93,8 +93,9 @@ from tennis_api.source_policy import load_policy
 
 REPOSITORY = Path(__file__).resolve().parents[2]
 POLICY = REPOSITORY / "docs" / "data" / "historical_source_policy.json"
-NEWCOMER_PRIORS = (1300.0, 1400.0)
-"""Starting ratings compared with the default 1500 (the ``elo`` baseline)."""
+NEWCOMER_OFFSETS = (-50.0, -100.0, -200.0, -300.0)
+"""Debut offsets compared with none (the ``elo`` baseline). A uniform prior
+cannot be fitted: it shifts every rating alike and changes no prediction."""
 
 
 class PrivateOutputRefused(ValueError):
@@ -115,7 +116,7 @@ def require_private_output(path: Path, repository: Path = REPOSITORY) -> Path:
 
 @dataclass(frozen=True)
 class Renamed:
-    """A factory run under another provider name (for Elo prior variants)."""
+    """A factory run under another provider name (for Elo newcomer variants)."""
 
     factory: ProviderFactory
     name: str
@@ -132,17 +133,17 @@ class Renamed:
 
 
 def newcomer_variants(
-    priors: Sequence[float] = NEWCOMER_PRIORS, config: EloConfig = EloConfig()
+    offsets: Sequence[float] = NEWCOMER_OFFSETS, config: EloConfig = EloConfig()
 ) -> tuple[Renamed, ...]:
-    """Overall Elo with other starting ratings, named ``elo_prior_<rating>``."""
+    """Overall Elo with a debut offset, named ``elo_newcomer_<offset>``."""
     return tuple(
-        Renamed(EloFactory(config=_with_prior(config, prior)), f"elo_prior_{prior:g}")
-        for prior in priors
+        Renamed(EloFactory(config=_with_offset(config, offset)), f"elo_newcomer_{offset:g}")
+        for offset in offsets
     )
 
 
-def _with_prior(config: EloConfig, prior: float) -> EloConfig:
-    values = {**config.__dict__, "prior_rating": prior}
+def _with_offset(config: EloConfig, offset: float) -> EloConfig:
+    values = {**config.__dict__, "newcomer_offset": offset}
     return EloConfig(**values)
 
 
@@ -154,7 +155,7 @@ class RunPlan:
     calibrated: Mapping[str, str] = field(default_factory=dict)
     """Calibrated candidate name to its uncalibrated twin."""
     elo: EloConfig = EloConfig()
-    priors: tuple[float, ...] = NEWCOMER_PRIORS
+    offsets: tuple[float, ...] = NEWCOMER_OFFSETS
     config: EvaluationConfig = EvaluationConfig()
     thresholds: EvaluationThresholds = EvaluationThresholds()
     eval_seasons: tuple[int, ...] | None = None
@@ -162,7 +163,7 @@ class RunPlan:
     def factories(self) -> tuple[ProviderFactory, ...]:
         return (
             *baseline_slots(self.elo).resolve(BASELINE_NAMES),
-            *newcomer_variants(self.priors, self.elo),
+            *newcomer_variants(self.offsets, self.elo),
             *self.candidates,
         )
 
@@ -264,8 +265,8 @@ def _shared_log_loss(
 
 
 def baselines_summary(report: EvaluationReport, plan: RunPlan) -> dict[str, Any]:
-    """Tuned Elo values, the best-of-5 decision and the newcomer-prior fit."""
-    variants = [variant.name for variant in newcomer_variants(plan.priors, plan.elo)]
+    """Tuned Elo values, the best-of-5 decision and the newcomer-offset fit."""
+    variants = [variant.name for variant in newcomer_variants(plan.offsets, plan.elo)]
     elo_like = ("elo", "surface_elo", *variants)
     tuned: dict[str, dict[str, list[str]]] = {}
     formats: dict[str, dict[str, list[str]]] = {}
@@ -282,9 +283,7 @@ def baselines_summary(report: EvaluationReport, plan: RunPlan) -> dict[str, Any]
                     if part.startswith("format=")
                 }
             )
-    priors = {"elo": plan.elo.prior_rating} | {
-        name: prior for name, prior in zip(variants, plan.priors)
-    }
+    offsets = {"elo": plan.elo.newcomer_offset} | dict(zip(variants, plan.offsets))
     by_fold = _shared_log_loss(report, ("elo", *variants))
     best = {
         fold: min(
@@ -297,11 +296,13 @@ def baselines_summary(report: EvaluationReport, plan: RunPlan) -> dict[str, Any]
     return {
         "model_versions": tuned,
         "best_of_5": formats,
-        "newcomer_prior": {
-            "priors": priors,
+        "newcomer_offset": {
+            "prior_rating": plan.elo.prior_rating,
+            "after_days": plan.elo.newcomer_after_days,
+            "offsets": offsets,
             "by_fold": by_fold,
             "lowest_log_loss": {
-                fold: None if name is None else priors[name] for fold, name in best.items()
+                fold: None if name is None else offsets[name] for fold, name in best.items()
             },
         },
     }

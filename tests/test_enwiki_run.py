@@ -48,7 +48,7 @@ def _plan() -> RunPlan:
         ),
         calibrated={"logistic_calibrated": "logistic"},
         elo=QUICK_ELO,
-        priors=(1400.0,),
+        offsets=(-100.0,),
         config=EvaluationConfig(bootstrap_replicates=5),
         eval_seasons=(2024,),
     )
@@ -104,7 +104,7 @@ def test_every_report_is_written_and_the_summary_carries_no_metric(outcome):
     assert summary["folds"] == ["validation-2024"]
     assert summary["policy_version"] == POLICY["policy_version"]
     assert summary["providers"] == sorted(
-        ["ranking_baseline", "elo", "surface_elo", "elo_prior_1400", "logistic",
+        ["ranking_baseline", "elo", "surface_elo", "elo_newcomer_-100", "logistic",
          "logistic_calibrated"]
     )
 
@@ -126,15 +126,16 @@ def test_baselines_record_tuned_elo_the_format_decision_and_the_newcomer_fit(out
     out, _ = outcome
     report = json.loads((out / "baselines.json").read_text())
     fold = "validation-2024"
-    for name in ("elo", "surface_elo", "elo_prior_1400"):
+    for name in ("elo", "surface_elo", "elo_newcomer_-100"):
         (version,) = report["model_versions"][name][fold]
         assert ":k=" in version and ":format=" in version
         assert report["best_of_5"][name][fold] and all(report["best_of_5"][name][fold])
-    prior = report["newcomer_prior"]
-    assert prior["priors"] == {"elo": 1500.0, "elo_prior_1400": 1400.0}
-    entry = prior["by_fold"][fold]
-    assert entry["shared"] > 0 and set(entry["log_loss"]) == {"elo", "elo_prior_1400"}
-    assert prior["lowest_log_loss"][fold] in (1500.0, 1400.0)
+    newcomer = report["newcomer_offset"]
+    assert newcomer["offsets"] == {"elo": 0.0, "elo_newcomer_-100": -100.0}
+    assert (newcomer["prior_rating"], newcomer["after_days"]) == (1500.0, 365.0)
+    entry = newcomer["by_fold"][fold]
+    assert entry["shared"] > 0 and set(entry["log_loss"]) == {"elo", "elo_newcomer_-100"}
+    assert newcomer["lowest_log_loss"][fold] in (0.0, -100.0)
 
 
 def test_feature_comparison_threshold_and_monitoring_reports(outcome):
@@ -204,10 +205,10 @@ def test_the_command_refuses_a_tracked_output_before_reading_the_manifest(tmp_pa
 
 
 def test_variants_rename_elo_and_keep_its_digest():
-    (variant,) = newcomer_variants((1350.0,), QUICK_ELO)
-    assert variant.name == "elo_prior_1350"
+    (variant,) = newcomer_variants((-150.0,), QUICK_ELO)
+    assert variant.name == "elo_newcomer_-150"
     assert variant.factory == EloFactory(config=EloConfig(**{**QUICK_ELO.__dict__,
-                                                              "prior_rating": 1350.0}))
+                                                              "newcomer_offset": -150.0}))
     assert variant.config_digest == variant.factory.config_digest
     with pytest.raises(TypeError):
         _ = Renamed(object(), "x").config_digest  # type: ignore[arg-type]

@@ -278,6 +278,60 @@ def test_inactivity_decays_towards_the_prior():
     assert later - 1500 == pytest.approx((fresh - 1500) / 2)
 
 
+def test_a_uniform_prior_changes_no_prediction_but_a_debut_offset_does(dataset):
+    matches = [match for match in dataset.matches if match.occurred_at is not None][:600]
+    players = sorted({p for match in matches for p in (match.player1_id, match.player2_id)})
+    at = utc(date(2027, 1, 1))
+
+    def gaps(config):
+        state = EloState(config, 32.0, 365.0, False)
+        state.apply(matches)
+        values = [state.rating(player, None, at).overall for player in players]
+        return [value - values[0] for value in values]
+
+    default = gaps(CONFIG)
+    assert gaps(replace(CONFIG, prior_rating=1300.0)) == pytest.approx(default, abs=1e-9)
+    assert gaps(replace(CONFIG, newcomer_offset=-200.0)) != pytest.approx(default, abs=1e-9)
+
+
+def test_only_players_debuting_after_the_first_year_take_the_offset():
+    first = make_event("first", date(2020, 3, 1))
+    soon = make_event("soon", date(2020, 9, 1))
+    later = make_event("later", date(2021, 6, 1))
+    config = replace(CONFIG, newcomer_offset=-200.0)
+    state = EloState(config, 32.0, None, False)
+    state.apply([make_match("m1", first, A, B, A)])
+    # A newcomer inside the first year starts at the prior; one after it, offset.
+    assert state.rating(C, None, utc(soon.start_date)).overall == 1500.0
+    assert state.rating(C, None, utc(later.start_date)).overall == 1300.0
+    state.apply([make_match("m2", soon, C, A, A), make_match("m3", later, D, A, A)])
+    probe = EloState(CONFIG, 32.0, None, False)
+    probe.apply([make_match("m1", first, A, B, A), make_match("m2", soon, C, A, A)])
+    at = utc(date(2022, 1, 1))
+    assert state.rating(C, None, at).overall == probe.rating(C, None, at).overall
+    assert state.rating(D, None, at).overall < 1300.0
+    # A late, earlier result moves the first rated day and replays from it.
+    early = make_event("early", date(2019, 1, 1))
+    state.apply([make_match("m0", early, B, A, B)])
+    replay = EloState(config, 32.0, None, False)
+    replay.apply([make_match(f"m{n}", e, *pair) for n, e, pair in (
+        (0, early, (B, A, B)), (1, first, (A, B, A)), (2, soon, (C, A, A)),
+        (3, later, (D, A, A)),
+    )])
+    assert ratings(state, (A, B, C, D), at) == ratings(replay, (A, B, C, D), at)
+    assert state.rating(C, None, at).overall != probe.rating(C, None, at).overall
+
+
+def test_the_default_offset_keeps_every_earlier_digest():
+    assert "newcomer_offset" not in CONFIG.to_dict()
+    assert EloFactory(config=replace(CONFIG, newcomer_after_days=30.0)).config_digest == (
+        EloFactory(config=CONFIG).config_digest
+    )
+    offset = replace(CONFIG, newcomer_offset=-100.0)
+    assert offset.to_dict()["newcomer_offset"] == -100.0
+    assert EloFactory(config=offset).config_digest != EloFactory(config=CONFIG).config_digest
+
+
 def test_repeated_delivery_counts_once():
     event = make_event("e", date(2020, 3, 1))
     match = make_match("m", event, A, B, A)
@@ -369,6 +423,8 @@ def test_tuning_rows_ignore_results_published_after_the_event_start():
         {"update_scale": 0.0},
         {"format_min_z": -1.0},
         {"format_min_z": math.nan},
+        {"newcomer_offset": math.inf},
+        {"newcomer_after_days": 0.0},
     ],
 )
 def test_invalid_configuration_is_refused(changes):

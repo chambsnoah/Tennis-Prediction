@@ -39,7 +39,7 @@ Policy **2026-12-15.1** ([#77](https://github.com/chambsnoah/Tennis-Prediction/i
 - **The problem.** The #10 adapter gave an event record the same availability as its results: 00:00 UTC the day after the event ends. The harness predicts an event at its UTC start and needs the event record (surface, level, format, round count) available before then. So every evaluation target was rejected, and no training row could be built either.
 - **Decision.** Asked when an event's schedule facts become known, the owner chose "Day before start (Recommended)". An event record (week, surface, level, draw size and so its rounds, best-of) is available at 00:00 UTC on its start date minus one day. Match results stay available at 00:00 UTC on the day after the event ends, so no result reaches a prediction for its own event. This is recorded as `match_timing.event_availability`.
 - **Evidence.** None from the dump: a 2026 snapshot cannot show when a past schedule was announced (`proven_by_dump: false`). The basis is the owner's decision that tour schedules and draws are published before play.
-- **Effect.** The dataset digest of manifest `raw-a1d99df2c77e3745` changes because event provenance changes; the events, matches, players and quarantine are otherwise unchanged.
+- **Effect.** Only event provenance changes, so manifest `raw-a1d99df2c77e3745` still gives 1,717 events, 71,004 matches, 1,667 players and 218 quarantined results, but its dataset digest is now `1b901fba0b7fe77e097cf8a6b02a7830a7d885d0a6363f58df17b1ec959654fa` (it was `671a467966dd69bf657d264b31cabcf9a3a66aa3154ea08dd3de0a8aadab8684`). Every validation match can now be predicted.
 
 ## Licence Grant 2026-12-14
 

@@ -409,7 +409,7 @@ verifies a raw manifest, adapts every draw it lists and prints the
 always gives the same digest. On manifest `raw-a1d99df2c77e3745` (3,734 pages,
 fetched 2026-12-14, including the 1,824 player articles and redirects the
 draws link) it gives 1,717 events and 71,004 matches between 1,667 players
-with 218 results quarantined (dataset digest `DIGEST_PLACEHOLDER`), and
+with 218 results quarantined (dataset digest `1b901fba0b7fe77e097cf8a6b02a7830a7d885d0a6363f58df17b1ec959654fa`), and
 `evaluation.data.prepare` quarantines none of them.
 
 ## Chronological Evaluation
@@ -431,13 +431,13 @@ any other real dataset is refused (`DataGateBlocked`).
 **Private real-data run.** `python -m tennis_api.evaluation.enwiki_run
 --raw-root R --manifest M --out O` builds the enwiki dataset, checks the gate
 and runs one development report on the validation folds: the three
-baselines, overall Elo with newcomer priors of 1300 and 1400 (`elo_prior_*`,
-next to the default 1500), and the logistic, boosted-tree and blend
+baselines, overall Elo with newcomer offsets of -50, -100, -200 and -300
+(`elo_newcomer_*`, next to the default 0), and the logistic, boosted-tree and blend
 candidates, each also calibrated (`*_calibrated`). Publication is withheld, so
 every metric goes only to JSON files in `O`, which must lie outside the
 repository or under its ignored `cache/` folder (`PrivateOutputRefused`).
 The files are the dataset's counts and quarantine, the full report, tuned Elo
-values with the best-of-5 decision and the newcomer-prior comparison, feature
+values with the best-of-5 decision and the newcomer-offset comparison, feature
 missingness, the baseline and calibration comparisons with a
 `release_decision` per candidate, the thresholds with the values observed
 against them, and validation cohort sizes against the monitoring window.
@@ -639,8 +639,15 @@ thresholds); the harness records it under `candidate_configs` in the lineage.
 **Priors for new and sparse players.** A player without a rated match is rated
 at the prior, 1500, the conventional Elo starting rating. Because K depends on
 each player's match count, updates are not zero-sum and the pool mean can
-drift from 1500; the prior is a fixed starting point, not a measured mean, and
-fitting it waits on real data. Such a player is reported as
+drift from 1500; the prior is a fixed starting point, not a measured mean.
+Predictions depend only on rating gaps, and decay pulls towards the same
+prior, so moving `prior_rating` shifts every rating by one constant and
+changes no prediction: a uniform prior cannot be fitted. What can be fitted is
+`newcomer_offset` (0 by default, and then left out of the configuration
+digest): a player first rated `newcomer_after_days` (365) or more after the
+first rated result in the state starts at the prior plus the offset, placing
+later debutants relative to the established pool. The offset follows the
+replay, so a late earlier result moves the first rated day and replays. Such a player is reported as
 missing `elo_history` with the warning `new_player_prior`. A player with fewer
 than `sparse_matches` (10) rated matches gets `sparse_player_prior`; the
 boosted K moves them away from the prior quickly. Both flags depend only on
