@@ -152,8 +152,10 @@ def round_label(name: str | None) -> tuple[str, int] | None:
     if re.fullmatch(r"quarter ?finals?", text):
         return ("end", 2)
     found = re.fullmatch(r"round of (\d+)", text)
-    if found and int(found.group(1)) >= 2 and int(found.group(1)) & (int(found.group(1)) - 1) == 0:
-        return ("end", int(math.log2(int(found.group(1)))) - 1)
+    if found:
+        players = int(found.group(1))
+        if players >= 2 and (players & (players - 1)) == 0:  # a power of two
+            return ("end", int(math.log2(players)) - 1)
     found = re.fullmatch(r"(first|second|third|fourth|fifth|sixth) round", text)
     if found:
         return ("start", _ORDINALS[found.group(1)])

@@ -102,7 +102,8 @@ def test_entrants_that_cannot_be_resolved_say_why():
         ("Quarter-finals", ("end", 2)), ("Semifinal", ("end", 1)),
         ("[[2031 Invented Open – Singles final|Final]]", ("end", 0)),
         ("Final <ref>{{cite web|title=x}}</ref>", ("end", 0)),
-        ("Bronze-medal match", ("end", 0)), ("Round of 16", ("end", 3)),
+        ("Bronze-medal match", ("end", 0)), ("Round of 16", ("end", 3)), ("Round of 128", ("end", 6)),
+        ("Round of 12", None), ("Round of 1", None),
         ("Group stage", None), (None, None),
     ],
 )
