@@ -295,3 +295,19 @@ def test_an_unlinked_showing_is_quarantined_even_when_the_name_is_linked_elsewhe
         (1, 1, "entrant_unlinked")
     ]
     assert len(adapted.matches) == 6
+
+
+def test_case_distinct_links_to_one_page_count_as_one_result():
+    pages = _pages(DumpPage(200, 2000, "Player ann", 0, "Player Ann", RETRIEVED))
+    final_again = _match(1, 1, 1, _who("A", "Player ann"), "Eli", ((6, 4), (3, 6), (7, 5)))
+    adapted = _adapt([*_eight(), final_again], pages=pages)
+    assert adapted.problems == ()
+    assert (len(adapted.matches), adapted.repeats) == (7, 1)
+
+
+def test_case_distinct_links_to_two_players_are_quarantined():
+    pages = _pages(DumpPage(200, 2000, "Player ann", 0, None, RETRIEVED, True))
+    final_again = _match(1, 1, 1, _who("A", "Player ann"), "Eli", ((6, 4), (3, 6), (7, 5)))
+    adapted = _adapt([*_eight(), final_again], pages=pages)
+    assert adapted.event is None
+    assert {p.reason for p in adapted.problems} == {"round_structure_inconsistent"}
