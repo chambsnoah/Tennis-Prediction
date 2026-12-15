@@ -112,3 +112,12 @@ def test_an_unreadable_week_cell_does_not_inherit_the_previous_date():
     entries = {entry.draw_title: entry for entry in schedule_entries(text, 2031)}
     assert entries["2031 Bare Event – Singles"].week_starts == ()
     assert entries["2031 Hall Cup – Singles"].week_starts == (date(2030, 12, 29),)
+
+
+def test_a_rowspan_continuation_linking_its_draw_only_by_dl2_keeps_the_date():
+    text = SCHEDULE.replace(
+        "|[[2031 Hall Cup]]<br />[[Hallton]], Nowhere<br />ATP 500<br />€597,900 − Clay (red) − 32S/16Q/16D <br> [[2031 Hall Cup – Singles|Singles]]",
+        "|ATP 250<br />Hard – $1 – 4S/2D<br />{{dl2|2031 Hall Cup|S=1}}",
+    )
+    entries = {entry.draw_title: entry for entry in schedule_entries(text, 2031)}
+    assert entries["2031 Hall Cup – Singles"].week_starts == (date(2030, 12, 29),)

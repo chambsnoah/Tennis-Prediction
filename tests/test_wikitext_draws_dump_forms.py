@@ -188,7 +188,8 @@ def test_a_wrapper_spanning_a_heading_keeps_both_brackets():
     ]
 
 
-def test_a_repeat_linked_once_and_shown_as_text_once_counts_once():
+@pytest.mark.parametrize("linked_first", [True, False])
+def test_a_repeat_linked_once_and_shown_as_text_once_counts_once(linked_first):
     linked = _bracket([
         "| RD1-team01='''[[Alpha Invented|A Invented]]'''", "| RD1-score01-1='''6'''",
         "| RD1-team02=[[Beta Invented|B Invented]]", "| RD1-score02-1=3",
@@ -197,8 +198,11 @@ def test_a_repeat_linked_once_and_shown_as_text_once_counts_once():
         "| RD1-team01='''A Invented'''", "| RD1-score01-1='''6'''",
         "| RD1-team02=B Invented", "| RD1-score02-1=3",
     ])
-    parsed = parse_draws(linked + "\n" + plain)
+    parsed = parse_draws(linked + "\n" + plain if linked_first else plain + "\n" + linked)
     assert (len(parsed.matches), parsed.repeats, parsed.quarantined) == (1, 1, ())
+    # The kept result carries the links in either order.
+    (match,) = parsed.matches
+    assert (match.winner.link, match.loser.link) == ("Alpha Invented", "Beta Invented")
 
 
 def test_different_links_with_one_display_name_stay_two_results():
@@ -225,7 +229,7 @@ def test_a_plain_showing_does_not_merge_two_different_linked_players():
         showing("[[Alpha Invented|A Invented]]", 3),
         showing("[[Alan Invented|A Invented]]", 3),
     ]))
-    assert sorted(m.winner.link or "" for m in parsed.matches) == ["", "Alan Invented"]
+    assert sorted(m.winner.link or "" for m in parsed.matches) == ["Alan Invented", "Alpha Invented"]
     assert parsed.repeats == 1
 
 

@@ -39,7 +39,7 @@ identities and draws to events is separate work.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 import re
 from typing import Iterator
@@ -710,7 +710,8 @@ def _same_pair(first: DrawMatch, second: DrawMatch) -> bool:
 def _drop_repeats(
     matches: list[DrawMatch], problems: list[DrawProblem]
 ) -> tuple[list[DrawMatch], int]:
-    """Keep the first showing of each result.
+    """Keep the first showing of each result, with any link another showing
+    adds, so the kept entrants do not depend on which bracket comes first.
 
     In a knockout draw two players meet at most once, so the same pair in two
     brackets is one match shown twice (a "Finals" bracket repeats the
@@ -755,7 +756,12 @@ def _drop_repeats(
             for second in group
         )
         if same:
-            kept.append(match)
+            # A plain-name showing takes the link a repeat of it carries.
+            kept.append(replace(
+                match,
+                winner=next((m.winner for m in group if m.winner.link), match.winner),
+                loser=next((m.loser for m in group if m.loser.link), match.loser),
+            ))
             repeats += len(group) - 1
         else:
             problems.extend(
