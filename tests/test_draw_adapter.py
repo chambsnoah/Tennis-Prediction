@@ -311,3 +311,14 @@ def test_case_distinct_links_to_two_players_are_quarantined():
     adapted = _adapt([*_eight(), final_again], pages=pages)
     assert adapted.event is None
     assert {p.reason for p in adapted.problems} == {"round_structure_inconsistent"}
+
+
+def test_one_resolved_pair_placed_in_two_rounds_is_quarantined():
+    pages = _pages(DumpPage(200, 2000, "Player ann", 0, "Player Ann", RETRIEVED))
+    first = _match(0, 1, 1, "Ann", "Ben", name="First round")
+    again = _match(1, 1, 1, _who("A", "Player ann"), "Ben", name="Final")
+    adapted = _adapt([first, again], entry=_entry(size=4), pages=pages)
+    assert adapted.matches == ()
+    assert [(p.bracket, p.reason) for p in adapted.problems] == [
+        (0, "pair_placed_in_two_rounds"), (1, "pair_placed_in_two_rounds")
+    ]

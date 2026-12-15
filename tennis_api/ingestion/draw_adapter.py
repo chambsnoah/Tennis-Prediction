@@ -401,6 +401,15 @@ def adapt_draw(
     )
     for _, found in disagreeing:
         out(found, "repeated_result_disagrees")
+    # Two players meet at most once in a knockout draw: one pair placed in two
+    # rounds (copies whose links resolve to one page) is a contradiction.
+    rounds_of: dict[frozenset[str], set[int]] = defaultdict(set)
+    for number, found in placed:
+        rounds_of[_pair(found, key)].add(number)
+    for number, found in placed:
+        if len(rounds_of[_pair(found, key)]) > 1:
+            out(found, "pair_placed_in_two_rounds")
+    placed = [(n, m) for n, m in placed if len(rounds_of[_pair(m, key)]) == 1]
     if not structure_ok(placed, rounds, key):
         return all_out("round_structure_inconsistent")
     try:
