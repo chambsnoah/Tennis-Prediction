@@ -322,3 +322,19 @@ def test_one_resolved_pair_placed_in_two_rounds_is_quarantined():
     assert [(p.bracket, p.reason) for p in adapted.problems] == [
         (0, "pair_placed_in_two_rounds"), (1, "pair_placed_in_two_rounds")
     ]
+
+
+def test_a_pair_in_two_rounds_is_caught_even_when_one_round_disagrees():
+    pages = _pages(
+        DumpPage(200, 2000, "Player ann", 0, "Player Ann", RETRIEVED),
+        DumpPage(201, 2001, "Player aNN", 0, "Player Ann", RETRIEVED),
+    )
+    matches = [
+        _match(0, 1, 1, "Ann", "Ben", name="First round"),
+        _match(1, 1, 1, "Ben", _who("A", "Player ann"), name="First round"),  # disagrees
+        _match(2, 1, 1, _who("A", "Player aNN"), "Ben", name="Final"),
+    ]
+    adapted = _adapt(matches, entry=_entry(size=4), pages=pages)
+    assert adapted.matches == ()
+    assert sorted(p.bracket for p in adapted.problems) == [0, 1, 2]
+    assert {p.reason for p in adapted.problems} == {"pair_placed_in_two_rounds"}

@@ -396,20 +396,21 @@ def adapt_draw(
     offsets = round_offsets(draw, rounds, key)
     if isinstance(offsets, str):
         return all_out(offsets)
+    # Two players meet at most once in a knockout draw: one pair placed in two
+    # rounds (copies whose links resolve to one page) is a contradiction. Every
+    # placement counts, before any copy is merged or set aside.
+    every = [(m.round_number + offsets[m.bracket], m) for m in draw.matches]
+    rounds_of: dict[frozenset[str], set[int]] = defaultdict(set)
+    for number, found in every:
+        rounds_of[_pair(found, key)].add(number)
+    for _, found in every:
+        if len(rounds_of[_pair(found, key)]) > 1:
+            out(found, "pair_placed_in_two_rounds")
     placed, disagreeing, repeats = drop_repeats(
-        [(m.round_number + offsets[m.bracket], m) for m in draw.matches], key
+        [(n, m) for n, m in every if len(rounds_of[_pair(m, key)]) == 1], key
     )
     for _, found in disagreeing:
         out(found, "repeated_result_disagrees")
-    # Two players meet at most once in a knockout draw: one pair placed in two
-    # rounds (copies whose links resolve to one page) is a contradiction.
-    rounds_of: dict[frozenset[str], set[int]] = defaultdict(set)
-    for number, found in placed:
-        rounds_of[_pair(found, key)].add(number)
-    for number, found in placed:
-        if len(rounds_of[_pair(found, key)]) > 1:
-            out(found, "pair_placed_in_two_rounds")
-    placed = [(n, m) for n, m in placed if len(rounds_of[_pair(m, key)]) == 1]
     if not structure_ok(placed, rounds, key):
         return all_out("round_structure_inconsistent")
     try:
