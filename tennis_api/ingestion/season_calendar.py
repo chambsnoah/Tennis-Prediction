@@ -219,6 +219,14 @@ def _entry(title: str, cell: str, starts: tuple[date, ...]) -> ScheduleEntry:
     return ScheduleEntry(title, starts, category, surface, indoor, size)
 
 
+def _unreadable_week(cell: str) -> bool:
+    """A first cell that is a week the parser cannot read (``TBD``), not a
+    tournament or results cell carried down by an earlier ``rowspan``: those
+    always link something, while a week cell is short plain text."""
+    text = _plain(cell)
+    return bool(text) and "[[" not in cell and len(text) <= 30
+
+
 def schedule_entries(wikitext: str, season: int) -> tuple[ScheduleEntry, ...]:
     """Each singles draw in ``draw_titles`` with the row's week, category,
     surface and draw size; a draw whose week cannot be read has no weeks."""
@@ -228,6 +236,8 @@ def schedule_entries(wikitext: str, season: int) -> tuple[ScheduleEntry, ...]:
     other_month_seen = False
     for row in _rows(schedule_section(wikitext)):
         weeks = _weeks(row[0])
+        if weeks is None and _unreadable_week(row[0]):
+            current = ()
         if weeks is not None:
             starts = []
             for month, day, year in weeks:

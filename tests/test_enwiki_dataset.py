@@ -73,16 +73,20 @@ def _xml(page_id: int, title: str, text: str, redirect: str | None) -> str:
     )
 
 
-@pytest.fixture
-def raw(tmp_path):
+def _raw(tmp_path, pages):
     records = {}
-    for page_id, title, text, redirect in PAGES:
+    for page_id, title, text, redirect in pages:
         relative = f"pages/{page_id}-{page_id * 10}.xml"
         path = tmp_path / relative
         path.parent.mkdir(exist_ok=True)
         path.write_text(_xml(page_id, title, text, redirect), encoding="utf-8")
         records[relative] = PageRecord(page_id, page_id * 10, RETRIEVED)
     return tmp_path, build_manifest(tmp_path, records, POLICY, date(2026, 12, 14))
+
+
+@pytest.fixture
+def raw(tmp_path):
+    return _raw(tmp_path, PAGES)
 
 
 def test_a_manifest_builds_one_event_and_its_matches(raw):
@@ -111,3 +115,26 @@ def test_changed_bytes_are_refused(raw):
     path.write_text(path.read_text(encoding="utf-8").replace("'''7'''", "'''6'''"))
     with pytest.raises(DatasetRefused):
         build(manifest, root)
+
+
+FINALS = """{{2TeamBracket-Tennis3
+| RD1=Final
+| RD1-team01='''[[Alpha Invented|A Invented]]'''
+| RD1-score01-1='''7'''
+| RD1-score01-2='''6'''
+| RD1-team02=[[Delta Alias|D Invented]]
+| RD1-score02-1=5
+| RD1-score02-2=4
+}}
+"""
+
+
+def test_repeats_the_parser_drops_count_in_the_build_total(tmp_path):
+    pages = [
+        (page_id, title, text + FINALS if page_id == 2 else text, redirect)
+        for page_id, title, text, redirect in PAGES
+    ]
+    root, manifest = _raw(tmp_path, pages)
+    result = build(manifest, root)
+    assert result.summary()["matches"] == 3
+    assert result.summary()["repeats_dropped"] == 1

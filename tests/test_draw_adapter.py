@@ -260,3 +260,38 @@ def test_an_event_still_running_at_retrieval_is_quarantined():
     adapted = adapt_draw(DRAW_PAGE.title, late, draw, _entry(), _pages(), SOURCE)
     assert adapted.event is None
     assert {p.reason.split(":")[0] for p in adapted.problems} == {"event_contract"}
+
+
+def test_an_unlabelled_bracket_repeating_the_final_keeps_one_copy():
+    final_again = _match(1, 1, 1, _who("A", "Ann Alias"), "Eli", ((6, 4), (3, 6), (7, 5)))
+    pages = _pages(DumpPage(200, 2000, "Ann Alias", 0, "Player Ann", RETRIEVED))
+    adapted = _adapt([*_eight(), final_again], pages=pages)
+    assert adapted.problems == ()
+    assert len(adapted.matches) == 7
+    assert adapted.repeats == 1
+
+
+def test_a_disagreeing_repeat_is_reported_once_when_the_draw_is_rejected():
+    pages = _pages(DumpPage(200, 2000, "Ann Alias", 0, "Player Ann", RETRIEVED))
+    matches = [
+        _match(0, 1, 1, "Ann", "Ben"), _match(0, 1, 2, "Ann", "Cal"),  # Ann twice
+        _match(0, 2, 1, "Ann", "Eli"),
+        _match(1, 1, 1, "Eli", _who("A", "Ann Alias")),  # the final, other winner
+    ]
+    adapted = _adapt(matches, entry=_entry(size=4), pages=pages)
+    assert adapted.event is None
+    assert len(adapted.problems) == len(matches)
+    assert sorted(p.reason for p in adapted.problems) == [
+        "repeated_result_disagrees", "repeated_result_disagrees",
+        "round_structure_inconsistent", "round_structure_inconsistent",
+    ]
+
+
+def test_an_unlinked_showing_is_quarantined_even_when_the_name_is_linked_elsewhere():
+    matches = _eight()
+    matches[0] = _match(0, 1, 1, _who("Player Ann", None), "Ben")
+    adapted = _adapt(matches)
+    assert [(p.round_number, p.match_number, p.reason) for p in adapted.problems] == [
+        (1, 1, "entrant_unlinked")
+    ]
+    assert len(adapted.matches) == 6

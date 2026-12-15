@@ -166,7 +166,9 @@ def round_label(name: str | None) -> tuple[str, int] | None:
 
 
 def _key(entrant: DrawEntrant) -> str:
-    return (entrant.link or entrant.name).casefold()
+    """A key for an entrant whose link did not resolve: linked and plain
+    appearances stay apart, and link targets keep their case."""
+    return f"link:{entrant.link}" if entrant.link else f"name:{entrant.name}"
 
 
 def round_offsets(
@@ -185,6 +187,7 @@ def round_offsets(
         for bracket, found in by_bracket.items()
     }
     offsets: dict[int, int] = {}
+    unplaced: list[int] = []
     for bracket in sorted(depth):
         found = by_bracket.get(bracket, [])
         implied = set()
@@ -202,10 +205,31 @@ def round_offsets(
         else:
             first = {key(e) for m in found if m.round_number == 1 for e in (m.winner, m.loser)}
             others = set().union(*(w for b, w in last_winners.items() if b != bracket))
-            offsets[bracket] = rounds - depth[bracket] if first and first <= others else 0
+            if first and first <= others:
+                offsets[bracket] = rounds - depth[bracket]
+            else:
+                offsets[bracket] = 0
+                unplaced.append(bracket)
         if offsets[bracket] < 0 or depth[bracket] + offsets[bracket] > rounds:
             return "round_labels_disagree"
+    # An unlabelled bracket that repeats another bracket's results (a Finals
+    # bracket showing the final again under another link) goes where they are.
+    for bracket in unplaced:
+        own = {_pair(m, key): m.round_number for m in by_bracket.get(bracket, [])}
+        implied = {
+            other.round_number + offsets[other.bracket] - own[_pair(other, key)]
+            for other in draw.matches
+            if other.bracket != bracket and _pair(other, key) in own
+        }
+        if len(implied) == 1:
+            offset = implied.pop()
+            if offset >= 0 and depth[bracket] + offset <= rounds:
+                offsets[bracket] = offset
     return offsets
+
+
+def _pair(match: DrawMatch, key: Callable[[DrawEntrant], str]) -> frozenset[str]:
+    return frozenset((key(match.winner), key(match.loser)))
 
 
 def _result(match: DrawMatch, key: Callable[[DrawEntrant], str]) -> tuple[object, ...]:
@@ -340,14 +364,19 @@ def adapt_draw(
         for p in draw.quarantined
     ]
 
+    reported: set[int] = set()
+
     def out(found: DrawMatch, reason: str) -> None:
+        reported.add(id(found))
         problems.append(
             AdapterProblem(title, found.bracket, found.round_number, found.match_number, reason)
         )
 
     def all_out(reason: str) -> AdaptedDraw:
+        # A result already reported (a disagreeing repeat) is not reported twice.
         for found in draw.matches:
-            out(found, reason)
+            if id(found) not in reported:
+                out(found, reason)
         return AdaptedDraw(None, (), tuple(problems))
 
     if entry is None:
@@ -356,12 +385,10 @@ def adapt_draw(
         return all_out("schedule_row_unreadable")
     if not draw.matches:
         return AdaptedDraw(None, (), tuple(problems))
-    ids = {
-        _key(e): player_id(e, pages) for m in draw.matches for e in (m.winner, m.loser)
-    }
+    ids = {e: player_id(e, pages) for m in draw.matches for e in (m.winner, m.loser)}
 
     def key(entrant: DrawEntrant) -> str:
-        found = ids[_key(entrant)]
+        found = ids[entrant]
         return found if found.startswith("enwiki:") else _key(entrant)
 
     places = entry.draw_size or len({key(e) for m in draw.matches for e in (m.winner, m.loser)})
@@ -382,7 +409,7 @@ def adapt_draw(
         return all_out(f"event_contract: {error}")
     matches: list[Match] = []
     for number, found in placed:
-        winner, loser = ids[_key(found.winner)], ids[_key(found.loser)]
+        winner, loser = ids[found.winner], ids[found.loser]
         reason = next((r for r in (winner, loser) if not r.startswith("enwiki:")), None)
         if reason is None and winner == loser:
             reason = "same_player_on_both_sides"

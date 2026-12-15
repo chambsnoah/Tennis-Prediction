@@ -102,3 +102,13 @@ def test_entries_follow_draw_titles_order():
     assert [entry.draw_title for entry in schedule_entries(SCHEDULE, 2031)] == list(
         draw_titles(SCHEDULE, 2031)
     )
+
+
+def test_an_unreadable_week_cell_does_not_inherit_the_previous_date():
+    text = SCHEDULE.replace(
+        "|-\n|[[2031 Bare Event|Bare Event]]",
+        "|-\n|TBD||[[2031 Bare Event|Bare Event]]",
+    )
+    entries = {entry.draw_title: entry for entry in schedule_entries(text, 2031)}
+    assert entries["2031 Bare Event – Singles"].week_starts == ()
+    assert entries["2031 Hall Cup – Singles"].week_starts == (date(2030, 12, 29),)

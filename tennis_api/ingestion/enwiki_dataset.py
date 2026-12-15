@@ -117,19 +117,16 @@ def build(manifest: RawManifest, root: Path) -> EnwikiBuild:
     for title in sorted(texts):
         if not _DRAW.fullmatch(title):
             continue
+        parsed = parse_draws(texts[title])
         adapted = adapt_draw(
-            title,
-            pages[page_title(title)],
-            parse_draws(texts[title]),
-            entries.get(title),
-            pages,
-            source,
+            title, pages[page_title(title)], parsed, entries.get(title), pages, source
         )
         if adapted.event is not None:
             events.append(adapted.event)
         matches.extend(adapted.matches)
         quarantined.extend(adapted.problems)
-        repeats += adapted.repeats
+        # Repeats the parser dropped, then those only resolved ids reveal.
+        repeats += parsed.repeats + adapted.repeats
     dataset = EvaluationDataset(
         origin=DatasetOrigin.SOURCE,
         source_id=manifest.source_id,
