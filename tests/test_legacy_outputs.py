@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -93,6 +94,17 @@ def test_a_changed_missing_or_added_output_is_reported(tmp_path):
     ]
 
 
+def test_a_symlinked_season_folder_is_refused(tmp_path):
+    outside = tmp_path / "outside"
+    (outside / "xx2023").mkdir(parents=True)
+    (outside / "xx2023" / "preds.txt").write_text("not a legacy output\n")
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / "2023").symlink_to(outside, target_is_directory=True)
+    with pytest.raises(ValueError, match="season folder is a symlink"):
+        snapshot(root)
+
+
 def test_a_snapshot_claiming_training_truth_is_refused(tmp_path):
     root = _tree(tmp_path)
     recorded = snapshot_document(root) | {"training_truth": True}
@@ -100,7 +112,9 @@ def test_a_snapshot_claiming_training_truth_is_refused(tmp_path):
 
 
 @pytest.mark.parametrize("origin", list(DatasetOrigin))
-@pytest.mark.parametrize("source_id", ["legacy", "legacy_prediction_outputs"])
+@pytest.mark.parametrize(
+    "source_id", ["legacy", "legacy_prediction_outputs", "Legacy_outputs", " LEGACY"]
+)
 def test_no_evaluation_dataset_may_name_the_legacy_outputs_as_source(origin, source_id):
     with pytest.raises(ValueError, match="not training truth"):
         EvaluationDataset(
@@ -109,22 +123,62 @@ def test_no_evaluation_dataset_may_name_the_legacy_outputs_as_source(origin, sou
         )
 
 
+_READERS = ("legacy_data", "legacy_outputs")
+# A path-like constant (no whitespace, so not prose or a docstring) naming a
+# legacy season folder, alone or as a path component.
+_SEASON_PATH = re.compile(r"^(?:[^\s]*/)?(?:2023|2024)(?:/[^\s]*)?$")
+
+
+def _offences(path: Path) -> list[str]:
+    found = []
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            names = [alias.name for alias in node.names]
+            module = (node.module or "") if isinstance(node, ast.ImportFrom) else ""
+            if any(reader in item for reader in _READERS for item in (module, *names)):
+                found.append(f"{path.name}: imports a legacy reader")
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            if _SEASON_PATH.match(node.value):
+                found.append(f"{path.name}: {node.value!r}")
+            if "TENNIS_DATA_ROOT" in node.value:
+                found.append(f"{path.name}: TENNIS_DATA_ROOT")
+    return found
+
+
 def test_no_model_or_ingestion_code_reads_the_legacy_folders():
     allowed = {REPOSITORY / "tennis_api" / "evaluation" / "legacy_outputs.py"}
-    offenders = []
-    for path in sorted((REPOSITORY / "tennis_api").rglob("*.py")):
-        if path in allowed:
-            continue
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
-            if isinstance(node, (ast.Import, ast.ImportFrom)):
-                names = [alias.name for alias in node.names]
-                module = getattr(node, "module", None) or ""
-                if "legacy_data" in module or any("legacy_data" in n for n in names):
-                    offenders.append(f"{path.name}: imports legacy_data")
-            if isinstance(node, ast.Constant) and isinstance(node.value, str):
-                if any(node.value.startswith(f"{season}/") for season in LEGACY_SEASONS):
-                    offenders.append(f"{path.name}: {node.value!r}")
-                if "TENNIS_DATA_ROOT" in node.value:
-                    offenders.append(f"{path.name}: TENNIS_DATA_ROOT")
+    offenders = [
+        offence
+        for path in sorted((REPOSITORY / "tennis_api").rglob("*.py"))
+        if path not in allowed
+        for offence in _offences(path)
+    ]
     assert offenders == []
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "from tennis_api.evaluation.legacy_outputs import snapshot\n",
+        "from . import legacy_outputs\n",
+        "from .legacy_outputs import verify\n",
+        "import web_interface.legacy_data\n",
+        "root = Path('.') / '2023' / 'au2023'\n",
+        "path = 'data/2024/us2024/preds.txt'\n",
+        "import os\nos.environ['TENNIS_DATA_ROOT']\n",
+    ],
+)
+def test_the_reader_guard_catches_imports_and_path_joins(tmp_path, source):
+    module = tmp_path / "invented.py"
+    module.write_text(source, encoding="utf-8")
+    assert _offences(module)
+
+
+def test_the_reader_guard_ignores_prose_and_other_years(tmp_path):
+    module = tmp_path / "invented.py"
+    module.write_text(
+        '"""Splits: 2023/2024 validation, e.g. a tournament path."""\n'
+        "SEASONS = (2023, 2024)\nname = '2025'\nlabel = 'season 2023'\n",
+        encoding="utf-8",
+    )
+    assert _offences(module) == []

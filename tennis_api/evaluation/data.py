@@ -187,7 +187,7 @@ class EvaluationDataset:
     def __post_init__(self) -> None:
         if not self.source_id.strip() or not self.source_version.strip():
             raise ValueError("dataset source id and version are required")
-        if self.source_id.startswith(_LEGACY_PREFIX):
+        if self.source_id.strip().lower().startswith(_LEGACY_PREFIX):
             raise ValueError(
                 "legacy prediction outputs are regression fixtures, not training truth"
             )

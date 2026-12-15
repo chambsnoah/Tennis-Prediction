@@ -43,6 +43,8 @@ def _files(root: Path) -> list[Path]:
     found: list[Path] = []
     for season in LEGACY_SEASONS:
         folder = root / season
+        if folder.is_symlink():
+            raise ValueError(f"legacy season folder is a symlink: {season}")
         if not folder.is_dir():
             continue
         for path in folder.rglob("*"):
