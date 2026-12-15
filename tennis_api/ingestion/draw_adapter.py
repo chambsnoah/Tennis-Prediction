@@ -330,6 +330,7 @@ def _result_provenance(event: Event) -> Provenance:
 def _match(
     match: DrawMatch,
     event: Event,
+    provenance: Provenance,
     number: int,
     winner: PlayerId,
     loser: PlayerId,
@@ -357,7 +358,7 @@ def _match(
         status=status,
         winner_id=winner,
         score=None if walkover or not sets else MatchScore(sets=sets),
-        provenance=_result_provenance(event),
+        provenance=provenance,
         withdrawn_player_id=loser if walkover else None,
         event_start_date=event.start_date,
     )
@@ -431,9 +432,10 @@ def adapt_draw(
         return all_out("round_structure_inconsistent")
     try:
         event = _event(title, page, entry, max(places, 2), rounds, source)
-        # An event still running when the page was retrieved has no final
-        # results; its results' provenance cannot follow their ingestion.
-        _result_provenance(event)
+        # Raises for an event still running when the page was retrieved: its
+        # results would be available after their own ingestion, so the whole
+        # draw is quarantined as event_contract rather than match by match.
+        results = _result_provenance(event)
     except ValueError as error:
         return all_out(f"event_contract: {error}")
     matches: list[Match] = []
@@ -444,7 +446,9 @@ def adapt_draw(
             reason = "same_player_on_both_sides"
         if reason is None:
             try:
-                matches.append(_match(found, event, number, PlayerId(winner), PlayerId(loser)))
+                matches.append(
+                    _match(found, event, results, number, PlayerId(winner), PlayerId(loser))
+                )
                 continue
             except ValueError as error:
                 reason = f"match_contract: {error}"

@@ -274,8 +274,13 @@ def test_an_event_still_running_at_retrieval_is_quarantined():
     late = DumpPage(900, 9000, DRAW_PAGE.title, 0, None, datetime(2031, 3, 5, tzinfo=timezone.utc))
     draw = ParsedDraw(tuple(_eight()), 0, 0, ())
     adapted = adapt_draw(DRAW_PAGE.title, late, draw, _entry(), _pages(), SOURCE)
-    assert adapted.event is None
-    assert {p.reason.split(":")[0] for p in adapted.problems} == {"event_contract"}
+    # Its schedule was known (the day before 3 March), but its results are not:
+    # they would be available on 10 March, after the 5 March retrieval.
+    assert adapted.event is None and adapted.matches == ()
+    assert len(adapted.problems) == 7
+    assert {p.reason for p in adapted.problems} == {
+        "event_contract: Availability cannot follow ingestion"
+    }
 
 
 def test_an_unlabelled_bracket_repeating_the_final_keeps_one_copy():

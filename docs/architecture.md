@@ -655,8 +655,8 @@ drift from 1500; the prior is a fixed starting point, not a measured mean.
 Predictions depend only on rating gaps, and decay pulls towards the same
 prior, so moving `prior_rating` shifts every rating by one constant and
 changes no prediction: a uniform prior cannot be fitted. What can be fitted is
-`newcomer_offset` (0 by default, and then left out of the configuration
-digest): a player first rated `newcomer_after_days` (365) or more after the
+`newcomer_offset` (0 by default; it and `newcomer_after_days` are left out
+of the configuration digest while both keep their defaults): a player first rated `newcomer_after_days` (365) or more after the
 first rated result in the state starts at the prior plus the offset, placing
 later debutants relative to the established pool. The offset follows the
 replay, so a late earlier result moves the first rated day and replays. Such a player is reported as

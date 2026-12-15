@@ -63,7 +63,8 @@ on rating gaps, so moving ``prior_rating`` shifts every rating by one
 constant and changes nothing. What places later debutants is
 ``newcomer_offset``: a player first rated ``newcomer_after_days`` (365) or
 more after the state's first rated result starts at the prior plus that
-offset. It is 0 by default and then left out of the configuration digest.
+offset. Both settings are left out of the configuration digest while they
+keep their defaults (offset 0, 365 days), so earlier digests hold.
 
 **Delivery order.** Accepted results are retained. A result dated on or
 before the latest applied day rewinds to a checkpoint and replays, so ratings
@@ -114,6 +115,10 @@ def _sigmoid(value: float) -> float:
     return exp / (1 + exp)
 
 
+_NEWCOMER_OFFSET = 0.0
+_NEWCOMER_AFTER_DAYS = 365.0
+
+
 @dataclass(frozen=True)
 class EloConfig:
     """Search grids, priors and fallbacks; the grids are searched per fold."""
@@ -134,13 +139,13 @@ class EloConfig:
     default_half_life: float | None = None
     default_shrinkage: float = 16.0
     newton_iterations: int = 50
-    newcomer_offset: float = 0.0
+    newcomer_offset: float = _NEWCOMER_OFFSET
     """Added to ``prior_rating`` for a player first rated at least
     ``newcomer_after_days`` after the state's first rated result. A uniform
     prior only shifts every rating by one constant, so it never changes a
     prediction; this offset is what places later debutants (qualifiers,
     young players) relative to the established pool."""
-    newcomer_after_days: float = 365.0
+    newcomer_after_days: float = _NEWCOMER_AFTER_DAYS
 
     def __post_init__(self) -> None:
         grids: tuple[tuple[Any, ...], ...] = (
@@ -198,13 +203,15 @@ class EloConfig:
             "default_half_life": self.default_half_life,
             "default_shrinkage": number(self.default_shrinkage),
             "newton_iterations": self.newton_iterations,
-            # Omitted at the default, so earlier configuration digests hold.
+            # Omitted when both are at their defaults, so earlier
+            # configuration digests hold; any other value is bound.
             **(
                 {
                     "newcomer_offset": self.newcomer_offset,
                     "newcomer_after_days": self.newcomer_after_days,
                 }
-                if self.newcomer_offset
+                if (self.newcomer_offset, self.newcomer_after_days)
+                != (_NEWCOMER_OFFSET, _NEWCOMER_AFTER_DAYS)
                 else {}
             ),
         }

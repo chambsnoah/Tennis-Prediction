@@ -324,12 +324,19 @@ def test_only_players_debuting_after_the_first_year_take_the_offset():
 
 def test_the_default_offset_keeps_every_earlier_digest():
     assert "newcomer_offset" not in CONFIG.to_dict()
-    assert EloFactory(config=replace(CONFIG, newcomer_after_days=30.0)).config_digest == (
-        EloFactory(config=CONFIG).config_digest
-    )
-    offset = replace(CONFIG, newcomer_offset=-100.0)
-    assert offset.to_dict()["newcomer_offset"] == -100.0
-    assert EloFactory(config=offset).config_digest != EloFactory(config=CONFIG).config_digest
+    assert "newcomer_after_days" not in CONFIG.to_dict()
+    digests = {
+        EloFactory(config=config).config_digest
+        for config in (
+            CONFIG,
+            replace(CONFIG, newcomer_after_days=30.0),
+            replace(CONFIG, newcomer_offset=-100.0),
+            replace(CONFIG, newcomer_offset=-100.0, newcomer_after_days=30.0),
+        )
+    }
+    # Every non-default setting is bound, even one without effect at offset 0.
+    assert len(digests) == 4
+    assert replace(CONFIG, newcomer_offset=-100.0).to_dict()["newcomer_offset"] == -100.0
 
 
 def test_repeated_delivery_counts_once():
