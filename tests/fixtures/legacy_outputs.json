@@ -1,0 +1,556 @@
+{
+  "version": 1,
+  "role": "regression_fixture",
+  "training_truth": false,
+  "seasons": [
+    "2023",
+    "2024"
+  ],
+  "outputs": [
+    {
+      "relative_path": "2023/au2023/bracket.html",
+      "sha256": "58fae30df331b469610373398ebe5f56e452047b907fb7974c278f5fd6b5f137",
+      "byte_count": 83839
+    },
+    {
+      "relative_path": "2023/au2023/bracket.json",
+      "sha256": "6cfab906a9181c82fac8112b44c1b385c42d46036e69586a778edbf5aa4a8cf6",
+      "byte_count": 3485
+    },
+    {
+      "relative_path": "2023/au2023/bracket.txt",
+      "sha256": "a7fdee6352051a65e2309f6530e05e25a13cd5291bd0f87ad9c57fb37cd990ea",
+      "byte_count": 2676
+    },
+    {
+      "relative_path": "2023/au2023/bracket_female.html",
+      "sha256": "23fedfceddafaab8bd202e87a53ca179f320980f733b212818d5f4356da364c4",
+      "byte_count": 83920
+    },
+    {
+      "relative_path": "2023/au2023/bracket_female.json",
+      "sha256": "6b9fd2974e2d0961af15a8a269cef6359f3e8697f250507edefa451614eab817",
+      "byte_count": 3522
+    },
+    {
+      "relative_path": "2023/au2023/bracket_female.txt",
+      "sha256": "6ae766ff4f0af587d692392842905d99809ded2368c61121489d6c1039ded061",
+      "byte_count": 2712
+    },
+    {
+      "relative_path": "2023/au2023/player_points.json",
+      "sha256": "485dd55ddfda0ad6efcc394dc3b631c12942de3c4963182458572202434c3415",
+      "byte_count": 2738
+    },
+    {
+      "relative_path": "2023/au2023/player_points_female.json",
+      "sha256": "91808bc5d4495a39bb1fbbd3f4f745238b074cb0c38c86d75e1bd884c5e4c751",
+      "byte_count": 2561
+    },
+    {
+      "relative_path": "2023/au2023/players.html",
+      "sha256": "dc0045ba0079b8da7f6921c84a66da64aef2c1e4f2d06757ba664aed66fdbd46",
+      "byte_count": 117645
+    },
+    {
+      "relative_path": "2023/au2023/players.json",
+      "sha256": "3ffb90be873c8a5d7f5f6a301c889f522bb4b9cf7bce7f2fe0a0a99194f47152",
+      "byte_count": 8522
+    },
+    {
+      "relative_path": "2023/au2023/players_female.html",
+      "sha256": "d8ef795d214d10aa409669da4d0d5b7c93fcb22545de9715c4b56f2947102262",
+      "byte_count": 95462
+    },
+    {
+      "relative_path": "2023/au2023/players_female.json",
+      "sha256": "6942a240999663716a4c4e3f94c61f9e2f8d88422a43912a73e4e76c65442917",
+      "byte_count": 7880
+    },
+    {
+      "relative_path": "2023/au2023/preds.txt",
+      "sha256": "0ed10cf26f1d9051f9d27fd9347d250d71897ad9fef4eab8b4969ef186a6ecc8",
+      "byte_count": 1677
+    },
+    {
+      "relative_path": "2023/rg2023/bracket_female.html",
+      "sha256": "e8fbc51b67098328dcb8e38e0c7e4bea25e905399e47d0da043775c2d833f9db",
+      "byte_count": 199905
+    },
+    {
+      "relative_path": "2023/rg2023/bracket_female.json",
+      "sha256": "ba41d72233aa0c149e2005c316c20f4132f9c4476b3dce2c34473121fc3e5890",
+      "byte_count": 3525
+    },
+    {
+      "relative_path": "2023/rg2023/bracket_male.html",
+      "sha256": "d282e85a69a9f840f611f664acd77629378323104e041d104a93db8aae882847",
+      "byte_count": 212449
+    },
+    {
+      "relative_path": "2023/rg2023/bracket_male.json",
+      "sha256": "f9fd1dd92879fa4f2d3b9b01738343de35762e445f8de47200bf519360e21bca",
+      "byte_count": 3521
+    },
+    {
+      "relative_path": "2023/rg2023/player_points_female.json",
+      "sha256": "d85ee336e8f9d39972e6d0906ebcc85ac204c44cda1df5693c308a608609ecd3",
+      "byte_count": 5157
+    },
+    {
+      "relative_path": "2023/rg2023/player_points_male.json",
+      "sha256": "38fded46d08e8a77f70f86c9ff11a787cb027957955fd301ea51ab83873ba1df",
+      "byte_count": 4991
+    },
+    {
+      "relative_path": "2023/rg2023/players_female.html",
+      "sha256": "335c07150a6d1cbe8b732b5c7171c4a0d61198636201e9b4c5d483f88856e10e",
+      "byte_count": 266093
+    },
+    {
+      "relative_path": "2023/rg2023/players_female.json",
+      "sha256": "54631adcf0e0ec87c86fbea6ec8a1524ee14b7a58c539c16a872aa2ee7876fef",
+      "byte_count": 16458
+    },
+    {
+      "relative_path": "2023/rg2023/players_male.html",
+      "sha256": "fec43a3bd7052fd2eae03b703ae1ff5fb22fde61ca40b78fa86c93a69141b0d1",
+      "byte_count": 258052
+    },
+    {
+      "relative_path": "2023/rg2023/players_male.json",
+      "sha256": "e0f9af40f2f3a147d43abc440436b0cc3f0e0984e4e948f96ef1c268a77eab38",
+      "byte_count": 15954
+    },
+    {
+      "relative_path": "2023/rg2023/preds.txt",
+      "sha256": "c1f2b458cfb6474660840f94238b6cca5e6819b16933932144d2b7ee1ac43a64",
+      "byte_count": 850
+    },
+    {
+      "relative_path": "2023/rg2023/results_female.txt",
+      "sha256": "3d51dc1e0086b23fef54937b097189c592774aa832b8cb53de3abaca6d0760c7",
+      "byte_count": 441
+    },
+    {
+      "relative_path": "2023/rg2023/results_male.txt",
+      "sha256": "ab1676a120f5fe12e12897b4944d5b9e276c86dca5e73a7abb4832126bf2bca8",
+      "byte_count": 469
+    },
+    {
+      "relative_path": "2023/us2023/bracket_female.json",
+      "sha256": "1b4a6af5d79ca39888741c7eea2172d0473b55622831fadee95d69bf360648a0",
+      "byte_count": 3612
+    },
+    {
+      "relative_path": "2023/us2023/bracket_female.txt",
+      "sha256": "726ccfea172ac144e746582fc37dcca3e374b2e942346e5bc850579d85208cb7",
+      "byte_count": 4788
+    },
+    {
+      "relative_path": "2023/us2023/bracket_filled_female.json",
+      "sha256": "06380c0973a967626d21dcd4d3d56281331ebc3fd6a66e793ed163671b1440b3",
+      "byte_count": 9323
+    },
+    {
+      "relative_path": "2023/us2023/bracket_filled_male.json",
+      "sha256": "d90298bcb547da21a1ac6587456ef7afb6d31cb5a8a89faa4f3fd46af1622f67",
+      "byte_count": 9344
+    },
+    {
+      "relative_path": "2023/us2023/bracket_male.json",
+      "sha256": "d7fc19fb047911358f4d19b60bf09ee09c1de7a3e555f0647807daafa4bc30e2",
+      "byte_count": 3637
+    },
+    {
+      "relative_path": "2023/us2023/bracket_male.txt",
+      "sha256": "98d61dfe9b99a59b6b567ca9e2ac0a25cf5a2fec3daee2abca328e84eb3d2be0",
+      "byte_count": 4632
+    },
+    {
+      "relative_path": "2023/us2023/player_points_female.json",
+      "sha256": "1459e325f6a773063091b939f9d25ba39c62cb2016912c951685f96c620c32ce",
+      "byte_count": 3287
+    },
+    {
+      "relative_path": "2023/us2023/player_points_male.json",
+      "sha256": "4e55be48d065685d23d8aef9fde53319ddb890ab7630248f5dd35d9c511f22d0",
+      "byte_count": 3321
+    },
+    {
+      "relative_path": "2023/us2023/players_female.html",
+      "sha256": "66e8c786a5389f764df3c74823c16aca2ea00da2ebd198437ed787e43cfb8ba6",
+      "byte_count": 111720
+    },
+    {
+      "relative_path": "2023/us2023/players_female.json",
+      "sha256": "a6b826f702092cab1ea1e810f32795ff2f349ebd70e9f42ab2f6c2743ca21d53",
+      "byte_count": 11525
+    },
+    {
+      "relative_path": "2023/us2023/players_female.txt",
+      "sha256": "48243714885e86cb7ef992799d7a556b59aa458492da3680ba4ea7cec53cea71",
+      "byte_count": 6141
+    },
+    {
+      "relative_path": "2023/us2023/players_male.json",
+      "sha256": "009ef25f244cc80a602e6504542be7d6e61d2296eedf9af2360ac588c5a1b83e",
+      "byte_count": 11554
+    },
+    {
+      "relative_path": "2023/us2023/players_male.txt",
+      "sha256": "39415316e5eb090b3d1255c6588e86b2068c99bfac416493ed9326e1108fd11d",
+      "byte_count": 6092
+    },
+    {
+      "relative_path": "2023/us2023/powers_male.json",
+      "sha256": "e28001540e5bb6d7d84bdfa02768018a337c3fea0f5f258990fce2906b0f2f15",
+      "byte_count": 5336
+    },
+    {
+      "relative_path": "2023/wimby2023/bracket_female.html",
+      "sha256": "147d98e1cac37cb08b89f77dc1f7f684afcb115785f918f0fc3b5459a70b1a54",
+      "byte_count": 175183
+    },
+    {
+      "relative_path": "2023/wimby2023/bracket_female.json",
+      "sha256": "d5af6df873ab6638a92f25b465a9f363c93abb8d06e401c7ed2d6c00c684a1dd",
+      "byte_count": 3625
+    },
+    {
+      "relative_path": "2023/wimby2023/bracket_male.html",
+      "sha256": "b4c8fe4cba8f5e6fa9c9e3a13c6a4a920a65f9a2fa91a02401cc7825e80011a8",
+      "byte_count": 174947
+    },
+    {
+      "relative_path": "2023/wimby2023/bracket_male.json",
+      "sha256": "3a43202d7400a3b385eeee5106588cccbcae621817431da009c97dacf5bab095",
+      "byte_count": 3630
+    },
+    {
+      "relative_path": "2023/wimby2023/player_points_female.json",
+      "sha256": "1afb9e68f183bbe8dac73c478707270057d80beefab6c7f2cab05b18e92fa4f3",
+      "byte_count": 2922
+    },
+    {
+      "relative_path": "2023/wimby2023/player_points_male.json",
+      "sha256": "7e05574669848cc9300542b9cd71eb30b7fa593675bb555a9ef4d10e15cecf70",
+      "byte_count": 3523
+    },
+    {
+      "relative_path": "2023/wimby2023/players_female.html",
+      "sha256": "1b57d180fff9113fe3457d43e27a870a49687beded45e9aa043660aa92dda64b",
+      "byte_count": 179637
+    },
+    {
+      "relative_path": "2023/wimby2023/players_female.json",
+      "sha256": "54735a96b239ecfec6ddad69785b4f04ce5de4fdc592f659aebd456c4fc5e46a",
+      "byte_count": 8800
+    },
+    {
+      "relative_path": "2023/wimby2023/players_female.txt",
+      "sha256": "a905e9a6a54e05fb0683446a362dd8dfa6601d93a66cfd0d04c3be9bc6d233f5",
+      "byte_count": 3141
+    },
+    {
+      "relative_path": "2023/wimby2023/players_male.html",
+      "sha256": "905fdc7193cb6c19c4a75a90c146f2eb95d6a8fb9be8705786aa8da72e45d094",
+      "byte_count": 187210
+    },
+    {
+      "relative_path": "2023/wimby2023/players_male.json",
+      "sha256": "9fb880b2cfacc981067bb8239ce274606d3acd4174c01af7aaff4e2244329058",
+      "byte_count": 9079
+    },
+    {
+      "relative_path": "2023/wimby2023/players_male.txt",
+      "sha256": "45bed6998ead705931c90e7c2c39279670ae3798ac97754a031af902790ebda2",
+      "byte_count": 3229
+    },
+    {
+      "relative_path": "2023/wimby2023/preds.txt",
+      "sha256": "10c4a97974a38a7e9904ce991c4c8b1d10e35a340a28e0343847006af9ff2f33",
+      "byte_count": 1005
+    },
+    {
+      "relative_path": "2023/wimby2023/results_male.txt",
+      "sha256": "cc24e7502016b0bbb24cdba38a805ca9cfc0af96702952052f2b87ed4b378b09",
+      "byte_count": 483
+    },
+    {
+      "relative_path": "2024/au2024/bracket_female.json",
+      "sha256": "afde2a8e57c5944685c0fa488d42dab485044a6a6f60e227bd9e75182a77d951",
+      "byte_count": 3623
+    },
+    {
+      "relative_path": "2024/au2024/bracket_female.txt",
+      "sha256": "0288f0eafd7c1f11a65353a588d61e823180777379946f14d8f39a5af9f44a1a",
+      "byte_count": 1715
+    },
+    {
+      "relative_path": "2024/au2024/bracket_filled_female.json",
+      "sha256": "1802cc1bae78da4997fd5144b97b317bc7513c1aefd1bf92fe8e378d98e1c024",
+      "byte_count": 9308
+    },
+    {
+      "relative_path": "2024/au2024/bracket_filled_male.json",
+      "sha256": "e36915fdbe2fe76785e95e3a2131d548972e1ca25bf2744c3a1b331ee2e1cfbc",
+      "byte_count": 9328
+    },
+    {
+      "relative_path": "2024/au2024/bracket_male.json",
+      "sha256": "6a83837f650c470089298bfa9f049393addd3733dd28df2448eee306c0b047dd",
+      "byte_count": 3628
+    },
+    {
+      "relative_path": "2024/au2024/bracket_male.txt",
+      "sha256": "7dc005a08fd985ac23dc5bd4168c36b6a017eedd043cac618e5999121cc34e11",
+      "byte_count": 1728
+    },
+    {
+      "relative_path": "2024/au2024/player_points_female.json",
+      "sha256": "481437cb47d21b5596382151ab82dc0633b51615fab0ba8d9ec9cd0338b276c1",
+      "byte_count": 3079
+    },
+    {
+      "relative_path": "2024/au2024/player_points_male.json",
+      "sha256": "d911fb6d93ebd93734786fa7950d7f767746f74dc923da3545b879bfd7986f61",
+      "byte_count": 3296
+    },
+    {
+      "relative_path": "2024/au2024/players_female.json",
+      "sha256": "351f264d8b15e62bf73bf5a33b46c23303ba28416ff1a4a7862d194cfc819971",
+      "byte_count": 8462
+    },
+    {
+      "relative_path": "2024/au2024/players_female.txt",
+      "sha256": "c5fb3e7049815193b4bd0e390e42025f7bdf4968c4ab5b5f1d8faf994d979f41",
+      "byte_count": 5358
+    },
+    {
+      "relative_path": "2024/au2024/players_male.json",
+      "sha256": "62091143efcc10d2f7089e39558e07f5fa673859935eab5e93e8e446779b3366",
+      "byte_count": 8865
+    },
+    {
+      "relative_path": "2024/au2024/players_male.txt",
+      "sha256": "ec2131cabebfc6018aa7585ec837974a0cffffc2400de6af6002f26f3bbc20bf",
+      "byte_count": 5661
+    },
+    {
+      "relative_path": "2024/au2024/preds.txt",
+      "sha256": "2636f9d473e1ef8b9638ca3c394c4e4afb4f51cc0ecbfbbe731199251a00a105",
+      "byte_count": 1110
+    },
+    {
+      "relative_path": "2024/rg2024/bracket_female.json",
+      "sha256": "889eaca2bde564bd631e5bf78df857f1513face1a351578004eecbf60813ae50",
+      "byte_count": 3660
+    },
+    {
+      "relative_path": "2024/rg2024/bracket_female.txt",
+      "sha256": "c134bf2b0cf099c9e907efd61310c81c7826debaf71ae2350913037edeee0693",
+      "byte_count": 2751
+    },
+    {
+      "relative_path": "2024/rg2024/bracket_filled_female.json",
+      "sha256": "4122f0ee8ab71898cb99eee05bbe20c9d78f57e36debe56cd96e1dee9d0a0b16",
+      "byte_count": 9408
+    },
+    {
+      "relative_path": "2024/rg2024/bracket_filled_male.json",
+      "sha256": "cbbcd3214222942deef91d7803162f1fd5c3c50c15325a90e14b3e8632729398",
+      "byte_count": 9416
+    },
+    {
+      "relative_path": "2024/rg2024/bracket_male.json",
+      "sha256": "1b8561ac84c1dbae32b6415575878720b30d9bdb788ca260222eb931044f50bc",
+      "byte_count": 3690
+    },
+    {
+      "relative_path": "2024/rg2024/bracket_male.txt",
+      "sha256": "5fd20770eaf99bf47c8c067b9c9adb96946a05b4c29e5ee2859a0652f688f3ec",
+      "byte_count": 2829
+    },
+    {
+      "relative_path": "2024/rg2024/player_points_female.json",
+      "sha256": "3307ea1ab056f8eb7c6265ed3a84b5e40df8c5fd957b0723db26ce333a581d9f",
+      "byte_count": 3297
+    },
+    {
+      "relative_path": "2024/rg2024/player_points_male.json",
+      "sha256": "7bc6df3807037dbafbe33272b366510be48c9b696fb6c24d0ae9df1265dabee8",
+      "byte_count": 3318
+    },
+    {
+      "relative_path": "2024/rg2024/players_female.json",
+      "sha256": "44d1be92b1848c935a8495b44c7ec14bb85eaa03bcb1a51e85be2358f834ed2d",
+      "byte_count": 8771
+    },
+    {
+      "relative_path": "2024/rg2024/players_female.txt",
+      "sha256": "9456cdf7bf6733ae3af725bf1e388b7933ae6f38ef474de7a6e9524959b0e8fb",
+      "byte_count": 9110
+    },
+    {
+      "relative_path": "2024/rg2024/players_male.json",
+      "sha256": "330629d793b3a1cbe76c63ad4d374cc14f985a15b30e5850909534e94327df7b",
+      "byte_count": 8791
+    },
+    {
+      "relative_path": "2024/rg2024/players_male.txt",
+      "sha256": "502b80beec46cc3ce2b9176837b91f2ff9bc6aa2582c82b0e681723a34fbb5dc",
+      "byte_count": 9354
+    },
+    {
+      "relative_path": "2024/rg2024/preds.txt",
+      "sha256": "4f0749cfc46211eddbb679a01368703e785c79daef4665930cfe246e782365de",
+      "byte_count": 1485
+    },
+    {
+      "relative_path": "2024/us2024/bracket_female.json",
+      "sha256": "0b20dc17de75f92f360cfde028a51b14f1d736da554e645511f42a4178383a9f",
+      "byte_count": 3617
+    },
+    {
+      "relative_path": "2024/us2024/bracket_female.txt",
+      "sha256": "09fe1d261719abc7a3327355b956a59005bd9daed62e123b882a6a0ebb29d6df",
+      "byte_count": 3830
+    },
+    {
+      "relative_path": "2024/us2024/bracket_male.json",
+      "sha256": "a112b7d51f4816a3fd5ecd0485719fcfb71a935b2e55c3b2f7cc2901a4511219",
+      "byte_count": 3656
+    },
+    {
+      "relative_path": "2024/us2024/bracket_male.txt",
+      "sha256": "faed478591628b3e5322af6ae947fc10b016685b819d177c88052c5389f17887",
+      "byte_count": 3740
+    },
+    {
+      "relative_path": "2024/us2024/player_points_female.json",
+      "sha256": "0a239fbd8748817719e85c0bd18964f5b533aa0ce202ac7be04367bdfe074630",
+      "byte_count": 3232
+    },
+    {
+      "relative_path": "2024/us2024/player_points_male.json",
+      "sha256": "6488b9829f38a4a5b7db56c89579542739392df1b0f32f8616d4d6e9e078feff",
+      "byte_count": 3302
+    },
+    {
+      "relative_path": "2024/us2024/players_female.json",
+      "sha256": "96c98faae495454923b2e54083e7f9489842cace0fae649c203090dcf49d0cdf",
+      "byte_count": 14690
+    },
+    {
+      "relative_path": "2024/us2024/players_female.txt",
+      "sha256": "6905eae0cdbb77c593694b8466c268f4936b3dbe8acd9b91e04d8a4342a6ab97",
+      "byte_count": 9024
+    },
+    {
+      "relative_path": "2024/us2024/players_female_wta.txt",
+      "sha256": "8073523279b97d4ddc5d756464252a9464307cad221ea04126566bd1ef8fc9af",
+      "byte_count": 3806
+    },
+    {
+      "relative_path": "2024/us2024/players_male.html",
+      "sha256": "cc3687add3968c1ee09a2a3898e3c21c6b933c7af7f77c0e4b3c39c04b8913a3",
+      "byte_count": 102071
+    },
+    {
+      "relative_path": "2024/us2024/players_male.json",
+      "sha256": "c12bacb736c299b62d4324d7723a7a2829618663a11d90bfe0e8261195534e12",
+      "byte_count": 14825
+    },
+    {
+      "relative_path": "2024/us2024/players_male.txt",
+      "sha256": "6ec2e0d87398be56116a8bc35a75549b36785204dc418ad36c9751f982d9bbd8",
+      "byte_count": 2604
+    },
+    {
+      "relative_path": "2024/us2024/preds.txt",
+      "sha256": "a8452455144bc71877c3b7122bd212ee40d85b80b6b3e0413263930b5c87366a",
+      "byte_count": 1482
+    },
+    {
+      "relative_path": "2024/wimby2024/bracket_female.html",
+      "sha256": "025184aeaee8107e251375c947ebd1c756960df5fd5b93833dcae77949b88388",
+      "byte_count": 186643
+    },
+    {
+      "relative_path": "2024/wimby2024/bracket_female.json",
+      "sha256": "9b31071aa0cc988e183d1e85c70aa879b70bde0c97d85b6a8544efe5f3bd6c48",
+      "byte_count": 3609
+    },
+    {
+      "relative_path": "2024/wimby2024/bracket_filled_female.json",
+      "sha256": "0df25bca784c96fffb484a342d1f06207cfe3b352caa8002ba3412161d1ef8d0",
+      "byte_count": 9331
+    },
+    {
+      "relative_path": "2024/wimby2024/bracket_filled_male.json",
+      "sha256": "5d26571e5933483d67f31dc6602d4a5f15c91a7c70e329d3d9198ad952e85648",
+      "byte_count": 9313
+    },
+    {
+      "relative_path": "2024/wimby2024/bracket_male.html",
+      "sha256": "4287352edfde8a068846ca92bc6ac01b951be7e2bb9715efbe648916f7b34580",
+      "byte_count": 186512
+    },
+    {
+      "relative_path": "2024/wimby2024/bracket_male.json",
+      "sha256": "8cfccc0a4013d5068ee261b530b3702705a3ee01f986ef2a2b0adf6bd3f76430",
+      "byte_count": 3632
+    },
+    {
+      "relative_path": "2024/wimby2024/player_points_female.json",
+      "sha256": "06df4859351a3641f9edbc84d86007c37a9c9680a787e86126e9af5b581230f0",
+      "byte_count": 3229
+    },
+    {
+      "relative_path": "2024/wimby2024/player_points_male.json",
+      "sha256": "4de0b800ccf81eb22a46fe3f647e204fff27cf05ba88641ae7c0056ac91e8993",
+      "byte_count": 3280
+    },
+    {
+      "relative_path": "2024/wimby2024/players_female.html",
+      "sha256": "1b57d180fff9113fe3457d43e27a870a49687beded45e9aa043660aa92dda64b",
+      "byte_count": 179637
+    },
+    {
+      "relative_path": "2024/wimby2024/players_female.json",
+      "sha256": "2ddd5b3bec4dbb8b962bd34780b1a2c42cbc6dc3780424ce2dbda550e9b404c4",
+      "byte_count": 14677
+    },
+    {
+      "relative_path": "2024/wimby2024/players_female.txt",
+      "sha256": "205d248ee98cf244347eb91c28ba33b0c213c32682beb59399dfa4f6389adfaf",
+      "byte_count": 3665
+    },
+    {
+      "relative_path": "2024/wimby2024/players_female_wta.txt",
+      "sha256": "3b7478c9027d59c0574e4818f9ee89b82baabfbe623e5ec2c2e3b98b01b7fe80",
+      "byte_count": 3822
+    },
+    {
+      "relative_path": "2024/wimby2024/players_male.html",
+      "sha256": "dca5992153cbaeb4b8f942ebe1a93980b53c9e5b98782525f93fd0d3f143e0d4",
+      "byte_count": 102689
+    },
+    {
+      "relative_path": "2024/wimby2024/players_male.json",
+      "sha256": "6b4aaaeb5f9323df04246f50c7b6ed780f56e1526cbd7adcd5e18a8d64064caa",
+      "byte_count": 14814
+    },
+    {
+      "relative_path": "2024/wimby2024/players_male.txt",
+      "sha256": "c049db5432f6912e938c33c8ca97532aa8ad6031d0715ce4ac0ed728dcecd4d5",
+      "byte_count": 3726
+    },
+    {
+      "relative_path": "2024/wimby2024/preds.txt",
+      "sha256": "91e093a22d4fed8032470870ea28ca7c221626b5ef6da8488af625f01db2e2e3",
+      "byte_count": 1406
+    }
+  ]
+}

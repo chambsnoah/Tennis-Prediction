@@ -406,6 +406,18 @@ fetched 2026-12-14, including the 1,824 player articles and redirects the
 draws link) it gives 1,717 events and 71,004 matches with 218 results
 quarantined, and `evaluation.data.prepare` quarantines none of them.
 
+**Legacy 2023/2024 outputs.** The `2023/` and `2024/` folders hold what the
+original seed-and-annealing tool read and produced for eight Grand Slams:
+draws, player lists, filled brackets, points and the picks in `preds.txt`.
+They are regression fixtures, not training truth. Their seasons are the
+validation partition, and the picks in them are old model output, not results.
+`evaluation.legacy_outputs.snapshot` records every non-code file there with its
+SHA-256 and size. The test suite pins the tree to
+`tests/fixtures/legacy_outputs.json`, so any edit, deletion or new file fails.
+`EvaluationDataset` refuses any `legacy` source id, so these files cannot be
+relabelled as canonical records. No `tennis_api` module reads the folders; only
+the local app's legacy catalog (`TENNIS_DATA_ROOT`) serves them for display.
+
 ## Chronological Evaluation
 
 `tennis_api.evaluation` evaluates `MatchProbabilityProvider` candidates
