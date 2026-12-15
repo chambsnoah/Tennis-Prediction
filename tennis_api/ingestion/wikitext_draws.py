@@ -39,7 +39,7 @@ identities and draws to events is separate work.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 import re
 from typing import Iterator
@@ -701,16 +701,43 @@ def _tokens(entrant: DrawEntrant) -> set[str]:
 
 def _same_pair(first: DrawMatch, second: DrawMatch) -> bool:
     return (
-        _same_entrant(first.winner, second.winner) and _same_entrant(first.loser, second.loser)
+        _same_showing(first.winner, second.winner) and _same_showing(first.loser, second.loser)
     ) or (
-        _same_entrant(first.winner, second.loser) and _same_entrant(first.loser, second.winner)
+        _same_showing(first.winner, second.loser) and _same_showing(first.loser, second.winner)
     )
+
+
+def _target(link: str) -> str:
+    """A link target as MediaWiki titles it: case-sensitive past the first
+    letter, with underscores as spaces and no fragment."""
+    text = re.sub(r"[\s_]+", " ", link.split("#", 1)[0]).strip()
+    return text[:1].upper() + text[1:]
+
+
+def _same_showing(first: DrawEntrant, second: DrawEntrant) -> bool:
+    """Like ``_same_entrant``, but links must name one exact article.
+
+    Titles are case-sensitive past the first letter, so ``[[Alpha invented]]``
+    may be another player than ``[[Alpha Invented]]`` or a redirect to them.
+    Only the adapter, which resolves links to page ids, can tell, so repeat
+    grouping keeps such showings apart."""
+    if first.link is not None and second.link is not None:
+        return _target(first.link) == _target(second.link)
+    return _same_entrant(first, second)
+
+
+def _linked(entrant: DrawEntrant, showings: list[DrawEntrant]) -> DrawEntrant:
+    """``entrant``, or the linked showing if ``entrant`` is plain text."""
+    if entrant.link:
+        return entrant
+    return next((showing for showing in showings if showing.link), entrant)
 
 
 def _drop_repeats(
     matches: list[DrawMatch], problems: list[DrawProblem]
 ) -> tuple[list[DrawMatch], int]:
-    """Keep the first showing of each result.
+    """Keep the first showing of each result, with any link another showing
+    adds, so the kept entrants do not depend on which bracket comes first.
 
     In a knockout draw two players meet at most once, so the same pair in two
     brackets is one match shown twice (a "Finals" bracket repeats the
@@ -748,14 +775,19 @@ def _drop_repeats(
         # Pairwise, like the grouping: a plain-name showing matches two
         # different linked winners by name, but they still disagree.
         same = all(
-            _same_entrant(first.winner, second.winner)
+            _same_showing(first.winner, second.winner)
             and first.status is second.status
             and first.sets == second.sets
             for first in group
             for second in group
         )
         if same:
-            kept.append(match)
+            # A plain-name showing takes the one link its repeats carry.
+            kept.append(replace(
+                match,
+                winner=_linked(match.winner, [m.winner for m in group]),
+                loser=_linked(match.loser, [m.loser for m in group]),
+            ))
             repeats += len(group) - 1
         else:
             problems.extend(
