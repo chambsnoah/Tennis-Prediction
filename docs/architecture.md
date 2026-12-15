@@ -392,8 +392,13 @@ schedule row (`season_calendar.schedule_entries`): the listed week starts the
 event, which ends 13 days later for draws of 96 or more places and 6 days
 later otherwise; the row gives surface and level. Grand Slams are best of five,
 other events best of three, and a match whose winner took three sets is best of
-five. Results are undated (`event_start_date` set) and, like their event,
-available the day after it ends. Tiebreak points are not carried, since the
+five. Results are undated (`event_start_date` set) and available at 00:00
+UTC the day after their event ends. The event record itself (week, surface,
+level, draw size and so rounds, best-of) is available at 00:00 UTC the day
+before the event starts: the owner decided on 2026-12-15 (policy
+2026-12-15.1, #77) that a schedule is known before play, which the dump
+cannot prove. The harness needs the event record before the event's start to
+predict it or to build a training row from it. Tiebreak points are not carried, since the
 draws give only the loser's. Rounds are mapped from each bracket template to
 the draw (`ceil(log2(places))` rounds; a Finals bracket ends at the last
 round), every round label must agree, a result repeated under another link is
@@ -403,8 +408,9 @@ verifies a raw manifest, adapts every draw it lists and prints the
 `EvaluationDataset` digest and the quarantine by reason; the same manifest
 always gives the same digest. On manifest `raw-a1d99df2c77e3745` (3,734 pages,
 fetched 2026-12-14, including the 1,824 player articles and redirects the
-draws link) it gives 1,717 events and 71,004 matches with 218 results
-quarantined, and `evaluation.data.prepare` quarantines none of them.
+draws link) it gives 1,717 events and 71,004 matches between 1,667 players
+with 218 results quarantined (dataset digest `DIGEST_PLACEHOLDER`), and
+`evaluation.data.prepare` quarantines none of them.
 
 ## Chronological Evaluation
 
@@ -419,9 +425,26 @@ name the dataset's source, and only a `synthetic*` source may declare the
 synthetic origin. `require_data_permission` refuses any other dataset unless it
 names the policy's selected source at its recorded revision and
 `evaluate_gates` allows both `automated_ingestion` and `paid_prize_pool_use`.
-With the policy as recorded, every real dataset is refused (`DataGateBlocked`).
-Real-data evaluation therefore waits on historical ingestion and its source and
-permission gates; until then the harness has run only on invented data.
+Since policy 2026-12-14.1 the enwiki dataset at `enwiki-20261201` passes;
+any other real dataset is refused (`DataGateBlocked`).
+
+**Private real-data run.** `python -m tennis_api.evaluation.enwiki_run
+--raw-root R --manifest M --out O` builds the enwiki dataset, checks the gate
+and runs one development report on the validation folds: the three
+baselines, overall Elo with newcomer priors of 1300 and 1400 (`elo_prior_*`,
+next to the default 1500), and the logistic, boosted-tree and blend
+candidates, each also calibrated (`*_calibrated`). Publication is withheld, so
+every metric goes only to JSON files in `O`, which must lie outside the
+repository or under its ignored `cache/` folder (`PrivateOutputRefused`).
+The files are the dataset's counts and quarantine, the full report, tuned Elo
+values with the best-of-5 decision and the newcomer-prior comparison, feature
+missingness, the baseline and calibration comparisons with a
+`release_decision` per candidate, the thresholds with the values observed
+against them, and validation cohort sizes against the monitoring window.
+Standard output lists only digests, counts and file names. `--ledger` appends
+the run to a private development ledger. The runner never touches the
+holdout or the shadow season, registers no thresholds and promotes nothing;
+those stay with the project owner. Its tests use invented data only.
 
 **Splits and folds.** `SeasonSplits.from_policy` accepts only the frozen
 partitions: 2000-2022 train, 2023-2024 validation, 2025 holdout, 2026 shadow,
@@ -631,7 +654,8 @@ reads the context's own history. Tests on synthetic data cover these cases:
 flipping a target event's results and every later result leaves the earlier
 predictions and the tuned parameters unchanged, holdout and shadow results
 never change a development fold, and shuffled records give identical reports.
-Real-data runs wait on historical ingestion and its gates.
+Real-data runs go through the private runner (see "Private real-data run");
+their results stay out of the repository.
 
 ### As-of Features
 
@@ -716,7 +740,7 @@ preprocessing and its weights unchanged. Statistics arrive only after
 publication. Swapped contexts negate the vector exactly and complement the
 probe. Shuffled records give identical reports. New and sparse players are
 flagged and shrunk, never filled with invented values. Real-data feature
-reports wait on historical ingestion and its gates.
+reports come from the private runner and stay out of the repository.
 
 ### Match Candidates
 
@@ -845,8 +869,8 @@ of a training-season event reproducing its training row, encoding and margin
 exactly; the gate keeping a blend of independent errors, dropping duplicated or
 dominated learners, and scoring each season without its own or later
 outcomes; and every artifact error. On this data the
-gate drops the blend. Real-data candidate reports, and any blend decision on
-real data, wait on historical ingestion and its gates.
+gate drops the blend. Real-data candidate reports and the blend decision on
+real data come from the private runner and stay out of the repository.
 
 ### Calibration and Artifacts
 
@@ -1012,8 +1036,9 @@ two logistic learners on disjoint halves of the feature vector, both margins
 times eight, is calibrated on every fold and its ECE falls. A blend of
 unscaled logistic learners keeps the identity, so its ECE is unchanged. This shows
 the procedure works on invented data; it promises nothing on real matches.
-Calibrated real-data reports and any release decision on real data wait on
-historical ingestion and its gates.
+Calibrated real-data reports and the development release decision on real
+data come from the private runner and stay out of the repository; releasing,
+registering thresholds and running the holdout are the owner's decisions.
 
 ## Local App and Services
 

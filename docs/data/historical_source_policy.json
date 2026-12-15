@@ -1,12 +1,13 @@
 {
   "schema_version": 3,
-  "policy_version": "2026-12-14.1",
+  "policy_version": "2026-12-15.1",
   "reviewed_on": "2026-12-10",
   "issues": [
     9,
     10,
     49,
-    62
+    62,
+    77
   ],
   "history": [
     {
@@ -43,6 +44,11 @@
       "policy_version": "2026-12-14.1",
       "issue": 10,
       "change": "dump_pinned_and_owner_license_grant_recorded"
+    },
+    {
+      "policy_version": "2026-12-15.1",
+      "issue": 77,
+      "change": "event_schedule_available_day_before_start"
     }
   ],
   "decision": {
@@ -273,6 +279,23 @@
       "conflicting_event_start": "quarantine_event_start_date_differs_from_event",
       "tracked_in_issue": 10,
       "implemented_in_pull_request": 85
+    },
+    "event_availability": {
+      "decided_by": "project_owner",
+      "decided_on": "2026-12-15",
+      "owner_instruction": "Day before start (Recommended)",
+      "event_record_available": "start_date_minus_one_day_0000_utc",
+      "event_record_facts": [
+        "week",
+        "surface",
+        "level",
+        "draw_size",
+        "best_of"
+      ],
+      "result_available": "end_date_plus_one_day_0000_utc",
+      "proven_by_dump": false,
+      "basis": "owner_decision_schedule_announced_before_play",
+      "tracked_in_issue": 77
     }
   },
   "result_semantics": {

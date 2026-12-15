@@ -26,7 +26,7 @@ def deferred(policy):
 
 def test_owner_decision_selects_wikipedia_and_defers_sackmann(policy):
     assert policy["schema_version"] == 3
-    assert policy["policy_version"] == "2026-12-14.1"
+    assert policy["policy_version"] == "2026-12-15.1"
     assert policy["reviewed_on"] == "2026-12-10"
     decision = policy["decision"]
     assert decision["decided_by"] == "project_owner"
@@ -237,13 +237,27 @@ def test_policy_versions_are_recorded_in_order(policy):
     versions = [entry["policy_version"] for entry in history]
     assert versions == [
         "2026-10-07.1", "2026-10-20.1", "2026-11-27.1", "2026-12-10.1", "2026-12-10.2",
-        "2026-12-11.1", "2026-12-14.1",
+        "2026-12-11.1", "2026-12-14.1", "2026-12-15.1",
     ]
     assert versions == sorted(versions) and len(set(versions)) == len(versions)
     assert versions[-1] == policy["policy_version"]
-    assert history[-1]["issue"] == 10
-    assert history[-1]["change"] == "dump_pinned_and_owner_license_grant_recorded"
-    assert policy["issues"] == sorted({entry["issue"] for entry in history}) == [9, 10, 49, 62]
+    assert history[-1]["issue"] == 77
+    assert history[-1]["change"] == "event_schedule_available_day_before_start"
+    assert policy["issues"] == sorted({entry["issue"] for entry in history}) == [9, 10, 49, 62, 77]
+
+
+def test_event_records_are_available_the_day_before_and_results_after(policy):
+    timing = policy["match_timing"]
+    assert timing["ordering"] == "event_start_date_then_round"
+    assert timing["invented_timestamps"] is False
+    assert timing["feature_cutoff"] == "prior_event_until_timing_verified"
+    availability = timing["event_availability"]
+    assert availability["decided_by"] == "project_owner"
+    assert availability["decided_on"] == "2026-12-15"
+    assert availability["event_record_available"] == "start_date_minus_one_day_0000_utc"
+    assert availability["result_available"] == "end_date_plus_one_day_0000_utc"
+    assert availability["proven_by_dump"] is False
+    assert availability["tracked_in_issue"] == 77
 
 
 def test_every_access_check_failed_and_none_invents_a_revision(deferred):
