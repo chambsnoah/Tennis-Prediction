@@ -353,8 +353,8 @@ atomically from a temporary file and then synced with that directory: rewriting 
 path raises `ManifestConflict`, so refreshing raw files needs a new manifest.
 The builder reads no file format, so it does not depend on the dump's layout.
 
-**Wikitext draws.** `parse_draws(wikitext)` reads the tennis bracket templates
-(`{{nTeamBracket-...Tennis...}}`) of a draw article and returns `DrawMatch`
+**Wikitext draws.** `parse_draws(wikitext)` reads the bracket templates
+(`{{nTeamBracket...}}`, tennis or generic) of a draw article and returns `DrawMatch`
 results: bracket, round number and name, match number, winner and loser (display
 name, link target, raw seed text), `completed`, `retired` or `walkover`, and the
 sets from the winner's side with the set loser's tiebreak points. Round `r`
@@ -368,10 +368,19 @@ unreadable score (including a gap between played sets or a set number outside
 not win on sets is quarantined with a reason, never guessed. Brackets inside
 wrapper templates are found; text inside formatting wrappers such as
 `{{nowrap|...}}` is kept and other templates (flags), with any links inside
-them, are dropped; file links never count as a name.
-The parser was written from the bracket-template convention, not from any real
-article or dump, and is tested on invented wikitext only; the marker forms are
-assumptions for the coverage audit to check against the pinned dump. Mapping
+them, are dropped, except the linked athlete of `{{flag...athlete|[[Name]]|...}}`;
+file links never count as a name.
+Checked against the pinned `enwiki-20261201` draws, the parser also reads tiebreak
+points written for both players (quarantining points that cannot end a tiebreak
+to 7 or 10 as `tiebreak_points_inconsistent`), markers wrapped in `<small>` or
+`{{small|...}}`, `1/r` and `6<sup>4r</sup>` retirements, and a `3rd-...`
+third-place match, placed beside the final. A disqualification is quarantined
+as `disqualification`, since the policy defines no result for it. Brackets
+under a qualifying heading are skipped (`qualifying_brackets`), and a result
+shown again in a later bracket, such as the "Finals" bracket, is kept once
+(`repeats`); repeats that disagree are all quarantined. On the 1,719 singles
+draws for 2000-2026 this gives 71,119 results and 133 quarantined pairs. The
+tests use invented wikitext only, so no article text is published. Mapping
 entrants to reviewed player identities and draws to events is separate work.
 
 ## Chronological Evaluation
