@@ -298,6 +298,13 @@ def _foreign_templates(value: str) -> list[str]:
     return found
 
 
+def _present(value: str) -> bool:
+    """Whether a cell holds anything beyond whitespace, ``&nbsp;``, markup and
+    formatting wrappers around those. Any other template counts as content, so
+    an unreadable entrant inside one still reaches quarantine."""
+    return bool(_foreign_templates(value) or _clean(_TAG.sub(" ", _unwrap(value))))
+
+
 def _score_text(value: str) -> str:
     """A score cell reduced to digits, ``<sup>`` and markers.
 
@@ -472,7 +479,7 @@ def _bracket_params(
     third = {
         slot: cell
         for slot, cell in third.items()
-        if any(_clean(_TAG.sub(" ", _unwrap(value))) for value in cell.values())
+        if any(_present(value) for value in cell.values())
     }
     if third:
         if not slots:

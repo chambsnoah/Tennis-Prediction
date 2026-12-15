@@ -164,14 +164,15 @@ def test_a_score_in_an_unsupported_template_is_quarantined_not_dropped(winner, l
     assert [p.reason for p in parsed.quarantined] == ["unparseable_score"]
 
 
-def test_empty_third_place_parameters_leave_the_semifinals_alone():
+@pytest.mark.parametrize("placeholder", ["&nbsp;", "{{small|&nbsp;}}", "{{nowrap| }}"])
+def test_empty_third_place_parameters_leave_the_semifinals_alone(placeholder):
     rows = [
         "| RD1=Semifinals", "| RD2=Final",
         "| RD1-team01='''[[A Invented]]'''", "| RD1-score01-1='''6'''",
         "| RD1-team02=[[B Invented]]", "| RD1-score02-1=1",
         "| RD1-team03='''[[C Invented]]'''", "| RD1-score03-1='''6'''",
         "| RD1-team04=[[D Invented]]", "| RD1-score04-1=2",
-        "| 3rd-team1=", "| 3rd-team2=&nbsp;", "| 3rd-seed1=", "| 3rd-score1-1=&nbsp;",
+        "| 3rd-team1=", f"| 3rd-team2={placeholder}", "| 3rd-seed1=", f"| 3rd-score1-1={placeholder}",
     ]
     parsed = parse_draws(_bracket(rows, "4TeamBracket-Tennis3"))
     assert parsed.quarantined == ()
@@ -241,3 +242,17 @@ def test_linked_winners_that_differ_quarantine_a_group_joined_by_a_plain_showing
     ]))
     assert parsed.matches == ()
     assert [p.reason for p in parsed.quarantined] == ["repeated_result_disagrees"] * 3
+
+
+def test_an_unreadable_third_place_entrant_is_quarantined_not_unfilled():
+    rows = [
+        "| RD1=Final",
+        "| RD1-team01='''[[A Invented]]'''", "| RD1-score01-1='''6'''",
+        "| RD1-team02=[[B Invented]]", "| RD1-score02-1=1",
+        "| 3rd-team1={{Unknown entrant|[[C Invented]]}}",
+        "| 3rd-team2='''[[D Invented]]'''", "| 3rd-score2-1='''6'''",
+    ]
+    parsed = parse_draws(_bracket(rows))
+    assert [m.winner.name for m in parsed.matches] == ["A Invented"]
+    assert [p.reason for p in parsed.quarantined] == ["unreadable_entrant"]
+    assert parsed.unfilled == 0
