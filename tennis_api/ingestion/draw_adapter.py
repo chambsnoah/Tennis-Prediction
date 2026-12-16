@@ -15,9 +15,13 @@ The project owner set the two rules on 2026-12-14:
   Olympic gold-medal matches). A draw without a readable row is quarantined.
 
 Results carry no play time: ``occurred_at`` is None and ``event_start_date``
-is set, so the harness orders them by event start then round. Event and
-match records become available the day after the event ends, which is also
-when the harness releases undated results. Tiebreak points are not carried:
+is set, so the harness orders them by event start then round. An event
+record (week, surface, level, draw size and so rounds, best-of) becomes
+available at 00:00 UTC the day before the event starts, under the owner's
+decision of 2026-12-15 (policy 2026-12-15.1): the schedule is announced
+before play, though the dump cannot prove when. Match records become
+available the day after the event ends, which is also when the harness
+releases undated results. Tiebreak points are not carried:
 the draws give only the set loser's points, and the winner's depend on
 whether the tiebreak ran to 7 or to 10.
 
@@ -36,7 +40,7 @@ it has places, or a player twice; otherwise the whole draw is quarantined.
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta, timezone
 import math
 import re
@@ -296,24 +300,37 @@ def _event(
         best_of=5 if "grand slam" in category.lower() else 3,
         round_count=rounds,
         level=category,
-        provenance=_provenance(page, end, source),
+        # The schedule is announced before play (owner, policy 2026-12-15.1).
+        provenance=_provenance(page, start - timedelta(days=1), source),
     )
 
 
-def _provenance(page: DumpPage, end: date, source: tuple[str, str]) -> Provenance:
+def _provenance(page: DumpPage, day: date, source: tuple[str, str]) -> Provenance:
+    """The page's provenance, observed on ``day`` and available from its 00:00 UTC."""
     return Provenance(
         source=source[0],
         source_version=source[1],
         source_record_id=f"{page.page_id}-{page.oldid}",
-        observed_at=end,
-        available_at=datetime.combine(end + timedelta(days=1), time.min, tzinfo=timezone.utc),
+        observed_at=day,
+        available_at=datetime.combine(day, time.min, tzinfo=timezone.utc),
         ingested_at=page.retrieved_at,
+    )
+
+
+def _result_provenance(event: Event) -> Provenance:
+    """The event's page, available the day after the event ends."""
+    day = event.end_date + timedelta(days=1)
+    return replace(
+        event.provenance,
+        observed_at=event.end_date,
+        available_at=datetime.combine(day, time.min, tzinfo=timezone.utc),
     )
 
 
 def _match(
     match: DrawMatch,
     event: Event,
+    provenance: Provenance,
     number: int,
     winner: PlayerId,
     loser: PlayerId,
@@ -341,7 +358,7 @@ def _match(
         status=status,
         winner_id=winner,
         score=None if walkover or not sets else MatchScore(sets=sets),
-        provenance=event.provenance,
+        provenance=provenance,
         withdrawn_player_id=loser if walkover else None,
         event_start_date=event.start_date,
     )
@@ -415,6 +432,10 @@ def adapt_draw(
         return all_out("round_structure_inconsistent")
     try:
         event = _event(title, page, entry, max(places, 2), rounds, source)
+        # Raises for an event still running when the page was retrieved: its
+        # results would be available after their own ingestion, so the whole
+        # draw is quarantined as event_contract rather than match by match.
+        results = _result_provenance(event)
     except ValueError as error:
         return all_out(f"event_contract: {error}")
     matches: list[Match] = []
@@ -425,7 +446,9 @@ def adapt_draw(
             reason = "same_player_on_both_sides"
         if reason is None:
             try:
-                matches.append(_match(found, event, number, PlayerId(winner), PlayerId(loser)))
+                matches.append(
+                    _match(found, event, results, number, PlayerId(winner), PlayerId(loser))
+                )
                 continue
             except ValueError as error:
                 reason = f"match_contract: {error}"

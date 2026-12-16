@@ -121,7 +121,6 @@ def test_an_eight_draw_becomes_an_event_and_seven_matches():
     assert (event.surface, event.best_of, event.round_count, event.level) == (
         Surface.CLAY, 3, 3, "ATP Tour 250"
     )
-    assert event.provenance.available_at == datetime(2031, 3, 10, tzinfo=timezone.utc)
     assert event.provenance.source_record_id == "900-9000"
     final = next(m for m in adapted.matches if m.round_number == 3)
     assert final.match_id == "enwiki-draw:900.0.3.1"
@@ -130,6 +129,23 @@ def test_an_eight_draw_becomes_an_event_and_seven_matches():
     )
     assert final.score is not None and final.score.sets == ((6, 4), (3, 6), (7, 5))
     assert final.occurred_at is None and final.event_start_date == date(2031, 3, 3)
+
+
+def test_the_schedule_is_known_the_day_before_and_results_the_day_after():
+    adapted = _adapt(_eight())
+    event = adapted.event
+    assert event is not None
+    # Policy 2026-12-15.1: the event's schedule facts at 00:00 UTC the day
+    # before it starts, so they are known when the harness predicts it.
+    assert event.provenance.available_at == datetime(2031, 3, 2, tzinfo=timezone.utc)
+    assert event.provenance.observed_at == date(2031, 3, 2)
+    assert event.provenance.available_at < datetime(2031, 3, 3, tzinfo=timezone.utc)
+    # Results stay unknown until the day after the event ends.
+    for match in adapted.matches:
+        assert match.provenance.available_at == datetime(2031, 3, 10, tzinfo=timezone.utc)
+        assert match.provenance.observed_at == date(2031, 3, 9)
+        assert match.provenance.source_record_id == "900-9000"
+        assert match.provenance.ingested_at == RETRIEVED
 
 
 def test_scores_follow_player_order_not_the_winner():
@@ -258,8 +274,13 @@ def test_an_event_still_running_at_retrieval_is_quarantined():
     late = DumpPage(900, 9000, DRAW_PAGE.title, 0, None, datetime(2031, 3, 5, tzinfo=timezone.utc))
     draw = ParsedDraw(tuple(_eight()), 0, 0, ())
     adapted = adapt_draw(DRAW_PAGE.title, late, draw, _entry(), _pages(), SOURCE)
-    assert adapted.event is None
-    assert {p.reason.split(":")[0] for p in adapted.problems} == {"event_contract"}
+    # Its schedule was known (the day before 3 March), but its results are not:
+    # they would be available on 10 March, after the 5 March retrieval.
+    assert adapted.event is None and adapted.matches == ()
+    assert len(adapted.problems) == 7
+    assert {p.reason for p in adapted.problems} == {
+        "event_contract: Availability cannot follow ingestion"
+    }
 
 
 def test_an_unlabelled_bracket_repeating_the_final_keeps_one_copy():

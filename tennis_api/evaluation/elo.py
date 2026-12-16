@@ -58,7 +58,13 @@ updates are not zero-sum, so this is a fixed prior, not the pool mean) and
 reported as missing ``elo_history`` with warning ``new_player_prior``. A
 player with fewer than ``sparse_matches`` rated matches gets warning
 ``sparse_player_prior``; their boosted K moves them quickly away from the
-prior. Both flags are orientation-independent.
+prior. Both flags are orientation-independent. Every prediction depends only
+on rating gaps, so moving ``prior_rating`` shifts every rating by one
+constant and changes nothing. What places later debutants is
+``newcomer_offset``: a player first rated ``newcomer_after_days`` (365) or
+more after the state's first rated result starts at the prior plus that
+offset. Both settings are left out of the configuration digest while they
+keep their defaults (offset 0, 365 days), so earlier digests hold.
 
 **Delivery order.** Accepted results are retained. A result dated on or
 before the latest applied day rewinds to a checkpoint and replays, so ratings
@@ -109,6 +115,10 @@ def _sigmoid(value: float) -> float:
     return exp / (1 + exp)
 
 
+_NEWCOMER_OFFSET = 0.0
+_NEWCOMER_AFTER_DAYS = 365.0
+
+
 @dataclass(frozen=True)
 class EloConfig:
     """Search grids, priors and fallbacks; the grids are searched per fold."""
@@ -129,6 +139,13 @@ class EloConfig:
     default_half_life: float | None = None
     default_shrinkage: float = 16.0
     newton_iterations: int = 50
+    newcomer_offset: float = _NEWCOMER_OFFSET
+    """Added to ``prior_rating`` for a player first rated at least
+    ``newcomer_after_days`` after the state's first rated result. A uniform
+    prior only shifts every rating by one constant, so it never changes a
+    prediction; this offset is what places later debutants (qualifiers,
+    young players) relative to the established pool."""
+    newcomer_after_days: float = _NEWCOMER_AFTER_DAYS
 
     def __post_init__(self) -> None:
         grids: tuple[tuple[Any, ...], ...] = (
@@ -159,6 +176,9 @@ class EloConfig:
             or math.isnan(self.format_min_z)
             or self.format_min_z < 0
             or self.newton_iterations < 1
+            or not math.isfinite(self.newcomer_offset)
+            or not math.isfinite(self.newcomer_after_days)
+            or self.newcomer_after_days <= 0
         ):
             raise ValueError("invalid Elo configuration")
 
@@ -183,6 +203,17 @@ class EloConfig:
             "default_half_life": self.default_half_life,
             "default_shrinkage": number(self.default_shrinkage),
             "newton_iterations": self.newton_iterations,
+            # Omitted when both are at their defaults, so earlier
+            # configuration digests hold; any other value is bound.
+            **(
+                {
+                    "newcomer_offset": self.newcomer_offset,
+                    "newcomer_after_days": self.newcomer_after_days,
+                }
+                if (self.newcomer_offset, self.newcomer_after_days)
+                != (_NEWCOMER_OFFSET, _NEWCOMER_AFTER_DAYS)
+                else {}
+            ),
         }
 
 
@@ -325,6 +356,7 @@ class EloState:
         self._accepted: dict[MatchId, Match] = {}
         self._expected_player1: dict[MatchId, float] = {}
         self._latest: datetime | None = None
+        self._first: datetime | None = None
         self._checkpoints: list[_Checkpoint] = []
 
     def _decay(self, last: datetime, at: datetime) -> float:
@@ -336,9 +368,20 @@ class EloState:
     def overall_at(self, player: PlayerId, at: datetime) -> tuple[float, int]:
         rating = self._overall.get(player)
         if rating is None:
-            return self.config.prior_rating, 0
+            return self._debut(at), 0
         prior = self.config.prior_rating
         return prior + (rating.value - prior) * self._decay(rating.last, at), rating.matches
+
+    def _debut(self, at: datetime) -> float:
+        """The rating of a player without a rated result at ``at``."""
+        config = self.config
+        if (
+            config.newcomer_offset
+            and self._first is not None
+            and (at - self._first).total_seconds() >= config.newcomer_after_days * 86400
+        ):
+            return config.prior_rating + config.newcomer_offset
+        return config.prior_rating
 
     def surface_at(
         self, player: PlayerId, surface: Surface, overall: float, at: datetime
@@ -370,7 +413,10 @@ class EloState:
         return self.k * (1 + self.config.new_player_boost * offset / (matches + offset))
 
     def _expected(self, winner: float, loser: float) -> float:
-        return 1 / (1 + 10 ** ((loser - winner) / self.config.update_scale))
+        # Clamped so an extreme gap (a large newcomer offset) cannot overflow;
+        # ordinary gaps are computed exactly as before.
+        exponent = min(max((loser - winner) / self.config.update_scale, -300.0), 300.0)
+        return 1 / (1 + 10**exponent)
 
     def apply(self, matches: Iterable[Match], *, checkpoint: bool = True) -> int:
         """Accept results and update the ratings; returns how many rated ones
@@ -420,6 +466,8 @@ class EloState:
         self._overall = {} if restored is None else dict(restored.overall)
         self._surface = {} if restored is None else dict(restored.surface)
         self._latest = None if restored is None else restored.instant
+        if restored is None:
+            self._first = None
         for instant, group in rating_groups(self._accepted.values()):
             if restored is None or instant > restored.instant:
                 self._apply_group(instant, group)
@@ -471,6 +519,7 @@ class EloState:
                 value + surface_deltas[key], matches + surface_counts[key], instant
             )
         self._latest = instant if self._latest is None else max(self._latest, instant)
+        self._first = instant if self._first is None else min(self._first, instant)
 
 
 def result_release(match: Match, event: Event) -> datetime:
