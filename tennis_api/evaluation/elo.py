@@ -84,7 +84,7 @@ from datetime import date, datetime, time, timedelta, timezone
 import math
 from typing import Any, Iterable, Mapping, Sequence
 
-from tennis_api.evaluation.data import digest_json
+from tennis_api.evaluation.data import digest_json, event_cutoff
 from tennis_api.evaluation.harness import PredictionUnavailable, TrainingWindow
 from tennis_api.models.canonical import (
     Coverage,
@@ -748,10 +748,17 @@ class EloFactory:
         seasons = sorted({events[match.event_id].start_date.year for match in rated})
         tuning_count = min(config.tuning_seasons, max(1, len(seasons) - 1))
         tuning_seasons = set(seasons[-tuning_count:])
+        # As for feature rows: an event whose record was published after it
+        # started (a draw size counted from its results, #99) is never a
+        # tuning target; its results still count as history once released.
         targets: dict[EventId, list[Match]] = {}
         for match in rated:
             event = events[match.event_id]
-            if match.status is MatchStatus.COMPLETED and event.start_date.year in tuning_seasons:
+            if (
+                match.status is MatchStatus.COMPLETED
+                and event.start_date.year in tuning_seasons
+                and event.provenance.available_at < event_cutoff(event)
+            ):
                 targets.setdefault(event.event_id, []).append(match)
         target_events = sorted(
             (events[event_id] for event_id in targets),

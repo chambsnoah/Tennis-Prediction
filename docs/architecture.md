@@ -468,7 +468,9 @@ dataset's digest. The runner never fits, predicts or scores a holdout or
 shadow result, and summarises results by status for the development seasons
 only. A run writes every file, then `run.json` with their SHA-256, into a
 fresh folder beside `O` and renames it to `O` at the end, so `run.json` always
-describes the files next to it and an interrupted run leaves no folder. The runner registers no thresholds and
+describes the files next to it, and an interrupted run removes its staging
+folder. Only a run killed outright can leave a hidden `.O.*.run` folder
+beside `O`, private like `O`, to delete by hand. The runner registers no thresholds and
 promotes nothing; those stay with the project owner. Its tests use invented
 data only.
 
