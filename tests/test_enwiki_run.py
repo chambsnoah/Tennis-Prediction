@@ -263,19 +263,21 @@ def test_the_cache_root_is_refused_since_its_run_would_be_staged_in_the_reposito
     require_private_staging(tmp_path / "elsewhere" / "reports", repository)
 
 
-@pytest.mark.parametrize("where", ["in", "is", "holds"])
+@pytest.mark.parametrize("where", ["in", "is", "holds", "lock"])
 def test_a_ledger_overlapping_the_reports_is_refused_before_any_write(tmp_path, dataset, where):
-    out = tmp_path / "out"
+    # For "lock", the ledger's lock file (ledger path + ".lock") is the folder.
+    out = tmp_path / ("ledger.jsonl.lock" if where == "lock" else "out")
     ledger = {
         "in": out / "development.json",
         "is": out,
         "holds": tmp_path,
+        "lock": tmp_path / "ledger.jsonl",
     }[where]
     with pytest.raises(PrivateOutputRefused, match="overlaps the report folder"):
         _run(dataset, out, ledger=EvaluationLedger(ledger))
-    assert not out.exists()
-    require_separate_ledger(out, tmp_path / "ledger.jsonl")
-    require_separate_ledger(out, tmp_path / "out-ledger.jsonl")
+    assert not out.exists() and not (tmp_path / "ledger.jsonl").exists()
+    require_separate_ledger(tmp_path / "out", tmp_path / "ledger.jsonl")
+    require_separate_ledger(tmp_path / "out", tmp_path / "out-ledger.jsonl")
 
 
 def test_the_command_refuses_an_overlapping_ledger_before_reading_the_manifest(

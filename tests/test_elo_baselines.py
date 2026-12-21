@@ -433,6 +433,22 @@ def test_tuning_rows_ignore_results_published_after_the_event_start():
     assert tuning_row(late) == tuning_row(flipped(late))
 
 
+def test_an_event_published_after_its_start_is_history_not_a_tuning_target():
+    events = [make_event(f"e{n}", date(2020, 1, 6) + timedelta(days=30 * n)) for n in range(4)]
+    # The last event's record (a draw size counted from its results, #99) is
+    # available only with its results, the day after it ends.
+    late = replace(events[-1], provenance=provenance(utc(events[-1].end_date + timedelta(days=1))))
+    matches = [make_match(f"m{n}", event, A, B, A) for n, event in enumerate(events)]
+    config = EloConfig(min_tuning_rows=1)
+    cutoff = utc(date(2020, 9, 1))
+    on_time = EloFactory(config=config).fit(window(events, matches, cutoff)).parameters
+    published_late = EloFactory(config=config).fit(
+        window([*events[:-1], late], matches, cutoff)
+    ).parameters
+    assert on_time.tuning_rows == 4
+    assert published_late.tuning_rows == 3
+
+
 @pytest.mark.parametrize(
     "changes",
     [
