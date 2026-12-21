@@ -398,7 +398,10 @@ level, draw size and so rounds, best-of) is available at 00:00 UTC the day
 before the event starts: the owner decided on 2026-12-15 (policy
 2026-12-15.1, #77) that a schedule is known before play, which the dump
 cannot prove. The harness needs the event record before the event's start to
-predict it or to build a training row from it. Tiebreak points are not carried, since the
+predict it or to build a training row from it. A schedule row with no draw size
+leaves the size to be counted from the completed draw; that event record is
+available only the day after the event ends, with its results, so it is never
+a target or a training row (#99). Tiebreak points are not carried, since the
 draws give only the loser's. Rounds are mapped from each bracket template to
 the draw (`ceil(log2(places))` rounds; a Finals bracket ends at the last
 round), every round label must agree, a result repeated under another link is
@@ -409,8 +412,9 @@ verifies a raw manifest, adapts every draw it lists and prints the
 always gives the same digest. On manifest `raw-a1d99df2c77e3745` (3,734 pages,
 fetched 2026-12-14, including the 1,824 player articles and redirects the
 draws link) it gives 1,717 events and 71,004 matches between 1,667 players
-with 218 results quarantined (dataset digest `1b901fba0b7fe77e097cf8a6b02a7830a7d885d0a6363f58df17b1ec959654fa`), and
-`evaluation.data.prepare` quarantines none of them.
+with 218 results quarantined (dataset digest `1cea470aba062ae0b80937e7527abb90721ff0c3c6173c2871ed63e2acb282ea`), and
+`evaluation.data.prepare` quarantines none of them. 343 of those events, all
+before 2023, take their draw size from the results.
 
 **Legacy 2023/2024 outputs.** The `2023/` and `2024/` folders hold what the
 original seed-and-annealing tool read and produced for eight Grand Slams:
@@ -448,18 +452,22 @@ baselines, overall Elo with newcomer offsets of -50, -100, -200 and -300
 candidates, each also calibrated (`*_calibrated`). Publication is withheld, so
 every metric goes only to JSON files in `O`, which must lie outside the
 repository or under its ignored `cache/` folder (`PrivateOutputRefused`).
-The files are the dataset's counts and quarantine, the full report, tuned Elo
+`O` must not exist yet or be empty. The files are the dataset's counts and
+quarantine (`dataset_summary.json`, so the ingestion exporter's canonical
+`dataset.json` is never replaced), the full report, tuned Elo
 values with the best-of-5 decision and the newcomer-offset comparison, feature
 missingness, the baseline and calibration comparisons with a
 `release_decision` per candidate, the thresholds with the values observed
 against them, and validation cohort sizes against the monitoring window.
 Standard output lists only digests, counts and file names. `--ledger` appends
-the run to a private development ledger. The dataset is built whole, since
+the run to a private development ledger, which may not lie in `O` or contain
+it; both checks run before anything is written. The dataset is built whole, since
 the harness partitions it and a holdout registration binds the whole
 dataset's digest. The runner never fits, predicts or scores a holdout or
 shadow result, and summarises results by status for the development seasons
-only. Each file replaces its predecessor atomically, so a symlink planted in
-`O` is replaced, never followed. The runner registers no thresholds and
+only. A run writes every file, then `run.json` with their SHA-256, into a
+fresh folder beside `O` and renames it to `O` at the end, so `run.json` always
+describes the files next to it and an interrupted run leaves no folder. The runner registers no thresholds and
 promotes nothing; those stay with the project owner. Its tests use invented
 data only.
 

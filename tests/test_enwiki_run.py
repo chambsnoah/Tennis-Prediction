@@ -18,6 +18,8 @@ from tennis_api.evaluation.elo import EloConfig, EloFactory
 from tennis_api.evaluation.enwiki_run import (
     PrivateOutputRefused,
     Renamed,
+    require_fresh_output,
+    require_separate_ledger,
     RunPlan,
     default_plan,
     main,
@@ -25,7 +27,9 @@ from tennis_api.evaluation.enwiki_run import (
     require_private_output,
     run,
 )
+from tennis_api.evaluation import enwiki_run
 from tennis_api.evaluation.harness import EvaluationConfig
+from tennis_api.evaluation.registry import EvaluationLedger
 from tennis_api.evaluation.synthetic import synthetic_dataset
 from tennis_api.models.canonical import Provenance
 from tennis_api.source_policy import load_policy
@@ -92,7 +96,7 @@ def test_reports_stay_inside_the_ignored_cache_or_outside_the_repository(tmp_pat
 def test_every_report_is_written_and_the_summary_carries_no_metric(outcome):
     out, summary = outcome
     expected = {
-        "dataset.json", "development.json", "baselines.json", "features.json",
+        "dataset_summary.json", "development.json", "baselines.json", "features.json",
         "comparison.json", "thresholds.json", "monitoring.json",
     }
     assert set(summary["files"]) == expected
@@ -111,7 +115,7 @@ def test_every_report_is_written_and_the_summary_carries_no_metric(outcome):
 
 def test_the_dataset_report_counts_records_and_both_quarantines(outcome, dataset):
     out, summary = outcome
-    report = json.loads((out / "dataset.json").read_text())
+    report = json.loads((out / "dataset_summary.json").read_text())
     assert report["dataset_digest"] == summary["dataset_digest"] == dataset.digest
     assert report["events"] == len(dataset.events) == summary["events"]
     assert report["matches"] == len(dataset.matches)
@@ -200,20 +204,90 @@ def test_a_real_dataset_is_refused_before_anything_is_written(tmp_path, dataset)
     assert not (tmp_path / "out").exists()
 
 
-def test_a_planted_report_symlink_is_replaced_not_followed(tmp_path, dataset):
+def _run(dataset, out, **extra):
+    return run(dataset, out, policy=POLICY, as_of=RUN_AT.date(), run_at=RUN_AT,
+               code_version="test", plan=_plan(), **extra)
+
+
+def test_a_folder_holding_files_is_refused_before_anything_is_written(tmp_path, dataset):
     out = tmp_path / "out"
     out.mkdir()
-    target = tmp_path / "tracked.json"
-    target.write_text("keep\n")
-    (out / "development.json").symlink_to(target)
-    (out / "run.json").symlink_to(target)
-    run(dataset, out, policy=POLICY, as_of=RUN_AT.date(), run_at=RUN_AT,
-        code_version="test", plan=_plan())
-    assert target.read_text() == "keep\n"
-    for name in ("development.json", "run.json"):
-        assert not (out / name).is_symlink()
-        json.loads((out / name).read_text())
+    (out / "run.json").write_text("an older run\n")
+    ledger = tmp_path / "ledger.jsonl"
+    with pytest.raises(PrivateOutputRefused, match="not an empty folder"):
+        _run(dataset, out, ledger=EvaluationLedger(ledger))
+    assert [path.name for path in out.iterdir()] == ["run.json"]
+    assert not ledger.exists()
+    with pytest.raises(PrivateOutputRefused):
+        require_fresh_output(out / "run.json")
+    require_fresh_output(tmp_path / "new")
+    (tmp_path / "empty").mkdir()
+    require_fresh_output(tmp_path / "empty")
+
+
+def test_an_empty_folder_is_filled_from_a_fresh_generation(tmp_path, dataset):
+    out = tmp_path / "out"
+    out.mkdir()
+    summary = _run(dataset, out)
+    assert json.loads((out / "run.json").read_text()) == summary
+    assert [path.name for path in tmp_path.iterdir()] == ["out"]
     assert not [path for path in out.iterdir() if path.name.startswith(".")]
+
+
+def test_an_interrupted_run_leaves_no_folder_behind(tmp_path, dataset, monkeypatch):
+    write = enwiki_run._write
+
+    def failing(folder, name, payload):
+        if name == "monitoring.json":
+            raise OSError("disk full")
+        return write(folder, name, payload)
+
+    monkeypatch.setattr(enwiki_run, "_write", failing)
+    with pytest.raises(OSError, match="disk full"):
+        _run(dataset, tmp_path / "out")
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("where", ["in", "is", "holds"])
+def test_a_ledger_overlapping_the_reports_is_refused_before_any_write(tmp_path, dataset, where):
+    out = tmp_path / "out"
+    ledger = {
+        "in": out / "development.json",
+        "is": out,
+        "holds": tmp_path,
+    }[where]
+    with pytest.raises(PrivateOutputRefused, match="overlaps the report folder"):
+        _run(dataset, out, ledger=EvaluationLedger(ledger))
+    assert not out.exists()
+    require_separate_ledger(out, tmp_path / "ledger.jsonl")
+    require_separate_ledger(out, tmp_path / "out-ledger.jsonl")
+
+
+def test_the_command_refuses_an_overlapping_ledger_before_reading_the_manifest(
+    tmp_path, capsys
+):
+    out = tmp_path / "out"
+    code = main([
+        "--raw-root", str(tmp_path / "missing"), "--manifest", str(tmp_path / "missing.json"),
+        "--out", str(out), "--ledger", str(out / "ledger.jsonl"),
+    ])
+    assert code == 1
+    assert "overlaps the report folder" in capsys.readouterr().err
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_the_command_refuses_a_folder_holding_files_before_reading_the_manifest(
+    tmp_path, capsys
+):
+    (tmp_path / "out").mkdir()
+    (tmp_path / "out" / "dataset.json").write_text("{}\n")
+    code = main([
+        "--raw-root", str(tmp_path / "missing"), "--manifest", str(tmp_path / "missing.json"),
+        "--out", str(tmp_path / "out"),
+    ])
+    assert code == 1
+    assert "not an empty folder" in capsys.readouterr().err
+    assert (tmp_path / "out" / "dataset.json").read_text() == "{}\n"
 
 
 def test_the_calibration_comparison_uses_the_configured_bins(tmp_path, dataset):

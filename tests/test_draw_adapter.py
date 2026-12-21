@@ -148,6 +148,22 @@ def test_the_schedule_is_known_the_day_before_and_results_the_day_after():
         assert match.provenance.ingested_at == RETRIEVED
 
 
+def test_a_draw_size_counted_from_the_results_is_known_only_after_the_event():
+    # No size in the schedule row: the eight players in the completed draw
+    # give the size, so the round count is a result-derived fact (#99).
+    adapted = _adapt(_eight(), entry=_entry(size=None))
+    event = adapted.event
+    assert event is not None and event.round_count == 3
+    assert event.end_date == date(2031, 3, 9)
+    assert event.provenance.available_at == datetime(2031, 3, 10, tzinfo=timezone.utc)
+    assert event.provenance.observed_at == date(2031, 3, 10)
+    # Not readable at the event's prediction cutoff, so never a target.
+    with pytest.raises(ValueError):
+        event.provenance.require_available(datetime(2031, 3, 3, tzinfo=timezone.utc))
+    for match in adapted.matches:
+        assert match.provenance.available_at == event.provenance.available_at
+
+
 def test_scores_follow_player_order_not_the_winner():
     adapted = _adapt([_match(0, 1, 1, "Hal", "Ann", ((6, 1), (7, 6)))], _entry(size=2))
     (match,) = adapted.matches
