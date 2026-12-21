@@ -438,6 +438,31 @@ def test_an_evaluation_failing_after_its_claim_keeps_the_claims_receipt(
     assert not _keys(saved) & METRIC_KEYS
 
 
+def test_a_receipt_that_cannot_be_written_never_hides_the_evaluation_error(
+    tmp_path, dataset, monkeypatch
+):
+    ledger = EvaluationLedger(tmp_path / "ledger.jsonl")
+    stage = stage_for(dataset)
+    register(stage, ledger, REGISTERED_AT)
+
+    def claims_then_fails(*_args, ledger, registration, run_at, override_reason, **_kwargs):
+        ledger.claim_holdout(registration, run_at, override_reason)
+        raise RuntimeError("evaluation failed after the claim")
+
+    def unwritable(*_args):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(holdout_run, "evaluate_holdout", claims_then_fails)
+    monkeypatch.setattr(holdout_run, "_write", unwritable)
+    with pytest.raises(RuntimeError, match="after the claim") as error:
+        run_stage(stage, ledger, tmp_path / "reports" / "out")
+    (claim,) = ledger.holdout_claims(stage.holdout_key)
+    notes = "\n".join(error.value.__notes__)
+    assert "could not be written (OSError)" in notes
+    assert claim["entry_hash"] in notes
+    assert "was kept" not in notes
+
+
 def test_an_output_below_a_file_is_refused_before_any_claim(tmp_path, dataset):
     ledger = EvaluationLedger(tmp_path / "ledger.jsonl")
     stage = stage_for(dataset)

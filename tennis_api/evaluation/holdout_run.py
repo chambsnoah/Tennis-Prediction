@@ -696,19 +696,21 @@ def _after_failed_evaluation(
     if claim is None:
         shutil.rmtree(generation, ignore_errors=True)
         return
+    receipt = {
+        "ledger_tip_after_claim": claim["entry_hash"],
+        "claimed_at": claim["claimed_at"],
+        "registration_digest": claim["registration_digest"],
+        "dataset_digest": claim["dataset_digest"],
+        "failure": type(error).__name__,
+    }
     try:
-        _write(
-            generation,
-            "claim.json",
-            {
-                "ledger_tip_after_claim": claim["entry_hash"],
-                "claimed_at": claim["claimed_at"],
-                "registration_digest": claim["registration_digest"],
-                "dataset_digest": claim["dataset_digest"],
-                "failure": type(error).__name__,
-            },
+        _write(generation, "claim.json", receipt)
+    except Exception as failure:  # never replace the evaluation's own error
+        error.add_note(
+            f"the holdout claim's receipt could not be written ({type(failure).__name__}); "
+            f"ledger tip after claim: {claim['entry_hash']}; staging folder {generation}"
         )
-    finally:
+    else:
         error.add_note(f"the holdout claim's receipt was kept in {generation}")
 
 
