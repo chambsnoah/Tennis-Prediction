@@ -15,9 +15,14 @@ partition and season.
 Publication is withheld by the source policy, so every metric goes to JSON
 files under ``O`` and nothing else: ``O`` must lie outside the repository or
 under its ignored ``cache/`` folder, and standard output carries only digests,
-counts and file names. The files are:
+counts and file names. ``O`` must not exist yet, or be empty: each run is
+written into a fresh folder beside it that is renamed to ``O`` once every file
+is in, so ``run.json`` always describes the files next to it and an
+interrupted run leaves ``O`` as it was. So ``O``'s parent must be private
+too: ``cache/reports``, not ``cache`` itself. A ``--ledger`` may not lie in ``O`` or
+contain it. The files are:
 
-``dataset.json``
+``dataset_summary.json``
     record counts by partition and season, development results by status,
     event counts by surface, level and format, the
     adapter's and ``prepare``'s quarantine by reason, and the players.
@@ -59,6 +64,7 @@ import json
 import math
 import os
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 from typing import Any, Mapping, Sequence
@@ -107,8 +113,9 @@ cannot be fitted: it shifts every rating alike and changes no prediction."""
 
 
 class PrivateOutputRefused(ValueError):
-    """The output directory could be committed: it is in the repository but
-    outside its ignored ``cache/`` folder."""
+    """The output directory could be committed (it is in the repository but
+    outside its ignored ``cache/`` folder), already holds files, or overlaps
+    the ledger."""
 
 
 def require_private_output(path: Path, repository: Path = REPOSITORY) -> Path:
@@ -120,6 +127,36 @@ def require_private_output(path: Path, repository: Path = REPOSITORY) -> Path:
             f"{path} is inside the repository; write real-data reports under cache/"
         )
     return resolved
+
+
+def require_fresh_output(path: Path) -> None:
+    """Refuse an ``out`` that is a file or a folder that already holds files:
+    a new run never mixes its reports with an older run's."""
+    if path.exists() and (not path.is_dir() or any(path.iterdir())):
+        raise PrivateOutputRefused(
+            f"{path} already exists and is not an empty folder; choose a new --out"
+        )
+
+
+def require_private_staging(out: Path, repository: Path = REPOSITORY) -> None:
+    """Refuse an ``out`` whose run would be staged where it could be committed.
+
+    A run is written into a fresh folder beside ``out`` first, so ``out``'s
+    parent must itself be private: ``cache/reports`` is fine, ``cache`` is not.
+    """
+    try:
+        require_private_output(out.resolve().parent, repository)
+    except PrivateOutputRefused:
+        raise PrivateOutputRefused(
+            f"{out} would be staged in the repository; use a folder below cache/"
+        ) from None
+
+
+def require_separate_ledger(out: Path, ledger: Path) -> None:
+    """Refuse a ledger in ``out`` or holding it: the reports would replace it."""
+    out, ledger = out.resolve(), ledger.resolve()
+    if ledger.is_relative_to(out) or out.is_relative_to(ledger):
+        raise PrivateOutputRefused(f"--ledger {ledger} overlaps the report folder {out}")
 
 
 @dataclass(frozen=True)
@@ -475,10 +512,13 @@ def run(
     metric, so it can be quoted where the reports themselves cannot.
     """
     out = require_private_output(out, repository)
+    require_private_staging(out, repository)
+    require_fresh_output(out)
+    if ledger is not None:
+        require_separate_ledger(out, ledger.path)
     require_data_permission(dataset, policy, as_of)
     splits = SeasonSplits.from_policy(policy)
     data = prepare(dataset, splits)
-    out.mkdir(parents=True, exist_ok=True)
     report = evaluate_development(
         dataset,
         plan.factories(),
@@ -493,7 +533,7 @@ def run(
     )
     candidates = [getattr(factory, "name") for factory in plan.candidates]
     files = {
-        "dataset.json": dataset_summary(dataset, data, adapter_quarantine or {}),
+        "dataset_summary.json": dataset_summary(dataset, data, adapter_quarantine or {}),
         "development.json": report.to_dict(),
         "baselines.json": baselines_summary(report, plan),
         "features.json": features_summary(report, candidates),
@@ -501,22 +541,34 @@ def run(
         "thresholds.json": thresholds_summary(report, plan.thresholds),
         "monitoring.json": monitoring_summary(report, plan.thresholds),
     }
-    digests = {name: _write(out, name, payload) for name, payload in files.items()}
-    summary = {
-        "dataset_digest": dataset.digest,
-        "report_digest": report.digest,
-        "policy_version": splits.policy_version,
-        "code_version": code_version,
-        "run_at": run_at.isoformat(),
-        "folds": [fold.fold.name for fold in report.folds],
-        "providers": sorted(getattr(factory, "name") for factory in plan.factories()),
-        "events": len(dataset.events),
-        "matches": len(dataset.matches),
-        "prepare_quarantined": sum(data.quarantined.values()),
-        "events_by_partition": files["dataset.json"]["events_by_partition"],
-        "files": digests,
-    }
-    _write(out, "run.json", summary)
+    # The run goes into a fresh folder beside ``out``, renamed into place once
+    # every report and ``run.json`` is in: never a mix of two runs' files.
+    out.parent.mkdir(parents=True, exist_ok=True)
+    generation = Path(tempfile.mkdtemp(dir=out.parent, prefix=f".{out.name}.", suffix=".run"))
+    try:
+        digests = {name: _write(generation, name, payload) for name, payload in files.items()}
+        summary = {
+            "dataset_digest": dataset.digest,
+            "report_digest": report.digest,
+            "policy_version": splits.policy_version,
+            "code_version": code_version,
+            "run_at": run_at.isoformat(),
+            "folds": [fold.fold.name for fold in report.folds],
+            "providers": sorted(getattr(factory, "name") for factory in plan.factories()),
+            "events": len(dataset.events),
+            "matches": len(dataset.matches),
+            "prepare_quarantined": sum(data.quarantined.values()),
+            "events_by_partition": files["dataset_summary.json"]["events_by_partition"],
+            "files": digests,
+        }
+        _write(generation, "run.json", summary)
+        require_fresh_output(out)
+        # One step: on POSIX ``rename`` replaces an empty ``out`` and fails,
+        # rather than merge, if another process filled it meanwhile.
+        os.rename(generation, out)
+    except BaseException:
+        shutil.rmtree(generation, ignore_errors=True)
+        raise
     return summary
 
 
@@ -537,7 +589,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         out = require_private_output(args.out)
+        require_private_staging(out)
+        require_fresh_output(out)
         ledger_path = None if args.ledger is None else require_private_output(args.ledger)
+        if ledger_path is not None:
+            require_separate_ledger(out, ledger_path)
         built = build(read_manifest(args.manifest), args.raw_root)
     except (PrivateOutputRefused, DatasetRefused) as error:
         print(error, file=sys.stderr)

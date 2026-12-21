@@ -19,7 +19,12 @@ is set, so the harness orders them by event start then round. An event
 record (week, surface, level, draw size and so rounds, best-of) becomes
 available at 00:00 UTC the day before the event starts, under the owner's
 decision of 2026-12-15 (policy 2026-12-15.1): the schedule is announced
-before play, though the dump cannot prove when. Match records become
+before play, though the dump cannot prove when. That decision covers
+schedule facts only. When the row gives no draw size, the size (and so the
+round count and end date) is counted from the results, so the event record
+becomes available with them, the day after the event ends: no prediction or
+training row reads it as a pre-start fact, and its results still count as
+history once released (#99). Match records become
 available the day after the event ends, which is also when the harness
 releases undated results. Tiebreak points are not carried:
 the draws give only the set loser's points, and the winner's depend on
@@ -290,6 +295,9 @@ def _event(
     start = entry.week_starts[0]
     end = start + timedelta(days=13 if places >= TWO_WEEK_PLACES else 6)
     category = entry.category or ""
+    # The schedule is announced before play (owner, policy 2026-12-15.1); a
+    # size counted from the results is known only once the event is over.
+    known = start - timedelta(days=1) if entry.draw_size else end + timedelta(days=1)
     return Event(
         event_id=EventId(f"enwiki-draw:{page.page_id}"),
         name=title,
@@ -300,8 +308,7 @@ def _event(
         best_of=5 if "grand slam" in category.lower() else 3,
         round_count=rounds,
         level=category,
-        # The schedule is announced before play (owner, policy 2026-12-15.1).
-        provenance=_provenance(page, start - timedelta(days=1), source),
+        provenance=_provenance(page, known, source),
     )
 
 
