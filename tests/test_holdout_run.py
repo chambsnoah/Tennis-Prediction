@@ -24,6 +24,7 @@ from tennis_api.evaluation.holdout_run import (
     main,
     plan,
     prepare_stage,
+    receipt,
     recorded_registration,
     register,
     require_private_inputs,
@@ -44,7 +45,9 @@ RUN_AT = REGISTERED_AT + timedelta(hours=1)
 QUICK_ELO = EloConfig(k_grid=(24.0, 32.0), half_life_grid=(None,), shrinkage_grid=(16.0,))
 METRIC_KEYS = {"log_loss", "brier", "accuracy", "ece", "calibration_in_the_large", "overall"}
 CANDIDATES = ("elo", "logistic", "surface_elo")
-FILES = {"holdout.json", "metrics.json", "comparison.json", "thresholds.json"}
+FILES = {
+    "holdout.json", "predictions.json", "metrics.json", "comparison.json", "thresholds.json",
+}
 
 
 def catalog(elo: EloConfig = QUICK_ELO) -> dict[str, Any]:
@@ -287,6 +290,13 @@ def test_the_run_claims_once_and_writes_every_report_privately(outcome, dataset)
     assert report["kind"] == "holdout" and report["lineage"]["candidate_configs_bound"] is True
     assert report["ledger_tip_after_claim"] == claim["entry_hash"]
     assert "predictions" not in _keys(report)
+    # The checkpoint holds every scored prediction, so the comparison can be
+    # recomputed from the private files alone.
+    predictions = json.loads((out / "predictions.json").read_text())["holdout-2025"]
+    metrics = json.loads((out / "metrics.json").read_text())["holdout-2025"]
+    for provider, rows in predictions.items():
+        assert len(rows) == metrics[provider]["predicted"]
+        assert all(0 <= p <= 1 and y in (0, 1) for _, p, y in rows)
 
 
 def test_the_reports_carry_metrics_with_event_clustered_uncertainty(outcome, dataset):
@@ -368,7 +378,77 @@ def test_a_run_that_fails_after_its_claim_keeps_its_reports_and_names_the_tip(
     assert f"ledger tip after claim: {claim['entry_hash']}" in notes
     (kept,) = (tmp_path / "reports").iterdir()
     assert kept.name.startswith(".out.") and str(kept) in notes
-    assert {"holdout.json", "metrics.json", "comparison.json"} <= set(_files(kept))
+    assert {"holdout.json", "predictions.json", "metrics.json", "comparison.json"} <= set(
+        _files(kept)
+    )
+
+
+def test_the_checkpoint_is_written_before_anything_is_derived(tmp_path, dataset, monkeypatch):
+    ledger = EvaluationLedger(tmp_path / "ledger.jsonl")
+    stage = stage_for(dataset)
+    register(stage, ledger, REGISTERED_AT)
+
+    def failing(*_args, **_kwargs):
+        raise RuntimeError("derivation failed")
+
+    monkeypatch.setattr(holdout_run, "holdout_metrics", failing)
+    with pytest.raises(RuntimeError, match="derivation failed") as error:
+        run_stage(stage, ledger, tmp_path / "reports" / "out")
+    (kept,) = (tmp_path / "reports").iterdir()
+    assert _files(kept) == ["holdout.json", "predictions.json"]
+    assert any(str(kept) in note for note in error.value.__notes__)
+
+
+def test_a_failed_evaluation_leaves_no_staging_folder(tmp_path, dataset, monkeypatch):
+    ledger = EvaluationLedger(tmp_path / "ledger.jsonl")
+    stage = stage_for(dataset)
+    register(stage, ledger, REGISTERED_AT)
+
+    def failing(*_args, **_kwargs):
+        raise RuntimeError("evaluation failed")
+
+    monkeypatch.setattr(holdout_run, "evaluate_holdout", failing)
+    with pytest.raises(RuntimeError, match="evaluation failed"):
+        run_stage(stage, ledger, tmp_path / "reports" / "out")
+    assert _files(tmp_path / "reports") == []
+
+
+def test_an_output_below_a_file_is_refused_before_any_claim(tmp_path, dataset):
+    ledger = EvaluationLedger(tmp_path / "ledger.jsonl")
+    stage = stage_for(dataset)
+    register(stage, ledger, REGISTERED_AT)
+    (tmp_path / "reports").write_text("not a folder\n")
+    for out in (tmp_path / "reports" / "out", tmp_path / "reports" / "deeper" / "out"):
+        with pytest.raises(PrivateOutputRefused, match="is not a folder"):
+            run_stage(stage, ledger, out)
+        with pytest.raises(PrivateOutputRefused, match="is not a folder"):
+            require_private_inputs(tmp_path / "registration.json", ledger.path, out)
+    assert ledger.holdout_claims(stage.holdout_key) == []
+    assert (tmp_path / "reports").read_text() == "not a folder\n"
+
+
+def test_the_receipt_recovers_the_claim_tip_without_writing(outcome, dataset):
+    root, ledger, stage, summary = outcome
+    before = ledger.path.read_bytes()
+    found = receipt(ledger, "invented-holdout")
+    (claim,) = found["claims"]
+    assert claim["ledger_tip_after_claim"] == summary["ledger_tip_after_claim"]
+    assert claim["contaminated"] is False
+    assert claim["registration_digest"] == summary["registration_digest"]
+    (ran,) = found["runs"]
+    assert ran["report_digest"] == summary["report_digest"]
+    assert found["holdout_key"] == stage.holdout_key
+    assert not _keys(found) & METRIC_KEYS
+    assert ledger.path.read_bytes() == before
+    with pytest.raises(HoldoutStageRefused, match="not in the ledger"):
+        receipt(ledger, "unregistered")
+
+
+def test_the_receipt_of_an_unclaimed_registration_lists_no_claim(tmp_path, dataset):
+    ledger = EvaluationLedger(tmp_path / "ledger.jsonl")
+    register(stage_for(dataset), ledger, REGISTERED_AT)
+    found = receipt(ledger, "invented-holdout")
+    assert found["claims"] == [] and found["runs"] == []
 
 
 # --- privacy and overlap guards ---------------------------------------------------------
@@ -474,6 +554,22 @@ def test_the_command_refuses_a_tracked_ledger_or_registration(tmp_path, capsys):
     assert _files(tmp_path) == []
 
 
+def test_the_receipt_command_needs_no_dataset(tmp_path, dataset, capsys):
+    (tmp_path / "registration.json").write_text(json.dumps(payload(dataset)))
+    register(stage_for(dataset), EvaluationLedger(tmp_path / "ledger.jsonl"), REGISTERED_AT)
+    code = main([
+        "receipt", "--registration", str(tmp_path / "registration.json"),
+        "--ledger", str(tmp_path / "ledger.jsonl"),
+    ])
+    assert code == 0
+    assert json.loads(capsys.readouterr().out)["claims"] == []
+    with pytest.raises(SystemExit):
+        main([
+            "plan", "--registration", str(tmp_path / "registration.json"),
+            "--ledger", str(tmp_path / "ledger.jsonl"),
+        ])
+
+
 def test_out_belongs_to_the_run_stage_only(tmp_path):
     with pytest.raises(SystemExit):
         main(_args("plan", tmp_path, "--out", str(tmp_path / "out")))
@@ -503,6 +599,13 @@ def test_the_command_plans_registers_and_runs_once(tmp_path, dataset, monkeypatc
     assert not (tmp_path / "ledger.jsonl").exists()
     code, registered = command(*_args("register", tmp_path))
     assert code == 0 and registered["registration_id"] == "invented-holdout"
+    # Another name for the ledger locks the same file: the path is resolved.
+    (tmp_path / "alias").mkdir()
+    (tmp_path / "alias" / "ledger.jsonl").symlink_to(tmp_path / "ledger.jsonl")
+    argv = _args("plan", tmp_path)
+    argv[argv.index("--ledger") + 1] = str(tmp_path / "alias" / "ledger.jsonl")
+    code, aliased = command(*argv)
+    assert code == 0 and aliased["registration_digest"] == registered["registration_digest"]
     code, ran = command(*_args("run", tmp_path, "--out", str(tmp_path / "reports" / "holdout")))
     assert code == 0
     ledger = EvaluationLedger(tmp_path / "ledger.jsonl", anchor=ran["ledger_tip_after_claim"])
@@ -513,4 +616,13 @@ def test_the_command_plans_registers_and_runs_once(tmp_path, dataset, monkeypatc
     assert code == 1 and "already claimed" in error
     code, error = command(*_args("plan", tmp_path, "--anchor", "f" * 64))
     assert code == 1 and "anchor" in error
+    code, found = command(
+        "receipt", "--registration", str(tmp_path / "registration.json"),
+        "--ledger", str(tmp_path / "ledger.jsonl"), "--anchor", ran["ledger_tip_after_claim"],
+    )
+    assert code == 0 and found["claims"][0]["ledger_tip_after_claim"] == ran[
+        "ledger_tip_after_claim"
+    ]
+    assert not (tmp_path / "alias" / "ledger.jsonl.lock").exists()
+    assert (tmp_path / "ledger.jsonl.lock").exists()
     assert len(ledger.holdout_claims(ran["holdout_key"])) == 1

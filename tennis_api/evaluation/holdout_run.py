@@ -21,6 +21,14 @@ an owner-supplied registration file ``F``, and then, by ``STAGE``:
     ever claimed, and then runs ``evaluate_holdout`` once with no override
     reason, so the claim it writes is the clean first one or none at all. The
     report goes to ``O`` (see below), and the claim's ledger tip is printed.
+``receipt``
+    needs only ``F`` and ``L``: it lists the claims and holdout runs recorded
+    for the registration's holdout, each claim's entry hash being its
+    ``ledger_tip_after_claim``. It reads no outcome and writes nothing, so a
+    tip whose printout was lost is recovered from the ledger itself.
+
+``L`` is resolved once, so every name for it, symlinks included, shares one
+``.lock`` beside the real file (hard links still do not).
 
 The registration file is JSON, kept privately like the ledger::
 
@@ -46,13 +54,20 @@ second, contaminated claim.
 under its ignored ``cache/`` folder, with a private parent, new or empty, and
 apart from the ledger and its ``.lock``. All of them, and the registration
 file's and ledger's privacy, are checked before the dataset is built, so a
-refusal never reaches the claim. The run is written into a fresh folder beside
-``O`` that is renamed to ``O`` once complete. Because the holdout cannot be
-run again, a run that fails after its claim keeps that folder and names it,
-with the ledger tip, in the error. The files are:
+refusal never reaches the claim. ``O``'s parent must be a folder or not
+exist yet, and the run's staging folder beside ``O`` is made before the claim;
+it is renamed to ``O`` once complete. After the claim the evaluated report and
+its predictions are written there first, then the reports derived from them.
+Because the holdout cannot be run again, a run that fails after its claim
+keeps that folder and names it, with the ledger tip, in the error; only a
+failure inside ``evaluate_holdout`` itself loses the evaluation (its error
+still names the tip). The files are:
 
 ``holdout.json``
     the full holdout ``EvaluationReport`` (no match-level prediction).
+``predictions.json``
+    each provider's ``[match_id, probability, outcome]`` rows, the private
+    checkpoint the comparison can be recomputed from.
 ``metrics.json``
     per provider: coverage, log loss, Brier score, accuracy, ECE,
     calibration-in-the-large and the reliability curve, with 95% bootstrap
@@ -515,6 +530,16 @@ def holdout_metrics(report: EvaluationReport) -> dict[str, dict[str, dict[str, A
     }
 
 
+def require_creatable(out: Path) -> None:
+    """Refuse an ``out`` below an existing file: its staging folder could not
+    be made, and the run must fail before its claim, not after."""
+    for ancestor in out.parents:
+        if ancestor.exists():
+            if not ancestor.is_dir():
+                raise PrivateOutputRefused(f"{ancestor} is not a folder; --out cannot be made in it")
+            return
+
+
 def require_private_inputs(
     registration_file: Path, ledger: Path, out: Path | None, repository: Path = REPOSITORY
 ) -> None:
@@ -522,10 +547,27 @@ def require_private_inputs(
     require_private_output(registration_file, repository)
     require_private_output(ledger, repository)
     if out is not None:
-        out = require_private_output(out, repository)
-        require_private_staging(out, repository)
-        require_fresh_output(out)
-        require_separate_ledger(out, ledger)
+        _require_output(out, ledger, repository)
+
+
+def _require_output(out: Path, ledger: Path, repository: Path) -> Path:
+    out = require_private_output(out, repository)
+    require_private_staging(out, repository)
+    require_fresh_output(out)
+    require_creatable(out)
+    require_separate_ledger(out, ledger)
+    return out
+
+
+def holdout_predictions(report: EvaluationReport) -> dict[str, dict[str, list[list[Any]]]]:
+    """Per fold and provider: ``[match_id, probability, outcome]`` rows, the
+    checkpoint ``comparison.json`` can be recomputed from."""
+    return {
+        fold.fold.name: {
+            item.provider: [list(row) for row in item.predictions] for item in fold.providers
+        }
+        for fold in report.folds
+    }
 
 
 def run(
@@ -541,13 +583,13 @@ def run(
 ) -> dict[str, Any]:
     """Claim the holdout once, evaluate it and write the private reports.
 
-    Every refusal happens before the claim. Returns what to print: digests,
-    counts, names and ``ledger_tip_after_claim``, never a metric.
+    Every refusal happens before the claim, and the staging folder exists
+    before it too. The evaluated report and its predictions are written to
+    that folder first, before anything is derived from them; a failure after
+    the claim keeps the folder. Returns what to print: digests, counts, names
+    and ``ledger_tip_after_claim``, never a metric.
     """
-    out = require_private_output(out, repository)
-    require_private_staging(out, repository)
-    require_fresh_output(out)
-    require_separate_ledger(out, ledger.path)
+    out = _require_output(out, ledger.path, repository)
     require_private_output(ledger.path, repository)
     recorded = recorded_registration(ledger, stage.file.registration_id)
     if recorded is None:
@@ -557,23 +599,36 @@ def run(
         )
     _require_match(stage, recorded)
     _require_unclaimed(ledger, stage.holdout_key)
-    report = evaluate_holdout(
-        stage.dataset,
-        stage.factories,
-        policy=policy,
-        as_of=as_of,
-        code_version=code_version,
-        run_at=run_at,
-        config=stage.file.config,
-        ledger=ledger,
-        registration=recorded,
-        override_reason=None,  # never: a second claim would be contaminated
-    )
-    tip = report.ledger_tip_after_claim
-    generation: Path | None = None
+    out.parent.mkdir(parents=True, exist_ok=True)
+    generation = Path(tempfile.mkdtemp(dir=out.parent, prefix=f".{out.name}.", suffix=".run"))
     try:
-        files = {
-            "holdout.json": report.to_dict(),
+        report = evaluate_holdout(
+            stage.dataset,
+            stage.factories,
+            policy=policy,
+            as_of=as_of,
+            code_version=code_version,
+            run_at=run_at,
+            config=stage.file.config,
+            ledger=ledger,
+            registration=recorded,
+            override_reason=None,  # never: a second claim would be contaminated
+        )
+    except BaseException:
+        # Nothing was staged yet. A failure after the claim carries the
+        # claim's ledger tip in its notes (``evaluate_holdout``).
+        shutil.rmtree(generation, ignore_errors=True)
+        raise
+    tip = report.ledger_tip_after_claim
+    try:
+        # The checkpoint first: everything else is derived from these two.
+        digests = {
+            "holdout.json": _write(generation, "holdout.json", report.to_dict()),
+            "predictions.json": _write(
+                generation, "predictions.json", holdout_predictions(report)
+            ),
+        }
+        derived = {
             "metrics.json": holdout_metrics(report),
             "comparison.json": holdout_comparison(report, stage.dataset, baselines(stage.file)),
             "thresholds.json": {
@@ -581,11 +636,7 @@ def run(
                 "results": [item.to_dict() for item in report.thresholds],
             },
         }
-        out.parent.mkdir(parents=True, exist_ok=True)
-        generation = Path(
-            tempfile.mkdtemp(dir=out.parent, prefix=f".{out.name}.", suffix=".run")
-        )
-        digests = {name: _write(generation, name, payload) for name, payload in files.items()}
+        digests |= {name: _write(generation, name, payload) for name, payload in derived.items()}
         summary = {
             "stage": "run",
             "registration_id": recorded.registration_id,
@@ -602,7 +653,7 @@ def run(
             "matches": len(stage.dataset.matches),
             "holdout_contaminated": report.holdout_contaminated,
             "ledger_tip_after_claim": tip,
-            "files": digests,
+            "files": dict(sorted(digests.items())),
         }
         _write(generation, "run.json", summary)
         require_fresh_output(out)
@@ -610,10 +661,53 @@ def run(
     except BaseException as error:
         # The holdout is consumed: keep whatever was written, never delete it.
         error.add_note(f"holdout claim recorded; ledger tip after claim: {tip}")
-        if generation is not None:
-            error.add_note(f"the holdout reports were kept in {generation}")
+        error.add_note(f"the holdout reports were kept in {generation}")
         raise
     return summary
+
+
+def receipt(ledger: EvaluationLedger, registration_id: str) -> dict[str, Any]:
+    """The claims and runs recorded for a registration's holdout; read only.
+
+    Recovers ``ledger_tip_after_claim`` when the run's output was lost: each
+    claim's entry hash is that tip. No outcome is read and nothing is written.
+    """
+    recorded = recorded_registration(ledger, registration_id)
+    if recorded is None:
+        raise HoldoutStageRefused(f"registration {registration_id} is not in the ledger")
+    entries = ledger.entries()
+    claims = [
+        {
+            "ledger_tip_after_claim": entry["entry_hash"],
+            "claimed_at": entry["claimed_at"],
+            "registration_digest": entry["registration_digest"],
+            "dataset_digest": entry["dataset_digest"],
+            "contaminated": entry["contaminated"],
+        }
+        for entry in entries
+        if entry["kind"] == "holdout_claim" and entry["holdout_key"] == recorded.holdout_key
+    ]
+    claimed = {claim["registration_digest"] for claim in claims}
+    runs = [
+        {
+            "entry_hash": entry["entry_hash"],
+            "registration_digest": entry["lineage"]["registration_digest"],
+            "report_digest": entry["details"]["report_digest"],
+            "contaminated": entry["details"]["contaminated"],
+        }
+        for entry in entries
+        if entry["kind"] == "holdout_run"
+        and entry["lineage"].get("registration_digest") in claimed
+    ]
+    return {
+        "stage": "receipt",
+        "registration_id": registration_id,
+        "registration_digest": recorded.digest,
+        "holdout_key": recorded.holdout_key,
+        "claims": claims,
+        "runs": runs,
+        "ledger_tip": ledger.tip(),
+    }
 
 
 REFUSALS = (
@@ -630,10 +724,10 @@ def main(argv: list[str] | None = None) -> int:
     from tennis_api.ingestion.manifest import read_manifest
 
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("stage", choices=("plan", "register", "run"))
+    parser.add_argument("stage", choices=("plan", "register", "run", "receipt"))
     parser.add_argument("--registration", type=Path, required=True, help="owner's registration file")
-    parser.add_argument("--raw-root", type=Path, required=True)
-    parser.add_argument("--manifest", type=Path, required=True)
+    parser.add_argument("--raw-root", type=Path)
+    parser.add_argument("--manifest", type=Path)
     parser.add_argument("--ledger", type=Path, required=True, help="private evaluation ledger")
     parser.add_argument("--anchor", help="a ledger tip recorded earlier, to detect truncation")
     parser.add_argument("--out", type=Path, help="private report folder (run only)")
@@ -641,26 +735,34 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if (args.stage == "run") != (args.out is not None):
         parser.error("--out is required by the run stage and refused by the others")
+    if args.stage != "receipt" and (args.raw_root is None or args.manifest is None):
+        parser.error(f"--raw-root and --manifest are required by the {args.stage} stage")
+    # Resolved once and used everywhere: every name for this ledger, symlinks
+    # included, then shares one lock file beside the real ledger.
+    ledger_path = args.ledger.resolve()
     try:
-        require_private_inputs(args.registration, args.ledger, args.out)
+        require_private_inputs(args.registration, ledger_path, args.out)
         file = RegistrationFile.load(args.registration)
-        built = build(read_manifest(args.manifest), args.raw_root)
-        now = datetime.now(timezone.utc).replace(microsecond=0)
-        policy = load_policy(POLICY)
-        stage = prepare_stage(
-            file, built.dataset, default_catalog(file.candidates), policy=policy, as_of=now.date()
-        )
-        # As given, like the checks above: the lock is named from this path.
-        ledger = EvaluationLedger(args.ledger, anchor=args.anchor)
-        if args.stage == "plan":
-            summary = plan(stage, ledger)
-        elif args.stage == "register":
-            summary = register(stage, ledger, now)
+        ledger = EvaluationLedger(ledger_path, anchor=args.anchor)
+        if args.stage == "receipt":
+            summary = receipt(ledger, file.registration_id)
         else:
-            summary = run(
-                stage, ledger, args.out,
-                policy=policy, as_of=now.date(), run_at=now, code_version=args.code_version,
+            built = build(read_manifest(args.manifest), args.raw_root)
+            now = datetime.now(timezone.utc).replace(microsecond=0)
+            policy = load_policy(POLICY)
+            stage = prepare_stage(
+                file, built.dataset, default_catalog(file.candidates),
+                policy=policy, as_of=now.date(),
             )
+            if args.stage == "plan":
+                summary = plan(stage, ledger)
+            elif args.stage == "register":
+                summary = register(stage, ledger, now)
+            else:
+                summary = run(
+                    stage, ledger, args.out,
+                    policy=policy, as_of=now.date(), run_at=now, code_version=args.code_version,
+                )
     except (*REFUSALS, DatasetRefused) as error:
         print(error, *getattr(error, "__notes__", ()), sep="\n", file=sys.stderr)
         return 1

@@ -517,16 +517,25 @@ omitted, the defaults are used. The owner then follows three steps:
    `ledger_tip_after_claim`; record it outside the ledger (on #95 if the
    owner agrees a hash counts as no publication, otherwise privately) and
    pass it later as `--anchor`.
+4. If that printout is lost, `receipt` (only `--registration` and
+   `--ledger` needed) lists the claims and holdout runs recorded for the
+   registration's holdout. Each claim's entry hash is its
+   `ledger_tip_after_claim`, and each run's `report_digest` identifies its
+   report. It reads no outcome and writes nothing.
 
 No stage accepts an override: once any claim for the holdout exists, `plan`,
 `register` and `run` all refuse, so the command never writes a second,
 contaminated claim. `O` follows the development runner's rules (outside the
 repository or under `cache/`, a private parent, new or empty, apart from the
-ledger and its lock), and the registration file and ledger must also lie
-outside the repository or under `cache/`. Every path check runs before the
-dataset is built, and every check against the registration runs before the
-claim. The reports are `holdout.json` (the report, without match-level
-predictions), `metrics.json` (coverage, log loss, Brier score, ECE,
+ledger and its lock, below a folder rather than a file), and the
+registration file and ledger must also lie outside the repository or under
+`cache/`. The ledger path is resolved once, so a symlinked name shares the
+real ledger's lock (a hard link would not). Every path check runs before the
+dataset is built, every check against the registration runs before the claim,
+and the staging folder is made before the claim too. After the claim the
+evaluated report (`holdout.json`, without match-level predictions) and its
+predictions (`predictions.json`, the private checkpoint the comparison can be
+recomputed from) are written first, then `metrics.json` (coverage, log loss, Brier score, ECE,
 calibration-in-the-large and the reliability curve per provider, with 95%
 bootstrap intervals over whole events), `comparison.json` (each provider
 against each registered baseline on the matches both predicted, with the mean
@@ -534,7 +543,9 @@ per-match log-loss and Brier difference, its event-clustered standard error
 and 95% interval), `thresholds.json` and `run.json`. Standard output carries
 only digests, counts, names and the ledger tip. A run that fails after its
 claim keeps its staging folder and names it, with the tip, in the error,
-since the holdout cannot be run again. Its tests use invented data only.
+since the holdout cannot be run again; only a failure inside
+`evaluate_holdout` itself, or a run killed outright before the checkpoint,
+loses the evaluation. Its tests use invented data only.
 
 **Splits and folds.** `SeasonSplits.from_policy` accepts only the frozen
 partitions: 2000-2022 train, 2023-2024 validation, 2025 holdout, 2026 shadow,
