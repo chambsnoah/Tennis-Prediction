@@ -1,0 +1,672 @@
+"""Register thresholds and run the frozen holdout once, privately (#95, #103).
+
+``python -m tennis_api.evaluation.holdout_run STAGE --registration F
+--raw-root R --manifest M --ledger L [--anchor TIP] [--out O]`` builds the
+enwiki dataset as the development runner does, checks it and the code against
+an owner-supplied registration file ``F``, and then, by ``STAGE``:
+
+``plan``
+    shows what would be registered and claimed: the registration's digests,
+    the holdout key, the candidates and the ledger's state. It writes nothing,
+    not even the ledger's lock file.
+``register``
+    records the ``Registration`` in the private ledger ``L``, bound to the
+    dataset digest, the holdout key, the policy version, the evaluation
+    configuration and each candidate's ``config_digest``, and dated now.
+    Registrations are immutable: a ``registration_id`` already in the ledger
+    is refused.
+``run``
+    reads that registration back from ``L``, refuses unless it still matches
+    the file, the dataset and the code exactly, refuses if the holdout was
+    ever claimed, and then runs ``evaluate_holdout`` once with no override
+    reason, so the claim it writes is the clean first one or none at all. The
+    report goes to ``O`` (see below), and the claim's ledger tip is printed.
+
+The registration file is JSON, kept privately like the ledger::
+
+    {
+     "schema_version": 1,
+     "registration_id": "enwiki-holdout-2025",
+     "dataset_digest": "<run.json dataset_digest of the development run>",
+     "candidates": {"<provider>": "<its config_digest>", ...},
+     "thresholds": {<every EvaluationThresholds field>},
+     "evaluation_config": {<EvaluationConfig fields to change; optional>}
+    }
+
+Every threshold must be given, so no default is registered by omission, and
+every candidate is pinned to the ``config_digest`` the development run
+recorded (``development.json``, ``lineage.candidate_configs``). Candidate
+names are the development runner's providers with their default settings.
+
+No stage accepts an override reason: once a claim for the holdout exists,
+``plan``, ``register`` and ``run`` all refuse, so this command never writes a
+second, contaminated claim.
+
+``O`` is held to the development runner's rules: outside the repository or
+under its ignored ``cache/`` folder, with a private parent, new or empty, and
+apart from the ledger and its ``.lock``. All of them, and the registration
+file's and ledger's privacy, are checked before the dataset is built, so a
+refusal never reaches the claim. The run is written into a fresh folder beside
+``O`` that is renamed to ``O`` once complete. Because the holdout cannot be
+run again, a run that fails after its claim keeps that folder and names it,
+with the ledger tip, in the error. The files are:
+
+``holdout.json``
+    the full holdout ``EvaluationReport`` (no match-level prediction).
+``metrics.json``
+    per provider: coverage, log loss, Brier score, accuracy, ECE,
+    calibration-in-the-large and the reliability curve, with 95% bootstrap
+    intervals that resample whole events.
+``comparison.json``
+    each provider against each registered baseline on the matches both
+    predicted: log loss and Brier score of both, and their mean per-match
+    difference with an event-clustered standard error and 95% interval.
+``thresholds.json``
+    the registered thresholds and each provider's result against them.
+``run.json``
+    digests and counts only, ``ledger_tip_after_claim``, and the SHA-256 of
+    each file above (also printed).
+
+Standard output carries digests, counts, names and the ledger tip, never a
+metric. Publishing the tip or anything else stays with the owner.
+"""
+
+from __future__ import annotations
+
+import argparse
+from collections import Counter
+from dataclasses import dataclass, fields
+from datetime import date, datetime, timezone
+import json
+import math
+import os
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+from typing import Any, Mapping, Sequence
+
+from tennis_api.evaluation.data import (
+    DataGateBlocked,
+    EvaluationDataset,
+    SeasonSplits,
+    digest_json,
+    holdout_key,
+    prepare,
+    require_data_permission,
+)
+from tennis_api.evaluation.enwiki_run import (
+    POLICY,
+    REPOSITORY,
+    PrivateOutputRefused,
+    _write,
+    default_plan,
+    require_fresh_output,
+    require_private_output,
+    require_private_staging,
+    require_separate_ledger,
+)
+from tennis_api.evaluation.harness import (
+    EvaluationConfig,
+    EvaluationReport,
+    ProviderFactory,
+    candidate_configs,
+    evaluate_holdout,
+)
+from tennis_api.evaluation.metrics import brier_score, log_loss
+from tennis_api.evaluation.registry import (
+    EvaluationLedger,
+    EvaluationThresholds,
+    HoldoutRefused,
+    LedgerCorrupted,
+    Registration,
+)
+from tennis_api.evaluation.reports import BASELINE_NAMES
+from tennis_api.source_policy import load_policy
+
+REGISTRATION_SCHEMA_VERSION = 1
+BOOSTED_NAMES = frozenset({"boosted_tree", "boosted_calibrated", "blend", "blend_calibrated"})
+"""Candidates that need the ``ml`` extra (XGBoost)."""
+_Z95 = 1.959963984540054
+
+
+class HoldoutStageRefused(ValueError):
+    """The registration file, dataset, code or ledger do not allow this stage."""
+
+
+def _require_number(name: str, value: Any, kind: type) -> Any:
+    # ``bool`` is an ``int`` in Python; a threshold or count is never a flag.
+    if isinstance(value, bool) or not isinstance(value, (int, float) if kind is float else kind):
+        raise HoldoutStageRefused(f"{name} must be {kind.__name__}")
+    return float(value) if kind is float else value
+
+
+def _typed(name: str, value: Any, default: Any) -> Any:
+    if isinstance(default, bool):
+        if not isinstance(value, bool):
+            raise HoldoutStageRefused(f"{name} must be true or false")
+        return value
+    if isinstance(default, str):
+        if not isinstance(value, str):
+            raise HoldoutStageRefused(f"{name} must be a string")
+        return value
+    return _require_number(name, value, type(default))
+
+
+def _exact_keys(
+    name: str, payload: Any, required: set[str], optional: frozenset[str] | set[str] = frozenset()
+) -> None:
+    if not isinstance(payload, dict):
+        raise HoldoutStageRefused(f"{name} must be a JSON object")
+    missing, unknown = required - set(payload), set(payload) - required - optional
+    if missing or unknown:
+        raise HoldoutStageRefused(
+            f"{name}: missing {sorted(missing)}, unknown {sorted(unknown)}"
+        )
+
+
+@dataclass(frozen=True)
+class RegistrationFile:
+    """The owner's decisions: thresholds, candidates and what they bind to."""
+
+    registration_id: str
+    dataset_digest: str
+    candidate_configs: Mapping[str, str]
+    """Each candidate's pinned ``config_digest``; its keys are the candidates."""
+    thresholds: EvaluationThresholds
+    config: EvaluationConfig
+
+    @property
+    def candidates(self) -> tuple[str, ...]:
+        return tuple(sorted(self.candidate_configs))
+
+    @classmethod
+    def from_dict(cls, payload: Any) -> RegistrationFile:
+        top = {"schema_version", "registration_id", "dataset_digest", "candidates", "thresholds"}
+        _exact_keys("registration file", payload, top, {"evaluation_config"})
+        if payload["schema_version"] != REGISTRATION_SCHEMA_VERSION:
+            raise HoldoutStageRefused(
+                f"registration file schema_version must be {REGISTRATION_SCHEMA_VERSION}"
+            )
+        for key in ("registration_id", "dataset_digest"):
+            if not isinstance(payload[key], str) or not payload[key].strip():
+                raise HoldoutStageRefused(f"{key} must be a non-blank string")
+        candidates = payload["candidates"]
+        if (
+            not isinstance(candidates, dict)
+            or not candidates
+            or not all(
+                isinstance(name, str) and name.strip() and isinstance(digest, str) and digest.strip()
+                for name, digest in candidates.items()
+            )
+        ):
+            raise HoldoutStageRefused(
+                "candidates must map each provider name to its config_digest"
+            )
+        defaults = EvaluationThresholds().to_dict()
+        _exact_keys("thresholds", payload["thresholds"], set(defaults))
+        threshold_values = {
+            key: _typed(f"thresholds.{key}", payload["thresholds"][key], default)
+            for key, default in defaults.items()
+        }
+        default_config = EvaluationConfig()
+        config_defaults = {
+            item.name: getattr(default_config, item.name) for item in fields(EvaluationConfig)
+        }
+        overrides = payload.get("evaluation_config", {})
+        _exact_keys("evaluation_config", overrides, set(), set(config_defaults))
+        config_values = {
+            key: _typed(f"evaluation_config.{key}", value, config_defaults[key])
+            for key, value in overrides.items()
+        }
+        try:
+            thresholds = EvaluationThresholds(**threshold_values)
+            config = EvaluationConfig(**config_values)
+        except ValueError as error:
+            raise HoldoutStageRefused(str(error)) from None
+        return cls(
+            registration_id=payload["registration_id"],
+            dataset_digest=payload["dataset_digest"],
+            candidate_configs=dict(sorted(candidates.items())),
+            thresholds=thresholds,
+            config=config,
+        )
+
+    @classmethod
+    def load(cls, path: Path) -> RegistrationFile:
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as error:
+            raise HoldoutStageRefused(f"cannot read the registration file {path}: {error}") from None
+        return cls.from_dict(payload)
+
+
+def default_catalog(names: Sequence[str] = ()) -> dict[str, ProviderFactory]:
+    """The development runner's providers by name, with default settings.
+
+    The boosted-tree candidates are included only when ``names`` asks for one,
+    so a registration without them runs without the ``ml`` extra.
+    """
+    plan = default_plan(boosted=bool(BOOSTED_NAMES & set(names)))
+    return {getattr(factory, "name"): factory for factory in plan.factories()}
+
+
+
+
+@dataclass(frozen=True)
+class HoldoutStage:
+    """A registration file checked against one dataset, policy and code."""
+
+    file: RegistrationFile
+    dataset: EvaluationDataset
+    factories: tuple[ProviderFactory, ...]
+    splits: SeasonSplits
+
+    @property
+    def holdout_key(self) -> str:
+        return holdout_key(self.dataset, self.splits)
+
+    def registration(self, registered_at: datetime) -> Registration:
+        return Registration(
+            registration_id=self.file.registration_id,
+            dataset_digest=self.dataset.digest,
+            holdout_key=self.holdout_key,
+            policy_version=self.splits.policy_version,
+            candidates=self.file.candidates,
+            config_digest=self.file.config.digest,
+            thresholds=self.file.thresholds,
+            registered_at=registered_at,
+            candidate_configs=candidate_configs(self.factories),
+        )
+
+    def describe(self) -> dict[str, Any]:
+        """Digests, names and counts only; no threshold value or metric."""
+        return {
+            "registration_id": self.file.registration_id,
+            "dataset_digest": self.dataset.digest,
+            "holdout_key": self.holdout_key,
+            "policy_version": self.splits.policy_version,
+            "config_digest": self.file.config.digest,
+            "thresholds_digest": digest_json(self.file.thresholds.to_dict()),
+            "candidate_configs": dict(self.file.candidate_configs),
+            "baselines": baselines(self.file),
+            "events": len(self.dataset.events),
+            "matches": len(self.dataset.matches),
+        }
+
+
+def baselines(file: RegistrationFile) -> list[str]:
+    """Registered providers the others are compared with: the reserved
+    baselines and the thresholds' non-regression baseline."""
+    names = {*BASELINE_NAMES, file.thresholds.baseline}
+    return [name for name in file.candidates if name in names]
+
+
+def prepare_stage(
+    file: RegistrationFile,
+    dataset: EvaluationDataset,
+    catalog: Mapping[str, ProviderFactory],
+    *,
+    policy: Mapping[str, Any],
+    as_of: date,
+) -> HoldoutStage:
+    """Check the file against the dataset and the code; nothing is written."""
+    require_data_permission(dataset, policy, as_of)
+    splits = SeasonSplits.from_policy(policy)
+    if file.dataset_digest != dataset.digest:
+        raise HoldoutStageRefused(
+            f"the dataset digest {dataset.digest} differs from the registration file's "
+            f"{file.dataset_digest}"
+        )
+    unknown = sorted(set(file.candidates) - set(catalog))
+    if unknown:
+        raise HoldoutStageRefused(f"unknown candidates {unknown}; known: {sorted(catalog)}")
+    factories = tuple(catalog[name] for name in file.candidates)
+    actual = candidate_configs(factories)
+    differing = sorted(
+        name for name in file.candidates if actual.get(name) != file.candidate_configs[name]
+    )
+    if differing:
+        raise HoldoutStageRefused(
+            "the code's config_digest differs from the registration file for "
+            + ", ".join(f"{name} ({actual.get(name)})" for name in differing)
+        )
+    stage = HoldoutStage(file, dataset, factories, splits)
+    try:
+        stage.registration(datetime.now(timezone.utc))  # Registration's own checks, early
+    except ValueError as error:
+        raise HoldoutStageRefused(str(error)) from None
+    return stage
+
+
+def recorded_registration(ledger: EvaluationLedger, registration_id: str) -> Registration | None:
+    """The ledger's registration with this id, rebuilt and digest-checked."""
+    for entry in ledger.entries():
+        if entry["kind"] != "registration":
+            continue
+        payload = entry["registration"]
+        if payload["registration_id"] != registration_id:
+            continue
+        registration = Registration(
+            registration_id=payload["registration_id"],
+            dataset_digest=payload["dataset_digest"],
+            holdout_key=payload["holdout_key"],
+            policy_version=payload["policy_version"],
+            candidates=tuple(payload["candidates"]),
+            config_digest=payload["config_digest"],
+            thresholds=EvaluationThresholds(**payload["thresholds"]),
+            registered_at=datetime.fromisoformat(payload["registered_at"]),
+            candidate_configs=payload.get("candidate_configs", {}),
+        )
+        if registration.digest != entry["registration_digest"]:
+            raise LedgerCorrupted(f"registration {registration_id} does not rebuild to its digest")
+        return registration
+    return None
+
+
+def _require_match(stage: HoldoutStage, recorded: Registration) -> None:
+    expected = stage.registration(recorded.registered_at).to_dict()
+    actual = recorded.to_dict()
+    differing = sorted(key for key in expected if expected[key] != actual.get(key))
+    if differing:
+        raise HoldoutStageRefused(
+            f"registration {recorded.registration_id} in the ledger differs from this "
+            f"dataset, code and registration file in {differing}"
+        )
+
+
+def _require_unclaimed(ledger: EvaluationLedger, key: str) -> None:
+    claims = ledger.holdout_claims(key)
+    if claims:
+        raise HoldoutStageRefused(
+            f"the holdout {key} was already claimed ({len(claims)} claim(s)); "
+            "this command never claims it again"
+        )
+
+
+def plan(stage: HoldoutStage, ledger: EvaluationLedger) -> dict[str, Any]:
+    """What ``register`` and ``run`` would do; reads the ledger, writes nothing."""
+    _require_unclaimed(ledger, stage.holdout_key)
+    recorded = recorded_registration(ledger, stage.file.registration_id)
+    if recorded is not None:
+        _require_match(stage, recorded)
+    data = prepare(stage.dataset, stage.splits)
+    partitions = Counter(part.value for part in data.event_partitions.values())
+    return {
+        "stage": "plan",
+        **stage.describe(),
+        "events_by_partition": dict(sorted(partitions.items())),
+        "ledger_entries": len(ledger.entries()),
+        "ledger_tip": ledger.tip(),
+        "prior_claims": 0,
+        "registered": recorded is not None,
+        "registration_digest": None if recorded is None else recorded.digest,
+        "registered_at": None if recorded is None else recorded.registered_at.isoformat(),
+        "next": "run" if recorded is not None else "register",
+    }
+
+
+def register(stage: HoldoutStage, ledger: EvaluationLedger, at: datetime) -> dict[str, Any]:
+    """Record the registration, dated ``at``; refused once the holdout was claimed."""
+    _require_unclaimed(ledger, stage.holdout_key)
+    recorded = recorded_registration(ledger, stage.file.registration_id)
+    if recorded is not None:
+        raise HoldoutStageRefused(
+            f"registration {recorded.registration_id} is already in the ledger "
+            f"({recorded.digest}); registrations are immutable"
+        )
+    registration = stage.registration(at)
+    ledger.register(registration)
+    return {
+        "stage": "register",
+        **stage.describe(),
+        "registration_digest": registration.digest,
+        "registered_at": registration.registered_at.isoformat(),
+        "ledger_tip": ledger.tip(),
+    }
+
+
+def _clustered(differences: Sequence[float], clusters: Sequence[str]) -> dict[str, Any]:
+    """Mean difference, its event-clustered standard error and 95% interval."""
+    mean = math.fsum(differences) / len(differences)
+    totals: dict[str, float] = {}
+    for cluster, value in zip(clusters, differences):
+        totals[cluster] = totals.get(cluster, 0.0) + value - mean
+    count = len(totals)
+    # None with a single event: no clustered estimate exists.
+    error = (
+        math.sqrt(math.fsum(total**2 for total in totals.values()) * count / (count - 1))
+        / len(differences)
+        if count > 1
+        else None
+    )
+    return {
+        "mean": mean,
+        "standard_error": error,
+        "interval": None if error is None else [mean - _Z95 * error, mean + _Z95 * error],
+    }
+
+
+def _loss(probability: float, outcome: int) -> float:
+    return log_loss([probability], [outcome])
+
+
+def holdout_comparison(
+    report: EvaluationReport, dataset: EvaluationDataset, reference: Sequence[str]
+) -> dict[str, dict[str, dict[str, dict[str, Any]]]]:
+    """Per fold, provider and baseline, on the matches both predicted: both
+    providers' log loss and Brier score and the provider's mean per-match
+    difference (negative is better) with an event-clustered standard error."""
+    if report.lineage.get("dataset_digest") != dataset.digest:
+        raise ValueError("the dataset is not the one the report was run on")
+    events = {str(match.match_id): str(match.event_id) for match in dataset.matches}
+    result: dict[str, dict[str, dict[str, dict[str, Any]]]] = {}
+    for fold in report.folds:
+        by_name = {
+            item.provider: {match_id: (p, outcome) for match_id, p, outcome in item.predictions}
+            for item in fold.providers
+        }
+        entries = result.setdefault(fold.fold.name, {})
+        for provider in sorted(by_name):
+            for baseline in reference:
+                if baseline == provider:
+                    continue
+                own, theirs = by_name[provider], by_name.get(baseline, {})
+                shared = sorted(set(own) & set(theirs))
+                entry: dict[str, Any] = {"shared": len(shared)}
+                if shared:
+                    outcomes = [own[match_id][1] for match_id in shared]
+                    mine = [own[match_id][0] for match_id in shared]
+                    base = [theirs[match_id][0] for match_id in shared]
+                    clusters = [events[match_id] for match_id in shared]
+                    entry |= {
+                        "events": len(set(clusters)),
+                        "log_loss": log_loss(mine, outcomes),
+                        "baseline_log_loss": log_loss(base, outcomes),
+                        "brier": brier_score(mine, outcomes),
+                        "baseline_brier": brier_score(base, outcomes),
+                        "log_loss_difference": _clustered(
+                            [_loss(p, y) - _loss(q, y) for p, q, y in zip(mine, base, outcomes)],
+                            clusters,
+                        ),
+                        "brier_difference": _clustered(
+                            [(p - y) ** 2 - (q - y) ** 2 for p, q, y in zip(mine, base, outcomes)],
+                            clusters,
+                        ),
+                    }
+                entries.setdefault(provider, {})[baseline] = entry
+    return result
+
+
+def holdout_metrics(report: EvaluationReport) -> dict[str, dict[str, dict[str, Any]]]:
+    """Per fold and provider: coverage and the overall metric summary."""
+    return {
+        fold.fold.name: {
+            item.provider: {
+                "eligible": item.eligible,
+                "predicted": item.predicted,
+                "coverage": item.coverage,
+                "overall": item.overall.to_dict(),
+                "low_sample_cohorts": list(item.low_sample_cohorts),
+            }
+            for item in fold.providers
+        }
+        for fold in report.folds
+    }
+
+
+def require_private_inputs(
+    registration_file: Path, ledger: Path, out: Path | None, repository: Path = REPOSITORY
+) -> None:
+    """Every check on the paths, before anything is read, built or written."""
+    require_private_output(registration_file, repository)
+    require_private_output(ledger, repository)
+    if out is not None:
+        out = require_private_output(out, repository)
+        require_private_staging(out, repository)
+        require_fresh_output(out)
+        require_separate_ledger(out, ledger)
+
+
+def run(
+    stage: HoldoutStage,
+    ledger: EvaluationLedger,
+    out: Path,
+    *,
+    policy: Mapping[str, Any],
+    as_of: date,
+    run_at: datetime,
+    code_version: str,
+    repository: Path = REPOSITORY,
+) -> dict[str, Any]:
+    """Claim the holdout once, evaluate it and write the private reports.
+
+    Every refusal happens before the claim. Returns what to print: digests,
+    counts, names and ``ledger_tip_after_claim``, never a metric.
+    """
+    out = require_private_output(out, repository)
+    require_private_staging(out, repository)
+    require_fresh_output(out)
+    require_separate_ledger(out, ledger.path)
+    require_private_output(ledger.path, repository)
+    recorded = recorded_registration(ledger, stage.file.registration_id)
+    if recorded is None:
+        raise HoldoutStageRefused(
+            f"registration {stage.file.registration_id} is not in the ledger; "
+            "run the register stage first"
+        )
+    _require_match(stage, recorded)
+    _require_unclaimed(ledger, stage.holdout_key)
+    report = evaluate_holdout(
+        stage.dataset,
+        stage.factories,
+        policy=policy,
+        as_of=as_of,
+        code_version=code_version,
+        run_at=run_at,
+        config=stage.file.config,
+        ledger=ledger,
+        registration=recorded,
+        override_reason=None,  # never: a second claim would be contaminated
+    )
+    tip = report.ledger_tip_after_claim
+    generation: Path | None = None
+    try:
+        files = {
+            "holdout.json": report.to_dict(),
+            "metrics.json": holdout_metrics(report),
+            "comparison.json": holdout_comparison(report, stage.dataset, baselines(stage.file)),
+            "thresholds.json": {
+                "registered": stage.file.thresholds.to_dict(),
+                "results": [item.to_dict() for item in report.thresholds],
+            },
+        }
+        out.parent.mkdir(parents=True, exist_ok=True)
+        generation = Path(
+            tempfile.mkdtemp(dir=out.parent, prefix=f".{out.name}.", suffix=".run")
+        )
+        digests = {name: _write(generation, name, payload) for name, payload in files.items()}
+        summary = {
+            "stage": "run",
+            "registration_id": recorded.registration_id,
+            "registration_digest": recorded.digest,
+            "dataset_digest": stage.dataset.digest,
+            "holdout_key": stage.holdout_key,
+            "policy_version": stage.splits.policy_version,
+            "report_digest": report.digest,
+            "code_version": code_version,
+            "run_at": run_at.isoformat(),
+            "folds": [fold.fold.name for fold in report.folds],
+            "providers": list(stage.file.candidates),
+            "events": len(stage.dataset.events),
+            "matches": len(stage.dataset.matches),
+            "holdout_contaminated": report.holdout_contaminated,
+            "ledger_tip_after_claim": tip,
+            "files": digests,
+        }
+        _write(generation, "run.json", summary)
+        require_fresh_output(out)
+        os.rename(generation, out)
+    except BaseException as error:
+        # The holdout is consumed: keep whatever was written, never delete it.
+        error.add_note(f"holdout claim recorded; ledger tip after claim: {tip}")
+        if generation is not None:
+            error.add_note(f"the holdout reports were kept in {generation}")
+        raise
+    return summary
+
+
+REFUSALS = (
+    PrivateOutputRefused,
+    HoldoutStageRefused,
+    HoldoutRefused,
+    LedgerCorrupted,
+    DataGateBlocked,
+)
+
+
+def main(argv: list[str] | None = None) -> int:
+    from tennis_api.ingestion.enwiki_dataset import DatasetRefused, build
+    from tennis_api.ingestion.manifest import read_manifest
+
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("stage", choices=("plan", "register", "run"))
+    parser.add_argument("--registration", type=Path, required=True, help="owner's registration file")
+    parser.add_argument("--raw-root", type=Path, required=True)
+    parser.add_argument("--manifest", type=Path, required=True)
+    parser.add_argument("--ledger", type=Path, required=True, help="private evaluation ledger")
+    parser.add_argument("--anchor", help="a ledger tip recorded earlier, to detect truncation")
+    parser.add_argument("--out", type=Path, help="private report folder (run only)")
+    parser.add_argument("--code-version", default="unversioned")
+    args = parser.parse_args(argv)
+    if (args.stage == "run") != (args.out is not None):
+        parser.error("--out is required by the run stage and refused by the others")
+    try:
+        require_private_inputs(args.registration, args.ledger, args.out)
+        file = RegistrationFile.load(args.registration)
+        built = build(read_manifest(args.manifest), args.raw_root)
+        now = datetime.now(timezone.utc).replace(microsecond=0)
+        policy = load_policy(POLICY)
+        stage = prepare_stage(
+            file, built.dataset, default_catalog(file.candidates), policy=policy, as_of=now.date()
+        )
+        # As given, like the checks above: the lock is named from this path.
+        ledger = EvaluationLedger(args.ledger, anchor=args.anchor)
+        if args.stage == "plan":
+            summary = plan(stage, ledger)
+        elif args.stage == "register":
+            summary = register(stage, ledger, now)
+        else:
+            summary = run(
+                stage, ledger, args.out,
+                policy=policy, as_of=now.date(), run_at=now, code_version=args.code_version,
+            )
+    except (*REFUSALS, DatasetRefused) as error:
+        print(error, *getattr(error, "__notes__", ()), sep="\n", file=sys.stderr)
+        return 1
+    print(json.dumps(summary, indent=1, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -474,6 +474,68 @@ beside `O`, private like `O`, to delete by hand. The runner registers no thresho
 promotes nothing; those stay with the project owner. Its tests use invented
 data only.
 
+**Private holdout run.** `python -m tennis_api.evaluation.holdout_run STAGE
+--registration F --raw-root R --manifest M --ledger L` runs the frozen 2025
+holdout once on the same enwiki dataset. `F` is the owner's registration file,
+JSON kept privately like the ledger:
+
+```json
+{
+ "schema_version": 1,
+ "registration_id": "enwiki-holdout-2025",
+ "dataset_digest": "<dataset_digest from the development run's run.json>",
+ "candidates": {"elo": "<config digest>", "logistic_calibrated": "<config digest>"},
+ "thresholds": {"min_coverage": 0.95, "min_fold_matches": 200, "min_cohort_matches": 30,
+                "max_ece": 0.05, "max_calibration_in_the_large": 0.03,
+                "max_log_loss_regression": 0.0, "max_brier_regression": 0.0,
+                "baseline": "elo"},
+ "evaluation_config": {}
+}
+```
+
+The values shown are placeholders, not decisions. Every `EvaluationThresholds`
+field must be given, so no default is registered by omission, and unknown keys
+are refused. `candidates` names the development runner's providers (default
+settings) and pins each to the `config_digest` the development run recorded
+(`development.json`, `lineage.candidate_configs`). The threshold `baseline`
+must be one of them. `evaluation_config` may change `EvaluationConfig` fields;
+omitted, the defaults are used. The owner then follows three steps:
+
+1. `plan` builds the dataset and refuses unless its digest and every
+   candidate's `config_digest` in the code equal the file's. It prints what
+   would be registered and claimed (the holdout key, policy version,
+   configuration and thresholds digests, candidates, the ledger's tip and
+   whether the registration is already in it) and writes nothing, not even
+   the ledger's lock file.
+2. `register` records the `Registration` in `L`, dated now and bound to the
+   dataset digest, holdout key, policy version, configuration digest and each
+   candidate's configuration digest. A `registration_id` already in the
+   ledger is refused: registrations are immutable.
+3. `run --out O` reads that registration back from `L` and refuses unless it
+   still matches the file, the dataset and the code exactly, then runs
+   `evaluate_holdout` once with no override reason. Its standard output gives
+   `ledger_tip_after_claim`; record it outside the ledger (on #95 if the
+   owner agrees a hash counts as no publication, otherwise privately) and
+   pass it later as `--anchor`.
+
+No stage accepts an override: once any claim for the holdout exists, `plan`,
+`register` and `run` all refuse, so the command never writes a second,
+contaminated claim. `O` follows the development runner's rules (outside the
+repository or under `cache/`, a private parent, new or empty, apart from the
+ledger and its lock), and the registration file and ledger must also lie
+outside the repository or under `cache/`. Every path check runs before the
+dataset is built, and every check against the registration runs before the
+claim. The reports are `holdout.json` (the report, without match-level
+predictions), `metrics.json` (coverage, log loss, Brier score, ECE,
+calibration-in-the-large and the reliability curve per provider, with 95%
+bootstrap intervals over whole events), `comparison.json` (each provider
+against each registered baseline on the matches both predicted, with the mean
+per-match log-loss and Brier difference, its event-clustered standard error
+and 95% interval), `thresholds.json` and `run.json`. Standard output carries
+only digests, counts, names and the ledger tip. A run that fails after its
+claim keeps its staging folder and names it, with the tip, in the error,
+since the holdout cannot be run again. Its tests use invented data only.
+
 **Splits and folds.** `SeasonSplits.from_policy` accepts only the frozen
 partitions: 2000-2022 train, 2023-2024 validation, 2025 holdout, 2026 shadow,
 keyed by event start season. It also requires the prior-event cutoff rule and
