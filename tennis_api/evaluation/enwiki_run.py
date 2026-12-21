@@ -18,7 +18,10 @@ under its ignored ``cache/`` folder, and standard output carries only digests,
 counts and file names. ``O`` must not exist yet, or be empty: each run is
 written into a fresh folder beside it that is renamed to ``O`` once every file
 is in, so ``run.json`` always describes the files next to it and an
-interrupted run leaves ``O`` as it was. So ``O``'s parent must be private
+interrupted run leaves ``O`` as it was and removes its staging folder. Only a
+run killed outright (``SIGKILL``, power loss) can leave a hidden
+``.O.*.run`` folder beside ``O``; it is private like ``O`` and is deleted by
+hand. So ``O``'s parent must be private
 too: ``cache/reports``, not ``cache`` itself. A ``--ledger`` may not lie in ``O`` or
 contain it. The files are:
 
@@ -153,10 +156,16 @@ def require_private_staging(out: Path, repository: Path = REPOSITORY) -> None:
 
 
 def require_separate_ledger(out: Path, ledger: Path) -> None:
-    """Refuse a ledger in ``out`` or holding it: the reports would replace it."""
-    out, ledger = out.resolve(), ledger.resolve()
-    if ledger.is_relative_to(out) or out.is_relative_to(ledger):
-        raise PrivateOutputRefused(f"--ledger {ledger} overlaps the report folder {out}")
+    """Refuse a ledger, or the ``.lock`` file beside it, in ``out`` or holding
+    it: the reports would replace one, or publication would fail after the
+    ledger entry was written. The lock path is named from ``ledger`` as given,
+    as ``EvaluationLedger`` names it, and each path is resolved on its own, so
+    a symlinked ledger or lock is checked where it really writes."""
+    lock = ledger.with_name(ledger.name + ".lock")
+    out, ledger, lock = out.resolve(), ledger.resolve(), lock.resolve()
+    for path in (ledger, lock):
+        if path.is_relative_to(out) or out.is_relative_to(path):
+            raise PrivateOutputRefused(f"--ledger {ledger} overlaps the report folder {out}")
 
 
 @dataclass(frozen=True)
