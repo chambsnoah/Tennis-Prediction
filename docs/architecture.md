@@ -535,7 +535,8 @@ dataset is built, every check against the registration runs before the claim,
 and the staging folder is made before the claim too. After the claim the
 evaluated report (`holdout.json`, without match-level predictions) and its
 predictions (`predictions.json`, the private checkpoint the comparison can be
-recomputed from) are written first, then `metrics.json` (coverage, log loss, Brier score, ECE,
+recomputed from, with the pinned dataset rebuilt from `R` and `M` for each
+match's event) are written first, then `metrics.json` (coverage, log loss, Brier score, ECE,
 calibration-in-the-large and the reliability curve per provider, with 95%
 bootstrap intervals over whole events), `comparison.json` (each provider
 against each registered baseline on the matches both predicted, with the mean

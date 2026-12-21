@@ -432,10 +432,51 @@ def test_an_evaluation_failing_after_its_claim_keeps_the_claims_receipt(
     (kept,) = (tmp_path / "reports").iterdir()
     assert _files(kept) == ["claim.json"]
     assert any(str(kept) in note for note in error.value.__notes__)
+    assert any(claim["entry_hash"] in note for note in error.value.__notes__)
     saved = json.loads((kept / "claim.json").read_text())
     assert saved["ledger_tip_after_claim"] == claim["entry_hash"]
+    assert saved["claimed_at"] == claim["claimed_at"]
     assert saved["failure"] == "RuntimeError"
     assert not _keys(saved) & METRIC_KEYS
+
+
+def test_a_claim_lost_to_a_concurrent_run_writes_no_receipt_here(
+    tmp_path, dataset, monkeypatch
+):
+    ledger = EvaluationLedger(tmp_path / "ledger.jsonl")
+    stage = stage_for(dataset)
+    register(stage, ledger, REGISTERED_AT)
+    real = holdout_run.evaluate_holdout
+
+    def other_run_claims_first(*args, ledger, registration, run_at, **kwargs):
+        # Same registration and the same second: only the claim this run
+        # itself wrote may be attributed to it.
+        EvaluationLedger(ledger.path).claim_holdout(registration, run_at, None)
+        return real(*args, ledger=ledger, registration=registration, run_at=run_at, **kwargs)
+
+    monkeypatch.setattr(holdout_run, "evaluate_holdout", other_run_claims_first)
+    with pytest.raises(HoldoutRefused, match="already evaluated") as error:
+        run_stage(stage, ledger, tmp_path / "reports" / "out")
+    assert len(ledger.holdout_claims(stage.holdout_key)) == 1
+    assert _files(tmp_path / "reports") == []
+    assert not any("receipt" in note for note in getattr(error.value, "__notes__", ()))
+
+
+def test_only_an_empty_staging_folder_is_removed(tmp_path, dataset, monkeypatch):
+    ledger = EvaluationLedger(tmp_path / "ledger.jsonl")
+    stage = stage_for(dataset)
+    register(stage, ledger, REGISTERED_AT)
+
+    def swaps_in_a_full_folder(*_args, **_kwargs):
+        (staged,) = (tmp_path / "reports").iterdir()
+        (staged / "someone_elses.txt").write_text("kept\n")
+        raise RuntimeError("evaluation failed")
+
+    monkeypatch.setattr(holdout_run, "evaluate_holdout", swaps_in_a_full_folder)
+    with pytest.raises(RuntimeError, match="evaluation failed"):
+        run_stage(stage, ledger, tmp_path / "reports" / "out")
+    (staged,) = (tmp_path / "reports").iterdir()
+    assert (staged / "someone_elses.txt").read_text() == "kept\n"
 
 
 def test_a_receipt_that_cannot_be_written_never_hides_the_evaluation_error(

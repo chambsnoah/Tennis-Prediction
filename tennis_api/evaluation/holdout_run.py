@@ -68,7 +68,8 @@ the claim's receipt. The files are:
     the full holdout ``EvaluationReport`` (no match-level prediction).
 ``predictions.json``
     each provider's ``[match_id, probability, outcome]`` rows, the private
-    checkpoint the comparison can be recomputed from.
+    checkpoint the comparison can be recomputed from, together with the
+    pinned dataset (rebuilt from ``R`` and ``M``) for the events it clusters by.
 ``metrics.json``
     per provider: coverage, log loss, Brier score, accuracy, ECE,
     calibration-in-the-large and the reliability curve, with 95% bootstrap
@@ -97,7 +98,6 @@ import json
 import math
 import os
 from pathlib import Path
-import shutil
 import sys
 import tempfile
 from typing import Any, Mapping, Sequence
@@ -133,6 +133,7 @@ from tennis_api.evaluation.metrics import brier_score, log_loss
 from tennis_api.evaluation.registry import (
     EvaluationLedger,
     EvaluationThresholds,
+    HoldoutAccess,
     HoldoutRefused,
     LedgerCorrupted,
     Registration,
@@ -562,7 +563,8 @@ def _require_output(out: Path, ledger: Path, repository: Path) -> Path:
 
 def holdout_predictions(report: EvaluationReport) -> dict[str, dict[str, list[list[Any]]]]:
     """Per fold and provider: ``[match_id, probability, outcome]`` rows, the
-    checkpoint ``comparison.json`` can be recomputed from."""
+    checkpoint ``comparison.json`` can be recomputed from, together with the
+    pinned dataset, which supplies each match's event for the clustering."""
     return {
         fold.fold.name: {
             item.provider: [list(row) for row in item.predictions] for item in fold.providers
@@ -602,6 +604,7 @@ def run(
     _require_unclaimed(ledger, stage.holdout_key)
     out.parent.mkdir(parents=True, exist_ok=True)
     generation = Path(tempfile.mkdtemp(dir=out.parent, prefix=f".{out.name}.", suffix=".run"))
+    claims = _ClaimRecorder(ledger.path, ledger.anchor)
     try:
         report = evaluate_holdout(
             stage.dataset,
@@ -611,12 +614,12 @@ def run(
             code_version=code_version,
             run_at=run_at,
             config=stage.file.config,
-            ledger=ledger,
+            ledger=claims,
             registration=recorded,
             override_reason=None,  # never: a second claim would be contaminated
         )
     except BaseException as error:
-        _after_failed_evaluation(error, generation, ledger, recorded, run_at)
+        _after_failed_evaluation(error, generation, claims.access, recorded, run_at)
         raise
     tip = report.ledger_tip_after_claim
     try:
@@ -665,42 +668,42 @@ def run(
     return summary
 
 
-def _own_claim(
-    ledger: EvaluationLedger, registration: Registration, run_at: datetime
-) -> dict[str, Any] | None:
-    """The claim this run wrote, if any: same registration and claim time."""
-    for entry in reversed(ledger.holdout_claims(registration.holdout_key)):
-        if (
-            entry["registration_digest"] == registration.digest
-            and entry["claimed_at"] == run_at.isoformat()
-        ):
-            return entry
-    return None
+@dataclass
+class _ClaimRecorder(EvaluationLedger):
+    """The ledger as ``evaluate_holdout`` sees it, keeping the claim this
+    invocation itself wrote: its ownership never rests on matching times."""
+
+    access: HoldoutAccess | None = None
+
+    def claim_holdout(
+        self, registration: Registration, at: datetime, override_reason: str | None
+    ) -> HoldoutAccess:
+        self.access = super().claim_holdout(registration, at, override_reason)
+        return self.access
 
 
 def _after_failed_evaluation(
     error: BaseException,
     generation: Path,
-    ledger: EvaluationLedger,
+    access: HoldoutAccess | None,
     registration: Registration,
     run_at: datetime,
 ) -> None:
-    """Remove the empty staging folder if no claim was written; otherwise keep
-    it with ``claim.json`` (the claim's receipt and the error's type) and name
-    it in the error, since the holdout is consumed whatever failed."""
-    try:
-        claim = _own_claim(ledger, registration, run_at)
-    except Exception:  # an unreadable ledger: keep the folder, to be safe
-        error.add_note(f"the holdout staging folder was kept in {generation}")
+    """Remove the empty staging folder if this run wrote no claim; otherwise
+    keep it with ``claim.json`` (the claim's receipt and the error's type) and
+    name it, with the tip, in the error, since the holdout is consumed."""
+    if access is None:
+        try:
+            os.rmdir(generation)  # empty before any claim; never recursive
+        except OSError:
+            pass
         return
-    if claim is None:
-        shutil.rmtree(generation, ignore_errors=True)
-        return
+    tip = access.ledger_tip
     receipt = {
-        "ledger_tip_after_claim": claim["entry_hash"],
-        "claimed_at": claim["claimed_at"],
-        "registration_digest": claim["registration_digest"],
-        "dataset_digest": claim["dataset_digest"],
+        "ledger_tip_after_claim": tip,
+        "claimed_at": run_at.isoformat(),
+        "registration_digest": registration.digest,
+        "dataset_digest": registration.dataset_digest,
         "failure": type(error).__name__,
     }
     try:
@@ -708,10 +711,13 @@ def _after_failed_evaluation(
     except Exception as failure:  # never replace the evaluation's own error
         error.add_note(
             f"the holdout claim's receipt could not be written ({type(failure).__name__}); "
-            f"ledger tip after claim: {claim['entry_hash']}; staging folder {generation}"
+            f"ledger tip after claim: {tip}; staging folder {generation}"
         )
     else:
-        error.add_note(f"the holdout claim's receipt was kept in {generation}")
+        error.add_note(
+            f"the holdout claim's receipt (ledger tip after claim: {tip}) was kept in "
+            f"{generation}"
+        )
 
 
 def receipt(ledger: EvaluationLedger, registration_id: str) -> dict[str, Any]:
