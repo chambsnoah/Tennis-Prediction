@@ -158,9 +158,12 @@ def require_private_staging(out: Path, repository: Path = REPOSITORY) -> None:
 def require_separate_ledger(out: Path, ledger: Path) -> None:
     """Refuse a ledger, or the ``.lock`` file beside it, in ``out`` or holding
     it: the reports would replace one, or publication would fail after the
-    ledger entry was written."""
-    out, ledger = out.resolve(), ledger.resolve()
-    for path in (ledger, ledger.with_name(ledger.name + ".lock")):
+    ledger entry was written. The lock path is named from ``ledger`` as given,
+    as ``EvaluationLedger`` names it, and each path is resolved on its own, so
+    a symlinked ledger or lock is checked where it really writes."""
+    lock = ledger.with_name(ledger.name + ".lock")
+    out, ledger, lock = out.resolve(), ledger.resolve(), lock.resolve()
+    for path in (ledger, lock):
         if path.is_relative_to(out) or out.is_relative_to(path):
             raise PrivateOutputRefused(f"--ledger {ledger} overlaps the report folder {out}")
 

@@ -280,6 +280,22 @@ def test_a_ledger_overlapping_the_reports_is_refused_before_any_write(tmp_path, 
     require_separate_ledger(tmp_path / "out", tmp_path / "out-ledger.jsonl")
 
 
+def test_the_lock_beside_a_symlinked_ledger_is_named_from_the_given_path(tmp_path):
+    # EvaluationLedger(alias) locks alias.jsonl.lock, not the target's lock.
+    (tmp_path / "ledger.jsonl").touch()
+    (tmp_path / "alias.jsonl").symlink_to(tmp_path / "ledger.jsonl")
+    require_separate_ledger(tmp_path / "ledger.jsonl.lock", tmp_path / "alias.jsonl")
+    with pytest.raises(PrivateOutputRefused, match="overlaps the report folder"):
+        require_separate_ledger(tmp_path / "alias.jsonl.lock", tmp_path / "alias.jsonl")
+
+
+def test_a_lock_symlinked_into_the_reports_is_refused(tmp_path):
+    out = tmp_path / "out"
+    (tmp_path / "ledger.jsonl.lock").symlink_to(out / "lock")
+    with pytest.raises(PrivateOutputRefused, match="overlaps the report folder"):
+        require_separate_ledger(out, tmp_path / "ledger.jsonl")
+
+
 def test_the_command_refuses_an_overlapping_ledger_before_reading_the_manifest(
     tmp_path, capsys
 ):
