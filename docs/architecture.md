@@ -452,7 +452,8 @@ baselines, overall Elo with newcomer offsets of -50, -100, -200 and -300
 candidates, each also calibrated (`*_calibrated`). Publication is withheld, so
 every metric goes only to JSON files in `O`, which must lie outside the
 repository or under its ignored `cache/` folder (`PrivateOutputRefused`).
-`O` must not exist yet or be empty. The files are the dataset's counts and
+`O` must not exist yet or be empty, and its parent must be private too
+(`cache/reports`, not `cache` itself), since the run is staged beside it. The files are the dataset's counts and
 quarantine (`dataset_summary.json`, so the ingestion exporter's canonical
 `dataset.json` is never replaced), the full report, tuned Elo
 values with the best-of-5 decision and the newcomer-offset comparison, feature

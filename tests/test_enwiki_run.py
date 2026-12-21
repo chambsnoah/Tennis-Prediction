@@ -19,6 +19,7 @@ from tennis_api.evaluation.enwiki_run import (
     PrivateOutputRefused,
     Renamed,
     require_fresh_output,
+    require_private_staging,
     require_separate_ledger,
     RunPlan,
     default_plan,
@@ -246,6 +247,20 @@ def test_an_interrupted_run_leaves_no_folder_behind(tmp_path, dataset, monkeypat
     with pytest.raises(OSError, match="disk full"):
         _run(dataset, tmp_path / "out")
     assert list(tmp_path.iterdir()) == []
+
+
+def test_the_cache_root_is_refused_since_its_run_would_be_staged_in_the_repository(
+    tmp_path, dataset
+):
+    repository = tmp_path / "repo"
+    (repository / "cache").mkdir(parents=True)
+    with pytest.raises(PrivateOutputRefused, match="staged in the repository"):
+        run(dataset, repository / "cache", policy=POLICY, as_of=RUN_AT.date(),
+            run_at=RUN_AT, code_version="test", plan=_plan(), repository=repository)
+    assert list((repository / "cache").iterdir()) == []
+    assert [path.name for path in repository.iterdir()] == ["cache"]
+    require_private_staging(repository / "cache" / "reports", repository)
+    require_private_staging(tmp_path / "elsewhere" / "reports", repository)
 
 
 @pytest.mark.parametrize("where", ["in", "is", "holds"])

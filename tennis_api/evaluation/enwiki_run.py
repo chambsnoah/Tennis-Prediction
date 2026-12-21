@@ -18,7 +18,8 @@ under its ignored ``cache/`` folder, and standard output carries only digests,
 counts and file names. ``O`` must not exist yet, or be empty: each run is
 written into a fresh folder beside it that is renamed to ``O`` once every file
 is in, so ``run.json`` always describes the files next to it and an
-interrupted run leaves ``O`` as it was. A ``--ledger`` may not lie in ``O`` or
+interrupted run leaves ``O`` as it was. So ``O``'s parent must be private
+too: ``cache/reports``, not ``cache`` itself. A ``--ledger`` may not lie in ``O`` or
 contain it. The files are:
 
 ``dataset_summary.json``
@@ -135,6 +136,20 @@ def require_fresh_output(path: Path) -> None:
         raise PrivateOutputRefused(
             f"{path} already exists and is not an empty folder; choose a new --out"
         )
+
+
+def require_private_staging(out: Path, repository: Path = REPOSITORY) -> None:
+    """Refuse an ``out`` whose run would be staged where it could be committed.
+
+    A run is written into a fresh folder beside ``out`` first, so ``out``'s
+    parent must itself be private: ``cache/reports`` is fine, ``cache`` is not.
+    """
+    try:
+        require_private_output(out.resolve().parent, repository)
+    except PrivateOutputRefused:
+        raise PrivateOutputRefused(
+            f"{out} would be staged in the repository; use a folder below cache/"
+        ) from None
 
 
 def require_separate_ledger(out: Path, ledger: Path) -> None:
@@ -497,6 +512,7 @@ def run(
     metric, so it can be quoted where the reports themselves cannot.
     """
     out = require_private_output(out, repository)
+    require_private_staging(out, repository)
     require_fresh_output(out)
     if ledger is not None:
         require_separate_ledger(out, ledger.path)
@@ -547,9 +563,8 @@ def run(
         }
         _write(generation, "run.json", summary)
         require_fresh_output(out)
-        if out.exists():
-            out.rmdir()
-        # Fails, rather than merge, if another process filled ``out`` meanwhile.
+        # One step: on POSIX ``rename`` replaces an empty ``out`` and fails,
+        # rather than merge, if another process filled it meanwhile.
         os.rename(generation, out)
     except BaseException:
         shutil.rmtree(generation, ignore_errors=True)
@@ -574,6 +589,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         out = require_private_output(args.out)
+        require_private_staging(out)
         require_fresh_output(out)
         ledger_path = None if args.ledger is None else require_private_output(args.ledger)
         if ledger_path is not None:
