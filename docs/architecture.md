@@ -543,9 +543,10 @@ per-match log-loss and Brier difference, its event-clustered standard error
 and 95% interval), `thresholds.json` and `run.json`. Standard output carries
 only digests, counts, names and the ledger tip. A run that fails after its
 claim keeps its staging folder and names it, with the tip, in the error,
-since the holdout cannot be run again; only a failure inside
-`evaluate_holdout` itself, or a run killed outright before the checkpoint,
-loses the evaluation. Its tests use invented data only.
+since the holdout cannot be run again. A failure inside `evaluate_holdout`
+after its claim, or a run killed outright before the checkpoint, loses the
+evaluation, which exists only in memory until it returns; a caught failure
+then keeps the folder with `claim.json`, the claim's receipt. Its tests use invented data only.
 
 **Splits and folds.** `SeasonSplits.from_policy` accepts only the frozen
 partitions: 2000-2022 train, 2023-2024 validation, 2025 holdout, 2026 shadow,

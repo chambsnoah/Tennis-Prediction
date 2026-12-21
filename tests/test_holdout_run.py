@@ -411,6 +411,31 @@ def test_a_failed_evaluation_leaves_no_staging_folder(tmp_path, dataset, monkeyp
     with pytest.raises(RuntimeError, match="evaluation failed"):
         run_stage(stage, ledger, tmp_path / "reports" / "out")
     assert _files(tmp_path / "reports") == []
+    assert ledger.holdout_claims(stage.holdout_key) == []
+
+
+def test_an_evaluation_failing_after_its_claim_keeps_the_claims_receipt(
+    tmp_path, dataset, monkeypatch
+):
+    ledger = EvaluationLedger(tmp_path / "ledger.jsonl")
+    stage = stage_for(dataset)
+    register(stage, ledger, REGISTERED_AT)
+
+    def claims_then_fails(*_args, ledger, registration, run_at, override_reason, **_kwargs):
+        ledger.claim_holdout(registration, run_at, override_reason)
+        raise RuntimeError("evaluation failed after the claim")
+
+    monkeypatch.setattr(holdout_run, "evaluate_holdout", claims_then_fails)
+    with pytest.raises(RuntimeError, match="after the claim") as error:
+        run_stage(stage, ledger, tmp_path / "reports" / "out")
+    (claim,) = ledger.holdout_claims(stage.holdout_key)
+    (kept,) = (tmp_path / "reports").iterdir()
+    assert _files(kept) == ["claim.json"]
+    assert any(str(kept) in note for note in error.value.__notes__)
+    saved = json.loads((kept / "claim.json").read_text())
+    assert saved["ledger_tip_after_claim"] == claim["entry_hash"]
+    assert saved["failure"] == "RuntimeError"
+    assert not _keys(saved) & METRIC_KEYS
 
 
 def test_an_output_below_a_file_is_refused_before_any_claim(tmp_path, dataset):
@@ -597,15 +622,20 @@ def test_the_command_plans_registers_and_runs_once(tmp_path, dataset, monkeypatc
     code, planned = command(*_args("plan", tmp_path))
     assert code == 0 and planned["next"] == "register"
     assert not (tmp_path / "ledger.jsonl").exists()
-    code, registered = command(*_args("register", tmp_path))
-    assert code == 0 and registered["registration_id"] == "invented-holdout"
-    # Another name for the ledger locks the same file: the path is resolved.
+    # Another name for the ledger locks the same file: the path is resolved,
+    # so registering (a stage that takes the lock) through a symlink locks
+    # beside the real ledger.
     (tmp_path / "alias").mkdir()
+    (tmp_path / "ledger.jsonl").touch()
     (tmp_path / "alias" / "ledger.jsonl").symlink_to(tmp_path / "ledger.jsonl")
-    argv = _args("plan", tmp_path)
+    argv = _args("register", tmp_path)
     argv[argv.index("--ledger") + 1] = str(tmp_path / "alias" / "ledger.jsonl")
-    code, aliased = command(*argv)
-    assert code == 0 and aliased["registration_digest"] == registered["registration_digest"]
+    code, registered = command(*argv)
+    assert code == 0 and registered["registration_id"] == "invented-holdout"
+    assert (tmp_path / "ledger.jsonl.lock").exists()
+    assert not (tmp_path / "alias" / "ledger.jsonl.lock").exists()
+    code, planned = command(*_args("plan", tmp_path))
+    assert code == 0 and planned["registration_digest"] == registered["registration_digest"]
     code, ran = command(*_args("run", tmp_path, "--out", str(tmp_path / "reports" / "holdout")))
     assert code == 0
     ledger = EvaluationLedger(tmp_path / "ledger.jsonl", anchor=ran["ledger_tip_after_claim"])
@@ -624,5 +654,4 @@ def test_the_command_plans_registers_and_runs_once(tmp_path, dataset, monkeypatc
         "ledger_tip_after_claim"
     ]
     assert not (tmp_path / "alias" / "ledger.jsonl.lock").exists()
-    assert (tmp_path / "ledger.jsonl.lock").exists()
     assert len(ledger.holdout_claims(ran["holdout_key"])) == 1

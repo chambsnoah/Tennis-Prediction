@@ -59,9 +59,10 @@ exist yet, and the run's staging folder beside ``O`` is made before the claim;
 it is renamed to ``O`` once complete. After the claim the evaluated report and
 its predictions are written there first, then the reports derived from them.
 Because the holdout cannot be run again, a run that fails after its claim
-keeps that folder and names it, with the ledger tip, in the error; only a
-failure inside ``evaluate_holdout`` itself loses the evaluation (its error
-still names the tip). The files are:
+keeps that folder and names it, with the ledger tip, in the error. A failure
+inside ``evaluate_holdout`` after its claim loses the evaluation, which exists
+only in memory until it returns; the folder is then kept with ``claim.json``,
+the claim's receipt. The files are:
 
 ``holdout.json``
     the full holdout ``EvaluationReport`` (no match-level prediction).
@@ -614,10 +615,8 @@ def run(
             registration=recorded,
             override_reason=None,  # never: a second claim would be contaminated
         )
-    except BaseException:
-        # Nothing was staged yet. A failure after the claim carries the
-        # claim's ledger tip in its notes (``evaluate_holdout``).
-        shutil.rmtree(generation, ignore_errors=True)
+    except BaseException as error:
+        _after_failed_evaluation(error, generation, ledger, recorded, run_at)
         raise
     tip = report.ledger_tip_after_claim
     try:
@@ -664,6 +663,53 @@ def run(
         error.add_note(f"the holdout reports were kept in {generation}")
         raise
     return summary
+
+
+def _own_claim(
+    ledger: EvaluationLedger, registration: Registration, run_at: datetime
+) -> dict[str, Any] | None:
+    """The claim this run wrote, if any: same registration and claim time."""
+    for entry in reversed(ledger.holdout_claims(registration.holdout_key)):
+        if (
+            entry["registration_digest"] == registration.digest
+            and entry["claimed_at"] == run_at.isoformat()
+        ):
+            return entry
+    return None
+
+
+def _after_failed_evaluation(
+    error: BaseException,
+    generation: Path,
+    ledger: EvaluationLedger,
+    registration: Registration,
+    run_at: datetime,
+) -> None:
+    """Remove the empty staging folder if no claim was written; otherwise keep
+    it with ``claim.json`` (the claim's receipt and the error's type) and name
+    it in the error, since the holdout is consumed whatever failed."""
+    try:
+        claim = _own_claim(ledger, registration, run_at)
+    except Exception:  # an unreadable ledger: keep the folder, to be safe
+        error.add_note(f"the holdout staging folder was kept in {generation}")
+        return
+    if claim is None:
+        shutil.rmtree(generation, ignore_errors=True)
+        return
+    try:
+        _write(
+            generation,
+            "claim.json",
+            {
+                "ledger_tip_after_claim": claim["entry_hash"],
+                "claimed_at": claim["claimed_at"],
+                "registration_digest": claim["registration_digest"],
+                "dataset_digest": claim["dataset_digest"],
+                "failure": type(error).__name__,
+            },
+        )
+    finally:
+        error.add_note(f"the holdout claim's receipt was kept in {generation}")
 
 
 def receipt(ledger: EvaluationLedger, registration_id: str) -> dict[str, Any]:
