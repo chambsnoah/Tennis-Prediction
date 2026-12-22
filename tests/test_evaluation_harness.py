@@ -11,6 +11,7 @@ from dataclasses import replace
 from datetime import date, datetime, time, timedelta, timezone
 import json
 import math
+import os
 from pathlib import Path
 
 import pytest
@@ -985,3 +986,66 @@ def test_empty_ledger_tip_is_a_valid_anchor(tmp_path):
     assert len(EvaluationLedger(path, anchor=tip).entries()) == 1
     with pytest.raises(LedgerCorrupted):
         EvaluationLedger(path, anchor="f" * 64).entries()
+
+
+@pytest.mark.parametrize("whole", [False, True])
+def test_a_ledger_line_cut_short_is_removed_but_a_whole_one_stays(
+    tmp_path, dataset, policy, monkeypatch, whole
+):
+    ledger = EvaluationLedger(tmp_path / "ledger.jsonl")
+    ledger.register(registration(dataset, policy))
+    before = ledger.path.read_bytes()
+    opened = Path.open
+
+    class FullDisk:
+        def __init__(self, handle):
+            self.handle, self.calls = handle, 0
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            self.handle.close()
+
+        def fileno(self):
+            return self.handle.fileno()
+
+        def write(self, data):
+            self.calls += 1
+            if whole or self.calls > 1:
+                if whole:
+                    self.handle.write(data)
+                raise OSError("no space left")
+            return self.handle.write(data[:10])
+
+    def opening(self, mode="r", *args, **kwargs):
+        handle = opened(self, mode, *args, **kwargs)
+        return FullDisk(handle) if mode == "ab" else handle
+
+    calls = []
+    for name in ("ftruncate", "fsync"):
+        real = getattr(os, name)
+
+        def noting(*args, name=name, real=real):
+            calls.append(name)
+            return real(*args)
+
+        monkeypatch.setattr(os, name, noting)
+    monkeypatch.setattr(Path, "open", opening)
+    with pytest.raises(OSError, match="no space left"):
+        ledger.register(registration(dataset, policy, registration_id="reg-2"))
+    monkeypatch.undo()
+    assert calls == ([] if whole else ["ftruncate", "fsync"])
+    if not whole:  # a failing rollback never hides the append's own error
+
+        def failing(*_args):
+            raise OSError("rollback failed")
+
+        monkeypatch.setattr(os, "fsync", failing)
+        monkeypatch.setattr(Path, "open", opening)
+        with pytest.raises(OSError, match="no space left") as error:
+            ledger.register(registration(dataset, policy, registration_id="reg-2"))
+        monkeypatch.undo()
+        assert "rollback failed" in error.value.__notes__[0]
+    assert len(ledger.entries()) == (2 if whole else 1)
+    assert ledger.path.read_bytes().startswith(before)

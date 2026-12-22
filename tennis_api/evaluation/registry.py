@@ -214,19 +214,43 @@ class EvaluationLedger:
             finally:
                 fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
 
-    def _append(
-        self, entries: list[dict[str, Any]], kind: str, payload: Mapping[str, Any]
+    @staticmethod
+    def _entry(
+        entries: list[dict[str, Any]], kind: str, payload: Mapping[str, Any]
     ) -> dict[str, Any]:
+        """The entry ``_append`` writes after ``entries``, with its hash."""
         body = {
             **payload,
             "schema_version": LEDGER_SCHEMA_VERSION,
             "kind": kind,
             "previous_hash": entries[-1]["entry_hash"] if entries else _GENESIS,
         }
-        entry = {**body, "entry_hash": digest_json(body)}
-        with self.path.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps(entry, sort_keys=True) + "\n")
-            handle.flush()
+        return {**body, "entry_hash": digest_json(body)}
+
+    def _append(
+        self, entries: list[dict[str, Any]], kind: str, payload: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        """Append under the caller's lock; a line cut short is removed again, so
+        a full disk cannot leave a torn line that breaks the whole chain."""
+        entry = self._entry(entries, kind, payload)
+        line = (json.dumps(entry, sort_keys=True) + "\n").encode("utf-8")
+        with self.path.open("ab", buffering=0) as handle:
+            start = os.fstat(handle.fileno()).st_size
+            try:
+                written = 0
+                while written < len(line):
+                    written += handle.write(line[written:])
+            except BaseException as error:
+                try:
+                    if os.fstat(handle.fileno()).st_size < start + len(line):
+                        os.ftruncate(handle.fileno(), start)
+                        os.fsync(handle.fileno())  # the removal must survive a crash too
+                except OSError as failure:  # never replace the append's own error
+                    error.add_note(
+                        f"removing the partial line from {self.path} failed too ({failure}); if the "
+                        f"ledger is now reported corrupted, cut it back to {start} bytes"
+                    )
+                raise
             os.fsync(handle.fileno())
         return entry
 

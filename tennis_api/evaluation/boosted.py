@@ -49,7 +49,7 @@ else:
     _MISSING = None
 
 
-def _require_ml() -> None:
+def require_ml() -> None:
     """Raise an explicit error naming the missing extra; never substitute."""
     if _MISSING is not None:
         raise CandidateUnavailable(
@@ -115,7 +115,7 @@ def _label(depth: int, rounds: int) -> str:
 
 def _matrix(xs: Sequence[Sequence[float]], contexts: Sequence[Sequence[float]]) -> npt.NDArray[np.float32]:
     """Rows ``x + context`` followed by ``-x + context``."""
-    _require_ml()
+    require_ml()
     rows = [(*x, *c) for x, c in zip(xs, contexts)]
     rows += [(*(-value for value in x), *c) for x, c in zip(xs, contexts)]
     width = len(xs[0]) + len(contexts[0]) if xs else 0
@@ -129,7 +129,7 @@ def _antisymmetric(
     contexts: Sequence[Sequence[float]],
     rounds: int,
 ) -> list[float]:
-    _require_ml()
+    require_ml()
     data = xgb.DMatrix(_matrix(xs, contexts), nthread=1)
     raw = booster.predict(data, output_margin=True, iteration_range=(0, rounds))
     count = len(xs)
@@ -165,7 +165,7 @@ class BoostedModel:
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any], widths: tuple[int, int]) -> BoostedModel:
-        _require_ml()
+        require_ml()
         depth, rounds, raw = data.get("depth"), data.get("rounds"), data.get("booster")
         if (
             not isinstance(depth, int)
@@ -215,7 +215,7 @@ class BoostedLearner:
         return {"kind": BOOSTED_MODEL, **self.config.booster_dict()}
 
     def _train(self, train: Sequence[DesignRow], depth: int, rounds: int) -> xgb.Booster:
-        _require_ml()
+        require_ml()
         if not train:
             raise ValueError("cannot fit a model without training rows")
         config = self.config
@@ -284,7 +284,7 @@ class BoostedTreeFactory:
         return digest_json(self.config.to_dict())
 
     def fit(self, window: TrainingWindow) -> CandidateProvider:
-        _require_ml()
+        require_ml()
         config = self.config
         return fit_candidate(
             self.learner,
