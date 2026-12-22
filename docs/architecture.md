@@ -557,7 +557,11 @@ reserve is released just before its space is used, so keep other programs
 from filling the disk during the run: if one does at that moment, or the
 disk itself fails, whatever could not be written is lost. The two checkpoint
 files are written independently, and a ledger line cut short by a full disk
-is removed again, so the ledger stays readable. Every file and folder is synced to disk
+is removed again. If that removal fails too, the append's error carries a note
+with the ledger's length in bytes before the append, and a partial last line
+may remain, which makes every later read fail with `LedgerCorrupted`. Before
+using the ledger again, keep a copy of it, cut it back to that length if it is
+longer, and check the claim with `receipt`. Every file and folder is synced to disk
 before the run reports success, and `register` and `run` refuse, before
 recording anything, a ledger or output below a folder they cannot open to
 sync. A process killed outright may leave a

@@ -29,6 +29,7 @@ from __future__ import annotations
 
 from collections import Counter
 from bisect import insort
+import copy
 from dataclasses import dataclass, field
 from datetime import date, datetime
 import heapq
@@ -1073,8 +1074,9 @@ def evaluate_holdout(
     digest) is refused unless ``override_reason`` is given; it is then recorded
     and the report is marked contaminated, unfit for selection.
 
-    ``checkpoint`` receives the finished report before the run is recorded in
-    the ledger, so a caller can save the only result before anything else can fail.
+    ``checkpoint`` receives its own copy of the finished report before the run is
+    recorded in the ledger, so a caller can save the only result before anything
+    else can fail, and nothing it changes reaches the ledger or the returned report.
     """
     _require_utc(run_at)
     names = sorted(_provider_names(factories))
@@ -1138,7 +1140,7 @@ def _finish_holdout(
         ledger_tip_after_claim=access.ledger_tip,
     )
     if checkpoint is not None:
-        checkpoint(report)
+        checkpoint(copy.deepcopy(report))
     ledger.record_run(
         "holdout_run",
         lineage,

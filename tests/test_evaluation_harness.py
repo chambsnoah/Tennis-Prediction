@@ -613,6 +613,29 @@ def test_unbound_registrations_keep_their_digest_and_are_marked(tmp_path, policy
     assert ledger.entries()[-1]["details"]["candidate_configs_bound"] is False
 
 
+def test_a_checkpoint_cannot_change_what_the_ledger_records(tmp_path, policy, dataset):
+    ledger = EvaluationLedger(tmp_path / "ledger.jsonl")
+    reg = registration(dataset, policy)
+    ledger.register(reg)
+    received = []
+
+    def tamper(report):
+        received.append(copy.deepcopy(report))
+        report.lineage.pop("registration_digest")
+        report.lineage["thresholds"].clear()
+        report.quarantined["invented"] = 1
+        report.folds[0].providers[0].gaps["invented"] = 1
+
+    report = holdout(dataset, policy, ledger, reg, checkpoint=tamper)
+
+    assert received == [report]  # the callback was given the whole, unchanged report
+    entry = ledger.entries()[-1]
+    assert entry["kind"] == "holdout_run"
+    assert entry["lineage"] == received[0].lineage
+    assert entry["lineage"]["registration_digest"] == reg.digest
+    assert entry["details"]["report_digest"] == received[0].digest == report.digest
+
+
 def test_failed_holdout_runs_still_consume_the_holdout(tmp_path, policy, dataset):
     ledger = EvaluationLedger(tmp_path / "ledger.jsonl")
     reg = registration(dataset, policy, candidates=("ranking_baseline", "spy"))
