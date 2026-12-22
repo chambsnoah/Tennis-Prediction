@@ -102,6 +102,7 @@ import argparse
 from collections import Counter
 from dataclasses import dataclass, field, fields
 from datetime import date, datetime, timezone
+import importlib
 import json
 import math
 import os
@@ -111,6 +112,7 @@ import tempfile
 import uuid
 from typing import Any, Mapping, Sequence
 
+from tennis_api.evaluation.candidates import CandidateUnavailable
 from tennis_api.evaluation.data import (
     DataGateBlocked,
     EvaluationDataset,
@@ -154,7 +156,11 @@ BOOSTED_NAMES = frozenset({"boosted_tree", "boosted_calibrated", "blend", "blend
 """Candidates that need the ``ml`` extra (XGBoost)."""
 _Z95 = 1.959963984540054
 _REPORT_BYTES = 16 << 20
-"""Space reserved for the reports besides the prediction rows."""
+"""Space reserved for the reports besides the prediction rows and reliability bins."""
+_BIN_BYTES = 512
+"""Space reserved for one reliability bin of one metric summary."""
+_SUMMARIES = 64
+"""More metric summaries than a provider has, its event levels not counted."""
 _LEDGER_BYTES = 1 << 20
 """Space reserved beside the ledger for each of the claim and run entries."""
 
@@ -274,9 +280,18 @@ def default_catalog(names: Sequence[str] = ()) -> dict[str, ProviderFactory]:
     """The development runner's providers by name, with default settings.
 
     The boosted-tree candidates are included only when ``names`` asks for one,
-    so a registration without them runs without the ``ml`` extra.
+    so a registration without them runs without the ``ml`` extra. One that
+    asks for them without the extra is refused here: they would otherwise fail
+    only when fitted, after the claim.
     """
-    plan = default_plan(boosted=bool(BOOSTED_NAMES & set(names)))
+    boosted = bool(BOOSTED_NAMES & set(names))
+    if boosted:
+        module: Any = importlib.import_module("tennis_api.evaluation.boosted")
+        try:
+            module.require_ml()
+        except CandidateUnavailable as error:
+            raise HoldoutStageRefused(str(error)) from error
+    plan = default_plan(boosted=boosted)
     return {getattr(factory, "name"): factory for factory in plan.factories()}
 
 
@@ -445,11 +460,9 @@ def register(stage: HoldoutStage, ledger: EvaluationLedger, at: datetime) -> dic
             f"({recorded.digest}); registrations are immutable"
         )
     registration = stage.registration(at)
-    created = _missing(ledger.path.parent)
     ledger.register(registration)
-    # A new ledger's name, and its new folders', must survive a crash too.
-    for folder in (ledger.path.parent, *(folder.parent for folder in created)):
-        _sync(folder)
+    # A new ledger's name, and its folders', must survive a crash too.
+    _sync_path(ledger.path.parent)
     return {
         "stage": "register",
         **stage.describe(),
@@ -618,7 +631,6 @@ def run(
         )
     _require_match(stage, recorded)
     _require_unclaimed(ledger, stage.holdout_key)
-    created = _missing(out.parent)
     out.parent.mkdir(parents=True, exist_ok=True)
     generation = Path(tempfile.mkdtemp(dir=out.parent, prefix=f".{out.name}.", suffix=".run"))
     reserve = generation / ".reserve"
@@ -637,8 +649,8 @@ def run(
 
     try:
         # Also proves, before the claim, that these folders can be synced.
-        for folder in (ledger.path.parent, out.parent, *(folder.parent for folder in created)):
-            _sync(folder)
+        _sync_path(ledger.path.parent)
+        _sync_path(out.parent)
         for path in ledger_reserves.values():
             _reserve(path, _LEDGER_BYTES)
         _reserve(reserve, _checkpoint_size(stage))
@@ -778,32 +790,32 @@ def _after_failed_evaluation(
 
 
 def _checkpoint_size(stage: HoldoutStage) -> int:
-    """A generous bound on the checkpoint's bytes, from the holdout's matches."""
+    """A generous bound on the checkpoint's bytes, from the holdout's matches
+    and the registered number of reliability bins."""
     first, last = stage.splits.holdout
     events = {
-        event.event_id for event in stage.dataset.events if first <= event.start_date.year <= last
+        event.event_id: event.level
+        for event in stage.dataset.events
+        if first <= event.start_date.year <= last
     }
     rows = sum(
         len(str(match.match_id)) + 128
         for match in stage.dataset.matches
         if match.event_id in events
     )
-    return rows * len(stage.factories) + _REPORT_BYTES
+    summaries = _SUMMARIES + len(set(events.values()))
+    bins = summaries * stage.file.config.reliability_bins * _BIN_BYTES
+    return (rows + bins) * len(stage.factories) + _REPORT_BYTES
 
 
 def _reserve(path: Path, size: int) -> None:
-    """Write and sync ``size`` bytes, so a full disk fails before the claim."""
-    block = bytes(1 << 20)
+    """Write and sync ``size`` bytes, so a full disk fails before the claim.
+    They are random: storage may give zeros less space than they stand for."""
     with path.open("wb") as stream:
-        for start in range(0, size, len(block)):
-            stream.write(block[: size - start])
+        for start in range(0, size, 1 << 20):
+            stream.write(os.urandom(min(1 << 20, size - start)))
         stream.flush()
         os.fsync(stream.fileno())
-
-
-def _missing(folder: Path) -> list[Path]:
-    """``folder`` and its parents that do not exist yet."""
-    return [path for path in (folder, *folder.parents) if not path.exists()]
 
 
 def _sync(path: Path) -> None:
@@ -813,6 +825,21 @@ def _sync(path: Path) -> None:
         os.fsync(handle)
     finally:
         os.close(handle)
+
+
+def _sync_path(folder: Path) -> None:
+    """Sync ``folder`` and its ancestors up to the filesystem's root, whoever
+    made them: another process may have created one without syncing it yet."""
+    folder = folder.resolve()
+    _sync(folder)
+    device = folder.stat().st_dev
+    for ancestor in folder.parents:
+        if ancestor.stat().st_dev != device:
+            return
+        try:
+            _sync(ancestor)
+        except PermissionError:  # a folder this user cannot list, so did not make
+            continue
 
 
 def _save(folder: Path, name: str, payload: Any) -> str:

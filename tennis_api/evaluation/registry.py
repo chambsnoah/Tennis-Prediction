@@ -243,6 +243,7 @@ class EvaluationLedger:
             except BaseException:
                 if os.fstat(handle.fileno()).st_size < start + len(line):
                     os.ftruncate(handle.fileno(), start)
+                    os.fsync(handle.fileno())  # the removal must survive a crash too
                 raise
             os.fsync(handle.fileno())
         return entry

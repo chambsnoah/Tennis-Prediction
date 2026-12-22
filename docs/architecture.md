@@ -560,7 +560,8 @@ files are written independently, and a ledger line cut short by a full disk
 is removed again, so the ledger stays readable. Every file and folder is synced to disk
 before the run reports success. A process killed outright may leave a
 `.reserve` file beside the ledger or in the staging folder; it holds only
-zeros and can be deleted. Its tests use invented data only.
+random bytes and can be deleted. A registration naming a boosted candidate is
+refused by every stage but `receipt` when the `ml` extra is not installed. Its tests use invented data only.
 
 **Splits and folds.** `SeasonSplits.from_policy` accepts only the frozen
 partitions: 2000-2022 train, 2023-2024 validation, 2025 holdout, 2026 shadow,

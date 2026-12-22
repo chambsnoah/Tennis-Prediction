@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+import zlib
 
 import pytest
 
@@ -602,9 +603,40 @@ def test_registering_syncs_a_new_ledgers_folders(tmp_path, dataset, monkeypatch)
         holdout_run, "_sync", lambda path: synced.append((path, ledger.path.exists()))
     )
     register(stage_for(dataset), ledger, REGISTERED_AT)
-    assert synced == [
-        (tmp_path / "new" / "private", True), (tmp_path / "new", True), (tmp_path, True)
+    assert synced[:4] == [
+        (tmp_path / "new" / "private", True), (tmp_path / "new", True), (tmp_path, True),
+        (tmp_path.parent, True),
     ]
+
+
+def test_folders_another_process_made_are_synced_before_the_claim(tmp_path, dataset, monkeypatch):
+    ledger = EvaluationLedger(tmp_path / "ledgers" / "private" / "ledger.jsonl")
+    out = tmp_path / "shared" / "reports" / "out"
+    out.parent.mkdir(parents=True)  # already visible, perhaps not yet durable
+    stage = stage_for(dataset)
+    register(stage, ledger, REGISTERED_AT)
+    synced = []
+
+    def noting(path):
+        synced.append(path)
+        if path == tmp_path / "shared":
+            assert not ledger.holdout_claims(stage.holdout_key)
+
+    monkeypatch.setattr(holdout_run, "_sync", noting)
+    run_stage(stage, ledger, out)
+    assert {tmp_path, tmp_path / "shared", tmp_path / "ledgers"} <= set(synced)
+
+
+def test_an_ancestor_that_cannot_be_listed_does_not_stop_the_run(tmp_path, monkeypatch):
+    def failing(path):
+        if path != tmp_path / "own":
+            raise PermissionError(path)
+
+    (tmp_path / "own").mkdir()
+    monkeypatch.setattr(holdout_run, "_sync", failing)
+    holdout_run._sync_path(tmp_path / "own")
+    with pytest.raises(PermissionError):
+        holdout_run._sync_path(tmp_path)
 
 
 def test_every_report_is_synced_before_success(tmp_path, dataset, monkeypatch):
@@ -653,6 +685,39 @@ def test_the_reserved_space_covers_the_checkpoint(outcome):
         holdout_run._checkpoint_size(stage) - holdout_run._REPORT_BYTES
     )
     assert written < holdout_run._checkpoint_size(stage)
+
+
+def test_the_reserved_space_grows_with_the_registered_reliability_bins(tmp_path, dataset):
+    ledger = EvaluationLedger(tmp_path / "ledger.jsonl")
+    config = {"bootstrap_replicates": 0, "reliability_bins": 500}
+    stage = stage_for(dataset, evaluation_config=config)
+    register(stage, ledger, REGISTERED_AT)
+    run_stage(stage, ledger, tmp_path / "out")
+    report = json.loads((tmp_path / "out" / "holdout.json").read_text())
+    (fold,) = report["folds"]
+    for provider in fold["providers"]:
+        summaries = [provider["overall"]]
+        summaries += [item for group in provider["cohorts"].values() for item in group.values()]
+        assert len(summaries) <= holdout_run._SUMMARIES
+    size = (tmp_path / "out" / "holdout.json").stat().st_size
+    # The bins fit their own share, without the fixed allowance.
+    assert size < holdout_run._checkpoint_size(stage) - holdout_run._REPORT_BYTES
+
+
+def test_a_reserve_is_not_compressible(tmp_path):
+    holdout_run._reserve(tmp_path / "r", (1 << 20) + 5)
+    content = (tmp_path / "r").read_bytes()
+    assert len(content) == (1 << 20) + 5
+    assert len(zlib.compress(content)) >= len(content)
+
+
+@pytest.mark.parametrize("name", sorted(holdout_run.BOOSTED_NAMES))
+def test_a_boosted_candidate_without_the_ml_extra_is_refused_up_front(monkeypatch, name):
+    boosted = pytest.importorskip("tennis_api.evaluation.boosted")
+    monkeypatch.setattr(boosted, "_MISSING", ImportError("simulated missing xgboost"))
+    with pytest.raises(HoldoutStageRefused, match="ml extra"):
+        holdout_run.default_catalog(["elo", name])
+    assert "elo" in holdout_run.default_catalog(["elo"])
 
 
 @pytest.mark.parametrize("lost, saved", [

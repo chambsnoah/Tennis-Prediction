@@ -11,6 +11,7 @@ from dataclasses import replace
 from datetime import date, datetime, time, timedelta, timezone
 import json
 import math
+import os
 from pathlib import Path
 
 import pytest
@@ -1021,9 +1022,19 @@ def test_a_ledger_line_cut_short_is_removed_but_a_whole_one_stays(
         handle = opened(self, mode, *args, **kwargs)
         return FullDisk(handle) if mode == "ab" else handle
 
+    calls = []
+    for name in ("ftruncate", "fsync"):
+        real = getattr(os, name)
+
+        def noting(*args, name=name, real=real):
+            calls.append(name)
+            return real(*args)
+
+        monkeypatch.setattr(os, name, noting)
     monkeypatch.setattr(Path, "open", opening)
     with pytest.raises(OSError, match="no space left"):
         ledger.register(registration(dataset, policy, registration_id="reg-2"))
     monkeypatch.undo()
+    assert calls == ([] if whole else ["ftruncate", "fsync"])
     assert len(ledger.entries()) == (2 if whole else 1)
     assert ledger.path.read_bytes().startswith(before)
