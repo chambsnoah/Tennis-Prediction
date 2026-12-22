@@ -559,9 +559,14 @@ disk itself fails, whatever could not be written is lost. The two checkpoint
 files are written independently, and a ledger line cut short by a full disk
 is removed again. If that removal fails too, the append's error carries a note
 with the ledger's length in bytes before the append, and a partial last line
-may remain, which makes every later read fail with `LedgerCorrupted`. Before
-using the ledger again, keep a copy of it, cut it back to that length if it is
-longer, and check the claim with `receipt`. Every file and folder is synced to disk
+may remain, which makes every later read fail with `LedgerCorrupted`. To
+recover, stop everything that writes to the ledger and run `receipt` first. If
+it can read the ledger, change nothing: a file longer than the noted length is
+then not damaged, and cutting it could erase a valid claim. Cut it back to that
+length only if the ledger is reported corrupted and everything past that length
+is a single unfinished entry. Keep a private copy first, then run `receipt`
+again with the latest tip saved outside the ledger as `--anchor`. In any other
+case leave the ledger as it is and do not run the holdout. Every file and folder is synced to disk
 before the run reports success, and `register` and `run` refuse, before
 recording anything, a ledger or output below a folder they cannot open to
 sync. A process killed outright may leave a
