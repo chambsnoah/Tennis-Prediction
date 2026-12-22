@@ -549,10 +549,16 @@ after its claim, or a run killed outright before the checkpoint, loses the
 evaluation, which exists only in memory until it returns; a caught failure
 then keeps the folder with `claim.json`, the claim's receipt
 (`claim_confirmed: false` if the ledger write itself failed part-way, so the
-claim must be checked with `receipt`). Space for the checkpoint is reserved
-before the claim, so a full disk refuses the run without consuming the
-holdout. The two checkpoint files are written independently; if the disk
-itself fails at that moment, whatever it could not write is lost. Its tests use invented data only.
+claim must be checked with `receipt`). Space for the checkpoint, and
+beside the ledger for the run's own ledger entries, is reserved before the
+claim, so a full disk refuses the run without consuming the holdout. Each
+reserve is released just before its space is used, so keep other programs
+from filling the disk during the run: if one does at that moment, or the
+disk itself fails, whatever could not be written is lost. The two checkpoint
+files are written independently. Every file and folder is synced to disk
+before the run reports success. A process killed outright may leave a
+`.reserve` file beside the ledger or in the staging folder; it holds only
+zeros and can be deleted. Its tests use invented data only.
 
 **Splits and folds.** `SeasonSplits.from_policy` accepts only the frozen
 partitions: 2000-2022 train, 2023-2024 validation, 2025 holdout, 2026 shadow,

@@ -502,20 +502,104 @@ def test_a_claim_written_but_not_acknowledged_keeps_its_receipt(tmp_path, datase
     assert claim["entry_hash"] in notes and str(kept) in notes and "may have been" in notes
 
 
-def test_a_full_disk_refuses_the_run_before_any_claim(tmp_path, dataset, monkeypatch):
+@pytest.mark.parametrize("fits", [0, 1])  # the ledger's reserve, then the checkpoint's
+def test_a_full_disk_refuses_the_run_before_any_claim(tmp_path, dataset, monkeypatch, fits):
     ledger = EvaluationLedger(tmp_path / "ledger.jsonl")
     stage = stage_for(dataset)
     register(stage, ledger, REGISTERED_AT)
 
+    reserved = []
+
     def full(path, size):
         path.write_bytes(b"partial")
-        raise OSError("no space left")
+        reserved.append(path)
+        if len(reserved) > fits:
+            raise OSError("no space left")
 
     monkeypatch.setattr(holdout_run, "_reserve", full)
     with pytest.raises(OSError, match="no space left"):
         run_stage(stage, ledger, tmp_path / "reports" / "out")
     assert ledger.holdout_claims(stage.holdout_key) == []
     assert _files(tmp_path / "reports") == []
+    assert len(reserved) == fits + 1 and not any(path.exists() for path in reserved)
+
+
+def test_the_ledger_entries_get_their_reserved_space_and_the_checkpoint_keeps_its_own(
+    tmp_path, dataset, monkeypatch
+):
+    ledger = EvaluationLedger(tmp_path / "private" / "ledger.jsonl")
+    stage = stage_for(dataset)
+    register(stage, ledger, REGISTERED_AT)
+    before = ledger.path.stat().st_size
+    reserved = {}
+    reserve, append = holdout_run._reserve, EvaluationLedger._append
+    seen = []
+
+    def noting(path, size):
+        reserve(path, size)
+        assert path.stat().st_size == size
+        reserved["ledger" if path.parent == ledger.path.parent else "checkpoint"] = path
+
+    def watching(self, entries, kind, payload):
+        seen.append((kind, reserved["ledger"].exists(), reserved["checkpoint"].exists()))
+        return append(self, entries, kind, payload)
+
+    monkeypatch.setattr(holdout_run, "_reserve", noting)
+    monkeypatch.setattr(EvaluationLedger, "_append", watching)
+    run_stage(stage, ledger, tmp_path / "reports" / "out")
+    assert seen == [("holdout_claim", False, True), ("holdout_run", False, True)]
+    assert ledger.path.stat().st_size - before < holdout_run._LEDGER_BYTES
+    assert not any(path.exists() for path in reserved.values())
+    assert not list(tmp_path.rglob("*.reserve"))
+
+
+def test_a_ledger_reserve_that_cannot_be_released_claims_nothing(tmp_path, dataset, monkeypatch):
+    ledger = EvaluationLedger(tmp_path / "ledger.jsonl")
+    stage = stage_for(dataset)
+    register(stage, ledger, REGISTERED_AT)
+    monkeypatch.setattr(holdout_run, "_reserve", lambda path, size: None)
+    with pytest.raises(FileNotFoundError):
+        run_stage(stage, ledger, tmp_path / "reports" / "out")
+    assert ledger.holdout_claims(stage.holdout_key) == []
+    assert _files(tmp_path / "reports") == []
+
+
+def test_every_report_is_synced_before_success(tmp_path, dataset, monkeypatch):
+    ledger = EvaluationLedger(tmp_path / "ledger.jsonl")
+    stage = stage_for(dataset)
+    register(stage, ledger, REGISTERED_AT)
+    out = tmp_path / "new" / "reports" / "out"
+    sync, synced = holdout_run._sync, []
+
+    def noting(path):
+        sync(path)
+        synced.append((path, out.exists()))
+
+    monkeypatch.setattr(holdout_run, "_sync", noting)
+    run_stage(stage, ledger, out)
+    files = {path.name for path, _ in synced if path.parent.name.endswith(".run")}
+    assert files == set(_files(out))
+    assert {(tmp_path, False), (tmp_path / "new", False)} <= set(synced)
+    assert synced[-1] == (out.parent, True)
+
+
+def test_a_failed_sync_after_publishing_names_the_published_folder(tmp_path, dataset, monkeypatch):
+    ledger = EvaluationLedger(tmp_path / "ledger.jsonl")
+    stage = stage_for(dataset)
+    register(stage, ledger, REGISTERED_AT)
+    out = tmp_path / "reports" / "out"
+    sync = holdout_run._sync
+
+    def failing(path):
+        if out.exists():
+            raise OSError("sync failed")
+        sync(path)
+
+    monkeypatch.setattr(holdout_run, "_sync", failing)
+    with pytest.raises(OSError, match="sync failed") as error:
+        run_stage(stage, ledger, out)
+    assert any(str(out) in note for note in error.value.__notes__)
+    assert "holdout.json" in _files(out)
 
 
 def test_the_reserved_space_covers_the_checkpoint(outcome):

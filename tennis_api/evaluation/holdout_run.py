@@ -60,10 +60,12 @@ it is renamed to ``O`` once complete. After the claim the evaluated report and
 its predictions are written there first, then the reports derived from them.
 Because the holdout cannot be run again, a run that fails after its claim
 keeps that folder and names it, with the ledger tip, in the error. Space for
-the checkpoint is reserved there before the claim, so a full disk refuses the
-run instead of losing its result; the two checkpoint files are written
-independently, but if the disk itself fails then, what it could not write is
-lost. A failure
+the checkpoint is reserved there before the claim, and space for the ledger's
+own entries beside the ledger, so a full disk refuses the run instead of
+losing its result. Each reserve is released just before its space is used, so
+another program filling the disk at that moment, or the disk itself failing,
+can still lose what was not written; the two checkpoint files are written
+independently. Every file and folder is synced before success is reported. A failure
 inside ``evaluate_holdout`` after its claim loses the evaluation, which exists
 only in memory until it returns; the folder is then kept with ``claim.json``,
 the claim's receipt. The files are:
@@ -150,6 +152,8 @@ BOOSTED_NAMES = frozenset({"boosted_tree", "boosted_calibrated", "blend", "blend
 _Z95 = 1.959963984540054
 _REPORT_BYTES = 16 << 20
 """Space reserved for the reports besides the prediction rows."""
+_LEDGER_BYTES = 1 << 20
+"""Space reserved beside the ledger for the claim and run entries."""
 
 
 class HoldoutStageRefused(ValueError):
@@ -607,11 +611,17 @@ def run(
         )
     _require_match(stage, recorded)
     _require_unclaimed(ledger, stage.holdout_key)
+    created = [folder for folder in (out.parent, *out.parent.parents) if not folder.exists()]
     out.parent.mkdir(parents=True, exist_ok=True)
     generation = Path(tempfile.mkdtemp(dir=out.parent, prefix=f".{out.name}.", suffix=".run"))
-    claims = _ClaimRecorder(ledger.path, ledger.anchor)
     reserve = generation / ".reserve"
+    ledger_reserve = ledger.path.with_name(f".{ledger.path.name}{generation.name}.reserve")
+    claims = _ClaimRecorder(ledger.path, ledger.anchor, reserve=ledger_reserve)
     try:
+        # Also proves, before the claim, that these folders can be synced.
+        for folder in (out.parent, *(folder.parent for folder in created)):
+            _sync(folder)
+        _reserve(ledger_reserve, _LEDGER_BYTES)
         _reserve(reserve, _checkpoint_size(stage))
         report = evaluate_holdout(
             stage.dataset,
@@ -626,10 +636,12 @@ def run(
             override_reason=None,  # never: a second claim would be contaminated
         )
     except BaseException as error:
+        _release(ledger_reserve)
         _release(reserve)
         _after_failed_evaluation(error, generation, claims, recorded, run_at)
         raise
     tip = report.ledger_tip_after_claim
+    kept = generation
     try:
         # The checkpoint first, into the space reserved for it: everything
         # else is derived from these two files.
@@ -643,7 +655,7 @@ def run(
                 "results": [item.to_dict() for item in report.thresholds],
             },
         }
-        digests |= {name: _write(generation, name, payload) for name, payload in derived.items()}
+        digests |= {name: _save(generation, name, payload) for name, payload in derived.items()}
         summary = {
             "stage": "run",
             "registration_id": recorded.registration_id,
@@ -662,13 +674,15 @@ def run(
             "ledger_tip_after_claim": tip,
             "files": dict(sorted(digests.items())),
         }
-        _write(generation, "run.json", summary)
+        _save(generation, "run.json", summary)
         require_fresh_output(out)
         os.rename(generation, out)
+        kept = out
+        _sync(out.parent)
     except BaseException as error:
         # The holdout is consumed: keep whatever was written, never delete it.
         error.add_note(f"holdout claim recorded; ledger tip after claim: {tip}")
-        error.add_note(f"the holdout reports were kept in {generation}")
+        error.add_note(f"the holdout reports were kept in {kept}")
         raise
     return summary
 
@@ -680,8 +694,12 @@ class _ClaimRecorder(EvaluationLedger):
     ``claim_tip`` is set just before the claim is appended, under the ledger's lock
     and after every refusal, so a refused run never has one. ``confirmed`` is
     set once the append returned; an error in between (a failed ``fsync``, an
-    interrupt) leaves a claim that may be in the ledger."""
+    interrupt) leaves a claim that may be in the ledger.
 
+    ``reserve`` holds space for this run's ledger entries. It is removed just
+    before the claim is appended; if it cannot be, nothing is claimed."""
+
+    reserve: Path | None = None
     claim_tip: str | None = None
     confirmed: bool = False
 
@@ -690,6 +708,8 @@ class _ClaimRecorder(EvaluationLedger):
     ) -> dict[str, Any]:
         if kind != "holdout_claim":
             return super()._append(entries, kind, payload)
+        if self.reserve is not None:
+            self.reserve.unlink()
         self.claim_tip = self._entry(entries, kind, payload)["entry_hash"]
         entry = super()._append(entries, kind, payload)
         self.confirmed = True
@@ -725,7 +745,7 @@ def _after_failed_evaluation(
         "failure": type(error).__name__,
     }
     try:
-        _write(generation, "claim.json", receipt)
+        _save(generation, "claim.json", receipt)
     except Exception as failure:  # never replace the evaluation's own error
         error.add_note(
             f"the holdout claim's receipt could not be written ({type(failure).__name__}); "
@@ -762,6 +782,23 @@ def _reserve(path: Path, size: int) -> None:
         os.fsync(stream.fileno())
 
 
+def _sync(path: Path) -> None:
+    """Flush a file, or a folder's entries, to disk."""
+    handle = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(handle)
+    finally:
+        os.close(handle)
+
+
+def _save(folder: Path, name: str, payload: Any) -> str:
+    """``_write``, then sync the file and its folder."""
+    digest = _write(folder, name, payload)
+    _sync(folder / name)
+    _sync(folder)
+    return digest
+
+
 def _release(reserve: Path) -> None:
     try:
         reserve.unlink(missing_ok=True)
@@ -778,7 +815,7 @@ def _checkpoint(generation: Path, report: EvaluationReport) -> dict[str, str]:
         ("predictions.json", lambda: holdout_predictions(report)),
     ):
         try:
-            digests[name] = _write(generation, name, build_payload())
+            digests[name] = _save(generation, name, build_payload())
         except Exception as error:
             failure = failure or error
     if failure is not None:
