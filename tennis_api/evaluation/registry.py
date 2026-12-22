@@ -231,9 +231,12 @@ class EvaluationLedger:
         self, entries: list[dict[str, Any]], kind: str, payload: Mapping[str, Any]
     ) -> dict[str, Any]:
         """Append under the caller's lock; a line cut short is removed again, so
-        a full disk cannot leave a torn line that breaks the whole chain."""
+        a full disk cannot leave a torn line that breaks the whole chain. A valid
+        last entry missing only its newline is kept, and ended before this one."""
         entry = self._entry(entries, kind, payload)
         line = (json.dumps(entry, sort_keys=True) + "\n").encode("utf-8")
+        if entries and not self.path.read_bytes().endswith(b"\n"):
+            line = b"\n" + line
         with self.path.open("ab", buffering=0) as handle:
             start = os.fstat(handle.fileno()).st_size
             try:

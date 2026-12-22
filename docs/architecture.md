@@ -562,7 +562,8 @@ with the ledger's length in bytes before the append, and a partial last line
 may remain, which makes every later read fail with `LedgerCorrupted`. To
 recover, stop everything that writes to the ledger and run `receipt` first. If
 it can read the ledger, change nothing: a file longer than the noted length is
-then not damaged, and cutting it could erase a valid claim. Cut it back to that
+then not damaged, and cutting it could erase a valid claim. An entry missing
+only its final newline is such a case; the next append adds it. Cut it back to that
 length only if the ledger is reported corrupted and everything past that length
 is a single unfinished entry. Keep a private copy first, then run `receipt`
 again with the latest tip saved outside the ledger as `--anchor`. In any other
