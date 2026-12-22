@@ -503,7 +503,7 @@ def test_a_claim_written_but_not_acknowledged_keeps_its_receipt(tmp_path, datase
     assert claim["entry_hash"] in notes and str(kept) in notes and "may have been" in notes
 
 
-@pytest.mark.parametrize("fits", [0, 1, 2])  # the ledger's two reserves, then the checkpoint's
+@pytest.mark.parametrize("fits", [0, 1, 2, 3])  # the ledger's two reserves, then the checkpoint's two
 def test_a_full_disk_refuses_the_run_before_any_claim(tmp_path, dataset, monkeypatch, fits):
     ledger = EvaluationLedger(tmp_path / "ledger.jsonl")
     stage = stage_for(dataset)
@@ -532,7 +532,7 @@ def test_the_ledger_entries_get_their_reserved_space_and_the_checkpoint_keeps_it
     stage = stage_for(dataset)
     register(stage, ledger, REGISTERED_AT)
     before = ledger.path.stat().st_size
-    reserved = {"ledger": []}
+    reserved = {"ledger": [], "checkpoint": []}
     reserve, append = holdout_run._reserve, EvaluationLedger._append
     seen, sizes = [], []
 
@@ -542,20 +542,32 @@ def test_the_ledger_entries_get_their_reserved_space_and_the_checkpoint_keeps_it
         if path.parent == ledger.path.parent:
             reserved["ledger"].append(path)
         else:
-            reserved["checkpoint"] = path
+            reserved["checkpoint"].append(path)
 
     def watching(self, entries, kind, payload):
         held = sum(path.exists() for path in reserved["ledger"])
-        saved = (reserved["checkpoint"].parent / "holdout.json").exists()
-        seen.append((kind, held, reserved["checkpoint"].exists(), saved))
+        kept = sum(path.exists() for path in reserved["checkpoint"])
+        saved = (reserved["checkpoint"][0].parent / "predictions.json").exists()
+        seen.append((kind, held, kept, saved))
         sizes.append(ledger.path.stat().st_size)
         return append(self, entries, kind, payload)
 
+    write = holdout_run._write
+
+    def writing(folder, name, payload):
+        # The predictions keep their own space and file entry while the report is written.
+        if name == "holdout.json":
+            assert [path.name for path in reserved["checkpoint"] if path.exists()] == [
+                ".predictions.json.reserve"
+            ]
+        return write(folder, name, payload)
+
+    monkeypatch.setattr(holdout_run, "_write", writing)
     monkeypatch.setattr(holdout_run, "_reserve", noting)
     monkeypatch.setattr(EvaluationLedger, "_append", watching)
     run_stage(stage, ledger, tmp_path / "reports" / "out")
     # The claim uses one reserve; the run's entry comes after the checkpoint.
-    assert seen == [("holdout_claim", 1, True, False), ("holdout_run", 0, False, True)]
+    assert seen == [("holdout_claim", 1, 2, False), ("holdout_run", 0, 0, True)]
     assert sizes[0] == before
     assert ledger.path.stat().st_size - before < holdout_run._LEDGER_BYTES
     assert not list(tmp_path.rglob("*.reserve"))
@@ -603,10 +615,10 @@ def test_registering_syncs_a_new_ledgers_folders(tmp_path, dataset, monkeypatch)
         holdout_run, "_sync", lambda path: synced.append((path, ledger.path.exists()))
     )
     register(stage_for(dataset), ledger, REGISTERED_AT)
-    assert synced[:4] == [
-        (tmp_path / "new" / "private", True), (tmp_path / "new", True), (tmp_path, True),
-        (tmp_path.parent, True),
+    assert synced[:3] == [
+        (tmp_path / "new" / "private", False), (tmp_path / "new", False), (tmp_path, False)
     ]
+    assert synced[-1] == (tmp_path / "new" / "private", True)
 
 
 def test_folders_another_process_made_are_synced_before_the_claim(tmp_path, dataset, monkeypatch):
@@ -627,16 +639,27 @@ def test_folders_another_process_made_are_synced_before_the_claim(tmp_path, data
     assert {tmp_path, tmp_path / "shared", tmp_path / "ledgers"} <= set(synced)
 
 
-def test_an_ancestor_that_cannot_be_listed_does_not_stop_the_run(tmp_path, monkeypatch):
+def test_a_folder_that_cannot_be_synced_is_refused_before_anything_is_recorded(
+    tmp_path, dataset, monkeypatch
+):
+    ledger = EvaluationLedger(tmp_path / "private" / "ledger.jsonl")
+    stage = stage_for(dataset)
+
     def failing(path):
-        if path != tmp_path / "own":
+        if path == blocked:
             raise PermissionError(path)
 
-    (tmp_path / "own").mkdir()
     monkeypatch.setattr(holdout_run, "_sync", failing)
-    holdout_run._sync_path(tmp_path / "own")
-    with pytest.raises(PermissionError):
-        holdout_run._sync_path(tmp_path)
+    blocked = tmp_path
+    with pytest.raises(HoldoutStageRefused, match="cannot be opened to sync"):
+        register(stage, ledger, REGISTERED_AT)
+    assert not ledger.path.exists()
+    blocked = None
+    register(stage, ledger, REGISTERED_AT)
+    blocked = tmp_path / "drop"
+    with pytest.raises(HoldoutStageRefused, match="cannot be opened to sync"):
+        run_stage(stage, ledger, blocked / "new" / "out")
+    assert ledger.holdout_claims(stage.holdout_key) == []
 
 
 def test_every_report_is_synced_before_success(tmp_path, dataset, monkeypatch):
@@ -680,11 +703,13 @@ def test_a_failed_sync_after_publishing_names_the_published_folder(tmp_path, dat
 def test_the_reserved_space_covers_the_checkpoint(outcome):
     root, _, stage, _ = outcome
     out = root / "reports" / "holdout"
-    written = sum((out / name).stat().st_size for name in ("holdout.json", "predictions.json"))
+    sizes = holdout_run._checkpoint_sizes(stage)
+    assert set(sizes) == {"holdout.json", "predictions.json"}
+    assert all((out / name).stat().st_size < size for name, size in sizes.items())
+    # The rows fit their own share, without the fixed allowance.
     assert (out / "predictions.json").stat().st_size < (
-        holdout_run._checkpoint_size(stage) - holdout_run._REPORT_BYTES
+        sizes["predictions.json"] - holdout_run._PREDICTIONS_BYTES
     )
-    assert written < holdout_run._checkpoint_size(stage)
 
 
 def test_the_reserved_space_grows_with_the_registered_reliability_bins(tmp_path, dataset):
@@ -701,7 +726,8 @@ def test_the_reserved_space_grows_with_the_registered_reliability_bins(tmp_path,
         assert len(summaries) <= holdout_run._SUMMARIES
     size = (tmp_path / "out" / "holdout.json").stat().st_size
     # The bins fit their own share, without the fixed allowance.
-    assert size < holdout_run._checkpoint_size(stage) - holdout_run._REPORT_BYTES
+    reserved = holdout_run._checkpoint_sizes(stage)["holdout.json"]
+    assert size < reserved - holdout_run._REPORT_BYTES
 
 
 def test_a_reserve_is_not_compressible(tmp_path):

@@ -550,7 +550,7 @@ and the checkpoint loses the evaluation, which exists only in memory until
 then. A caught failure inside `evaluate_holdout` after its claim keeps the
 folder with `claim.json`, the claim's receipt, beside whatever was saved
 (`claim_confirmed: false` if the ledger write itself failed part-way, so the
-claim must be checked with `receipt`). Space for the checkpoint, and
+claim must be checked with `receipt`). Space for each checkpoint file, and
 beside the ledger for each of the run's two ledger entries, is reserved before the
 claim, so a full disk refuses the run without consuming the holdout. Each
 reserve is released just before its space is used, so keep other programs
@@ -558,7 +558,9 @@ from filling the disk during the run: if one does at that moment, or the
 disk itself fails, whatever could not be written is lost. The two checkpoint
 files are written independently, and a ledger line cut short by a full disk
 is removed again, so the ledger stays readable. Every file and folder is synced to disk
-before the run reports success. A process killed outright may leave a
+before the run reports success, and `register` and `run` refuse, before
+recording anything, a ledger or output below a folder they cannot open to
+sync. A process killed outright may leave a
 `.reserve` file beside the ledger or in the staging folder; it holds only
 random bytes and can be deleted. A registration naming a boosted candidate is
 refused by every stage but `receipt` when the `ml` extra is not installed. Its tests use invented data only.

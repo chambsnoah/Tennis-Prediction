@@ -156,7 +156,9 @@ BOOSTED_NAMES = frozenset({"boosted_tree", "boosted_calibrated", "blend", "blend
 """Candidates that need the ``ml`` extra (XGBoost)."""
 _Z95 = 1.959963984540054
 _REPORT_BYTES = 16 << 20
-"""Space reserved for the reports besides the prediction rows and reliability bins."""
+"""Space reserved for the report besides its reliability bins."""
+_PREDICTIONS_BYTES = 1 << 20
+"""Space reserved for the predictions file besides its rows."""
 _BIN_BYTES = 512
 """Space reserved for one reliability bin of one metric summary."""
 _SUMMARIES = 64
@@ -460,9 +462,11 @@ def register(stage: HoldoutStage, ledger: EvaluationLedger, at: datetime) -> dic
             f"({recorded.digest}); registrations are immutable"
         )
     registration = stage.registration(at)
-    ledger.register(registration)
     # A new ledger's name, and its folders', must survive a crash too.
+    ledger.path.parent.mkdir(parents=True, exist_ok=True)
     _sync_path(ledger.path.parent)
+    ledger.register(registration)
+    _sync(ledger.path.parent)
     return {
         "stage": "register",
         **stage.describe(),
@@ -633,7 +637,7 @@ def run(
     _require_unclaimed(ledger, stage.holdout_key)
     out.parent.mkdir(parents=True, exist_ok=True)
     generation = Path(tempfile.mkdtemp(dir=out.parent, prefix=f".{out.name}.", suffix=".run"))
-    reserve = generation / ".reserve"
+    reserves = {name: generation / f".{name}.reserve" for name in _checkpoint_sizes(stage)}
     ledger_reserves = {
         kind: ledger.path.with_name(f".{uuid.uuid4().hex}.reserve")
         for kind in ("holdout_claim", "holdout_run")
@@ -644,8 +648,7 @@ def run(
     def save(report: EvaluationReport) -> None:
         # The only result, into the space reserved for it, before the ledger
         # records the run: everything else is derived from these two files.
-        _release(reserve)
-        digests.update(_checkpoint(generation, report))
+        digests.update(_checkpoint(generation, report, reserves))
 
     try:
         # Also proves, before the claim, that these folders can be synced.
@@ -653,7 +656,8 @@ def run(
         _sync_path(out.parent)
         for path in ledger_reserves.values():
             _reserve(path, _LEDGER_BYTES)
-        _reserve(reserve, _checkpoint_size(stage))
+        for name, size in _checkpoint_sizes(stage).items():
+            _reserve(reserves[name], size)
         report = evaluate_holdout(
             stage.dataset,
             stage.factories,
@@ -668,7 +672,7 @@ def run(
             checkpoint=save,
         )
     except BaseException as error:
-        for path in (*ledger_reserves.values(), reserve):
+        for path in (*ledger_reserves.values(), *reserves.values()):
             _release(path)
         _after_failed_evaluation(error, generation, claims, recorded, run_at)
         raise
@@ -789,8 +793,8 @@ def _after_failed_evaluation(
         )
 
 
-def _checkpoint_size(stage: HoldoutStage) -> int:
-    """A generous bound on the checkpoint's bytes, from the holdout's matches
+def _checkpoint_sizes(stage: HoldoutStage) -> dict[str, int]:
+    """A generous bound on each checkpoint file's bytes, from the holdout's matches
     and the registered number of reliability bins."""
     first, last = stage.splits.holdout
     events = {
@@ -805,7 +809,10 @@ def _checkpoint_size(stage: HoldoutStage) -> int:
     )
     summaries = _SUMMARIES + len(set(events.values()))
     bins = summaries * stage.file.config.reliability_bins * _BIN_BYTES
-    return (rows + bins) * len(stage.factories) + _REPORT_BYTES
+    return {
+        "holdout.json": bins * len(stage.factories) + _REPORT_BYTES,
+        "predictions.json": rows * len(stage.factories) + _PREDICTIONS_BYTES,
+    }
 
 
 def _reserve(path: Path, size: int) -> None:
@@ -829,17 +836,19 @@ def _sync(path: Path) -> None:
 
 def _sync_path(folder: Path) -> None:
     """Sync ``folder`` and its ancestors up to the filesystem's root, whoever
-    made them: another process may have created one without syncing it yet."""
+    made them: another process may have created one without syncing it yet.
+    One that cannot be synced is refused, before anything is recorded."""
     folder = folder.resolve()
-    _sync(folder)
     device = folder.stat().st_dev
-    for ancestor in folder.parents:
-        if ancestor.stat().st_dev != device:
+    for path in (folder, *folder.parents):
+        if path.stat().st_dev != device:
             return
         try:
-            _sync(ancestor)
-        except PermissionError:  # a folder this user cannot list, so did not make
-            continue
+            _sync(path)
+        except PermissionError:
+            raise HoldoutStageRefused(
+                f"{path} cannot be opened to sync it to disk; use folders you can read"
+            ) from None
 
 
 def _save(folder: Path, name: str, payload: Any) -> str:
@@ -857,14 +866,18 @@ def _release(reserve: Path) -> None:
         pass
 
 
-def _checkpoint(generation: Path, report: EvaluationReport) -> dict[str, str]:
-    """Write the report and its predictions, each even if the other fails."""
+def _checkpoint(
+    generation: Path, report: EvaluationReport, reserves: Mapping[str, Path]
+) -> dict[str, str]:
+    """Write the report and its predictions, each into its own reserved space
+    and file entry, and each even if the other fails."""
     digests: dict[str, str] = {}
     failure: Exception | None = None
     for name, build_payload in (
         ("holdout.json", report.to_dict),
         ("predictions.json", lambda: holdout_predictions(report)),
     ):
+        _release(reserves[name])
         try:
             digests[name] = _save(generation, name, build_payload())
         except Exception as error:

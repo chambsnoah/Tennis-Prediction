@@ -1036,5 +1036,16 @@ def test_a_ledger_line_cut_short_is_removed_but_a_whole_one_stays(
         ledger.register(registration(dataset, policy, registration_id="reg-2"))
     monkeypatch.undo()
     assert calls == ([] if whole else ["ftruncate", "fsync"])
+    if not whole:  # a failing rollback never hides the append's own error
+
+        def failing(*_args):
+            raise OSError("rollback failed")
+
+        monkeypatch.setattr(os, "fsync", failing)
+        monkeypatch.setattr(Path, "open", opening)
+        with pytest.raises(OSError, match="no space left") as error:
+            ledger.register(registration(dataset, policy, registration_id="reg-2"))
+        monkeypatch.undo()
+        assert "rollback failed" in error.value.__notes__[0]
     assert len(ledger.entries()) == (2 if whole else 1)
     assert ledger.path.read_bytes().startswith(before)

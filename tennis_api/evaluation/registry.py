@@ -240,10 +240,16 @@ class EvaluationLedger:
                 written = 0
                 while written < len(line):
                     written += handle.write(line[written:])
-            except BaseException:
-                if os.fstat(handle.fileno()).st_size < start + len(line):
-                    os.ftruncate(handle.fileno(), start)
-                    os.fsync(handle.fileno())  # the removal must survive a crash too
+            except BaseException as error:
+                try:
+                    if os.fstat(handle.fileno()).st_size < start + len(line):
+                        os.ftruncate(handle.fileno(), start)
+                        os.fsync(handle.fileno())  # the removal must survive a crash too
+                except OSError as failure:  # never replace the append's own error
+                    error.add_note(
+                        f"removing the partial line from {self.path} failed too ({failure}); if the "
+                        f"ledger is now reported corrupted, cut it back to {start} bytes"
+                    )
                 raise
             os.fsync(handle.fileno())
         return entry
