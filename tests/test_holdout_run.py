@@ -502,7 +502,7 @@ def test_a_claim_written_but_not_acknowledged_keeps_its_receipt(tmp_path, datase
     assert claim["entry_hash"] in notes and str(kept) in notes and "may have been" in notes
 
 
-@pytest.mark.parametrize("fits", [0, 1])  # the ledger's reserve, then the checkpoint's
+@pytest.mark.parametrize("fits", [0, 1, 2])  # the ledger's two reserves, then the checkpoint's
 def test_a_full_disk_refuses_the_run_before_any_claim(tmp_path, dataset, monkeypatch, fits):
     ledger = EvaluationLedger(tmp_path / "ledger.jsonl")
     stage = stage_for(dataset)
@@ -531,25 +531,32 @@ def test_the_ledger_entries_get_their_reserved_space_and_the_checkpoint_keeps_it
     stage = stage_for(dataset)
     register(stage, ledger, REGISTERED_AT)
     before = ledger.path.stat().st_size
-    reserved = {}
+    reserved = {"ledger": []}
     reserve, append = holdout_run._reserve, EvaluationLedger._append
-    seen = []
+    seen, sizes = [], []
 
     def noting(path, size):
         reserve(path, size)
         assert path.stat().st_size == size
-        reserved["ledger" if path.parent == ledger.path.parent else "checkpoint"] = path
+        if path.parent == ledger.path.parent:
+            reserved["ledger"].append(path)
+        else:
+            reserved["checkpoint"] = path
 
     def watching(self, entries, kind, payload):
-        seen.append((kind, reserved["ledger"].exists(), reserved["checkpoint"].exists()))
+        held = sum(path.exists() for path in reserved["ledger"])
+        saved = (reserved["checkpoint"].parent / "holdout.json").exists()
+        seen.append((kind, held, reserved["checkpoint"].exists(), saved))
+        sizes.append(ledger.path.stat().st_size)
         return append(self, entries, kind, payload)
 
     monkeypatch.setattr(holdout_run, "_reserve", noting)
     monkeypatch.setattr(EvaluationLedger, "_append", watching)
     run_stage(stage, ledger, tmp_path / "reports" / "out")
-    assert seen == [("holdout_claim", False, True), ("holdout_run", False, True)]
+    # The claim uses one reserve; the run's entry comes after the checkpoint.
+    assert seen == [("holdout_claim", 1, True, False), ("holdout_run", 0, False, True)]
+    assert sizes[0] == before
     assert ledger.path.stat().st_size - before < holdout_run._LEDGER_BYTES
-    assert not any(path.exists() for path in reserved.values())
     assert not list(tmp_path.rglob("*.reserve"))
 
 
@@ -562,6 +569,42 @@ def test_a_ledger_reserve_that_cannot_be_released_claims_nothing(tmp_path, datas
         run_stage(stage, ledger, tmp_path / "reports" / "out")
     assert ledger.holdout_claims(stage.holdout_key) == []
     assert _files(tmp_path / "reports") == []
+
+
+def test_a_failed_run_entry_does_not_lose_the_saved_result(tmp_path, dataset, monkeypatch):
+    ledger = EvaluationLedger(tmp_path / "ledger.jsonl")
+    stage = stage_for(dataset)
+    register(stage, ledger, REGISTERED_AT)
+
+    def failing(*_args, **_kwargs):
+        raise OSError("ledger disk full")
+
+    monkeypatch.setattr(EvaluationLedger, "record_run", failing)
+    with pytest.raises(OSError, match="ledger disk full"):
+        run_stage(stage, ledger, tmp_path / "reports" / "out")
+    (kept,) = (tmp_path / "reports").iterdir()
+    assert _files(kept) == ["claim.json", "holdout.json", "predictions.json"]
+    assert not list(tmp_path.rglob("*.reserve"))
+
+
+def test_a_long_output_name_still_fits_the_ledgers_reserve(tmp_path, dataset):
+    ledger = EvaluationLedger(tmp_path / "ledger.jsonl")
+    stage = stage_for(dataset)
+    register(stage, ledger, REGISTERED_AT)
+    run_stage(stage, ledger, tmp_path / "reports" / ("o" * 230))
+    assert len(ledger.holdout_claims(stage.holdout_key)) == 1
+
+
+def test_registering_syncs_a_new_ledgers_folders(tmp_path, dataset, monkeypatch):
+    ledger = EvaluationLedger(tmp_path / "new" / "private" / "ledger.jsonl")
+    synced = []
+    monkeypatch.setattr(
+        holdout_run, "_sync", lambda path: synced.append((path, ledger.path.exists()))
+    )
+    register(stage_for(dataset), ledger, REGISTERED_AT)
+    assert synced == [
+        (tmp_path / "new" / "private", True), (tmp_path / "new", True), (tmp_path, True)
+    ]
 
 
 def test_every_report_is_synced_before_success(tmp_path, dataset, monkeypatch):
@@ -632,7 +675,7 @@ def test_one_failed_checkpoint_file_does_not_lose_the_other(
     with pytest.raises(OSError, match="write failed"):
         run_stage(stage, ledger, tmp_path / "reports" / "out")
     (kept,) = (tmp_path / "reports").iterdir()
-    assert _files(kept) == [saved]
+    assert _files(kept) == sorted(["claim.json", saved])
 
 
 def test_a_receipt_that_cannot_be_written_never_hides_the_evaluation_error(

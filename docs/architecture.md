@@ -536,7 +536,8 @@ and the staging folder is made before the claim too. After the claim the
 evaluated report (`holdout.json`, without match-level predictions) and its
 predictions (`predictions.json`, the private checkpoint the comparison can be
 recomputed from, with the pinned dataset rebuilt from `R` and `M` for each
-match's event) are written first, then `metrics.json` (coverage, log loss, Brier score, ECE,
+match's event) are written first, before the ledger records the run, then
+`metrics.json` (coverage, log loss, Brier score, ECE,
 calibration-in-the-large and the reliability curve per provider, with 95%
 bootstrap intervals over whole events), `comparison.json` (each provider
 against each registered baseline on the matches both predicted, with the mean
@@ -544,18 +545,19 @@ per-match log-loss and Brier difference, its event-clustered standard error
 and 95% interval), `thresholds.json` and `run.json`. Standard output carries
 only digests, counts, names and the ledger tip. A run that fails after its
 claim keeps its staging folder and names it, with the tip, in the error,
-since the holdout cannot be run again. A failure inside `evaluate_holdout`
-after its claim, or a run killed outright before the checkpoint, loses the
-evaluation, which exists only in memory until it returns; a caught failure
-then keeps the folder with `claim.json`, the claim's receipt
+since the holdout cannot be run again. A failure or a kill between the claim
+and the checkpoint loses the evaluation, which exists only in memory until
+then. A caught failure inside `evaluate_holdout` after its claim keeps the
+folder with `claim.json`, the claim's receipt, beside whatever was saved
 (`claim_confirmed: false` if the ledger write itself failed part-way, so the
 claim must be checked with `receipt`). Space for the checkpoint, and
-beside the ledger for the run's own ledger entries, is reserved before the
+beside the ledger for each of the run's two ledger entries, is reserved before the
 claim, so a full disk refuses the run without consuming the holdout. Each
 reserve is released just before its space is used, so keep other programs
 from filling the disk during the run: if one does at that moment, or the
 disk itself fails, whatever could not be written is lost. The two checkpoint
-files are written independently. Every file and folder is synced to disk
+files are written independently, and a ledger line cut short by a full disk
+is removed again, so the ledger stays readable. Every file and folder is synced to disk
 before the run reports success. A process killed outright may leave a
 `.reserve` file beside the ledger or in the staging folder; it holds only
 zeros and can be deleted. Its tests use invented data only.

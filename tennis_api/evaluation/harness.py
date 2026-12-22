@@ -1061,6 +1061,7 @@ def evaluate_holdout(
     ledger: EvaluationLedger,
     registration: Registration,
     override_reason: str | None = None,
+    checkpoint: Callable[[EvaluationReport], None] | None = None,
 ) -> EvaluationReport:
     """Evaluate the registered candidates once on the frozen holdout season.
 
@@ -1071,6 +1072,9 @@ def evaluate_holdout(
     ``candidate_configs_bound: false``. A repeated run on the same holdout (even with a changed dataset
     digest) is refused unless ``override_reason`` is given; it is then recorded
     and the report is marked contaminated, unfit for selection.
+
+    ``checkpoint`` receives the finished report before the run is recorded in
+    the ledger, so a caller can save the only result before anything else can fail.
     """
     _require_utc(run_at)
     names = sorted(_provider_names(factories))
@@ -1095,7 +1099,7 @@ def evaluate_holdout(
     try:
         return _finish_holdout(
             dataset, factories, splits, config, code_version, run_at, ledger,
-            registration, names, dataset_digest, access,
+            registration, names, dataset_digest, access, checkpoint,
         )
     except Exception as exc:
         # The claim stands whatever failed after it; surface its anchor.
@@ -1115,6 +1119,7 @@ def _finish_holdout(
     names: Sequence[str],
     dataset_digest: str,
     access: HoldoutAccess,
+    checkpoint: Callable[[EvaluationReport], None] | None,
 ) -> EvaluationReport:
     data = prepare(dataset, splits)
     folds = (holdout_fold(splits),)
@@ -1132,6 +1137,8 @@ def _finish_holdout(
         holdout_contaminated=access.contaminated,
         ledger_tip_after_claim=access.ledger_tip,
     )
+    if checkpoint is not None:
+        checkpoint(report)
     ledger.record_run(
         "holdout_run",
         lineage,

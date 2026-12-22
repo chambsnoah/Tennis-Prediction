@@ -230,10 +230,20 @@ class EvaluationLedger:
     def _append(
         self, entries: list[dict[str, Any]], kind: str, payload: Mapping[str, Any]
     ) -> dict[str, Any]:
+        """Append under the caller's lock; a line cut short is removed again, so
+        a full disk cannot leave a torn line that breaks the whole chain."""
         entry = self._entry(entries, kind, payload)
-        with self.path.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps(entry, sort_keys=True) + "\n")
-            handle.flush()
+        line = (json.dumps(entry, sort_keys=True) + "\n").encode("utf-8")
+        with self.path.open("ab", buffering=0) as handle:
+            start = os.fstat(handle.fileno()).st_size
+            try:
+                written = 0
+                while written < len(line):
+                    written += handle.write(line[written:])
+            except BaseException:
+                if os.fstat(handle.fileno()).st_size < start + len(line):
+                    os.ftruncate(handle.fileno(), start)
+                raise
             os.fsync(handle.fileno())
         return entry
 
