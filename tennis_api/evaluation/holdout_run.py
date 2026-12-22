@@ -59,7 +59,11 @@ exist yet, and the run's staging folder beside ``O`` is made before the claim;
 it is renamed to ``O`` once complete. After the claim the evaluated report and
 its predictions are written there first, then the reports derived from them.
 Because the holdout cannot be run again, a run that fails after its claim
-keeps that folder and names it, with the ledger tip, in the error. A failure
+keeps that folder and names it, with the ledger tip, in the error. Space for
+the checkpoint is reserved there before the claim, so a full disk refuses the
+run instead of losing its result; the two checkpoint files are written
+independently, but if the disk itself fails then, what it could not write is
+lost. A failure
 inside ``evaluate_holdout`` after its claim loses the evaluation, which exists
 only in memory until it returns; the folder is then kept with ``claim.json``,
 the claim's receipt. The files are:
@@ -133,7 +137,6 @@ from tennis_api.evaluation.metrics import brier_score, log_loss
 from tennis_api.evaluation.registry import (
     EvaluationLedger,
     EvaluationThresholds,
-    HoldoutAccess,
     HoldoutRefused,
     LedgerCorrupted,
     Registration,
@@ -145,6 +148,8 @@ REGISTRATION_SCHEMA_VERSION = 1
 BOOSTED_NAMES = frozenset({"boosted_tree", "boosted_calibrated", "blend", "blend_calibrated"})
 """Candidates that need the ``ml`` extra (XGBoost)."""
 _Z95 = 1.959963984540054
+_REPORT_BYTES = 16 << 20
+"""Space reserved for the reports besides the prediction rows."""
 
 
 class HoldoutStageRefused(ValueError):
@@ -605,7 +610,9 @@ def run(
     out.parent.mkdir(parents=True, exist_ok=True)
     generation = Path(tempfile.mkdtemp(dir=out.parent, prefix=f".{out.name}.", suffix=".run"))
     claims = _ClaimRecorder(ledger.path, ledger.anchor)
+    reserve = generation / ".reserve"
     try:
+        _reserve(reserve, _checkpoint_size(stage))
         report = evaluate_holdout(
             stage.dataset,
             stage.factories,
@@ -619,17 +626,15 @@ def run(
             override_reason=None,  # never: a second claim would be contaminated
         )
     except BaseException as error:
-        _after_failed_evaluation(error, generation, claims.access, recorded, run_at)
+        _release(reserve)
+        _after_failed_evaluation(error, generation, claims, recorded, run_at)
         raise
     tip = report.ledger_tip_after_claim
     try:
-        # The checkpoint first: everything else is derived from these two.
-        digests = {
-            "holdout.json": _write(generation, "holdout.json", report.to_dict()),
-            "predictions.json": _write(
-                generation, "predictions.json", holdout_predictions(report)
-            ),
-        }
+        # The checkpoint first, into the space reserved for it: everything
+        # else is derived from these two files.
+        _release(reserve)
+        digests = _checkpoint(generation, report)
         derived = {
             "metrics.json": holdout_metrics(report),
             "comparison.json": holdout_comparison(report, stage.dataset, baselines(stage.file)),
@@ -670,37 +675,50 @@ def run(
 
 @dataclass
 class _ClaimRecorder(EvaluationLedger):
-    """The ledger as ``evaluate_holdout`` sees it, keeping the claim this
-    invocation itself wrote: its ownership never rests on matching times."""
+    """The ledger as ``evaluate_holdout`` sees it, noting this run's own claim.
 
-    access: HoldoutAccess | None = None
+    ``claim_tip`` is set just before the claim is appended, under the ledger's lock
+    and after every refusal, so a refused run never has one. ``confirmed`` is
+    set once the append returned; an error in between (a failed ``fsync``, an
+    interrupt) leaves a claim that may be in the ledger."""
 
-    def claim_holdout(
-        self, registration: Registration, at: datetime, override_reason: str | None
-    ) -> HoldoutAccess:
-        self.access = super().claim_holdout(registration, at, override_reason)
-        return self.access
+    claim_tip: str | None = None
+    confirmed: bool = False
+
+    def _append(
+        self, entries: list[dict[str, Any]], kind: str, payload: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        if kind != "holdout_claim":
+            return super()._append(entries, kind, payload)
+        self.claim_tip = self._entry(entries, kind, payload)["entry_hash"]
+        entry = super()._append(entries, kind, payload)
+        self.confirmed = True
+        return entry
 
 
 def _after_failed_evaluation(
     error: BaseException,
     generation: Path,
-    access: HoldoutAccess | None,
+    claim: _ClaimRecorder,
     registration: Registration,
     run_at: datetime,
 ) -> None:
-    """Remove the empty staging folder if this run wrote no claim; otherwise
-    keep it with ``claim.json`` (the claim's receipt and the error's type) and
-    name it, with the tip, in the error, since the holdout is consumed."""
-    if access is None:
+    """Remove the empty staging folder if this run attempted no claim;
+    otherwise keep it with ``claim.json`` (the claim's receipt and the error's
+    type) and name it, with the tip, in the error."""
+    if claim.claim_tip is None:
         try:
             os.rmdir(generation)  # empty before any claim; never recursive
         except OSError:
             pass
         return
-    tip = access.ledger_tip
+    if not claim.confirmed:
+        error.add_note(
+            "the holdout claim may have been recorded; check it with the receipt stage"
+        )
     receipt = {
-        "ledger_tip_after_claim": tip,
+        "ledger_tip_after_claim": claim.claim_tip,
+        "claim_confirmed": claim.confirmed,
         "claimed_at": run_at.isoformat(),
         "registration_digest": registration.digest,
         "dataset_digest": registration.dataset_digest,
@@ -711,13 +729,61 @@ def _after_failed_evaluation(
     except Exception as failure:  # never replace the evaluation's own error
         error.add_note(
             f"the holdout claim's receipt could not be written ({type(failure).__name__}); "
-            f"ledger tip after claim: {tip}; staging folder {generation}"
+            f"ledger tip after claim: {claim.claim_tip}; staging folder {generation}"
         )
     else:
         error.add_note(
-            f"the holdout claim's receipt (ledger tip after claim: {tip}) was kept in "
+            f"the holdout claim's receipt (ledger tip after claim: {claim.claim_tip}) was kept in "
             f"{generation}"
         )
+
+
+def _checkpoint_size(stage: HoldoutStage) -> int:
+    """A generous bound on the checkpoint's bytes, from the holdout's matches."""
+    first, last = stage.splits.holdout
+    events = {
+        event.event_id for event in stage.dataset.events if first <= event.start_date.year <= last
+    }
+    rows = sum(
+        len(str(match.match_id)) + 128
+        for match in stage.dataset.matches
+        if match.event_id in events
+    )
+    return rows * len(stage.factories) + _REPORT_BYTES
+
+
+def _reserve(path: Path, size: int) -> None:
+    """Write and sync ``size`` bytes, so a full disk fails before the claim."""
+    block = bytes(1 << 20)
+    with path.open("wb") as stream:
+        for start in range(0, size, len(block)):
+            stream.write(block[: size - start])
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
+def _release(reserve: Path) -> None:
+    try:
+        reserve.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _checkpoint(generation: Path, report: EvaluationReport) -> dict[str, str]:
+    """Write the report and its predictions, each even if the other fails."""
+    digests: dict[str, str] = {}
+    failure: Exception | None = None
+    for name, build_payload in (
+        ("holdout.json", report.to_dict),
+        ("predictions.json", lambda: holdout_predictions(report)),
+    ):
+        try:
+            digests[name] = _write(generation, name, build_payload())
+        except Exception as error:
+            failure = failure or error
+    if failure is not None:
+        raise failure
+    return digests
 
 
 def receipt(ledger: EvaluationLedger, registration_id: str) -> dict[str, Any]:

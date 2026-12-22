@@ -436,7 +436,7 @@ def test_an_evaluation_failing_after_its_claim_keeps_the_claims_receipt(
     saved = json.loads((kept / "claim.json").read_text())
     assert saved["ledger_tip_after_claim"] == claim["entry_hash"]
     assert saved["claimed_at"] == claim["claimed_at"]
-    assert saved["failure"] == "RuntimeError"
+    assert saved["failure"] == "RuntimeError" and saved["claim_confirmed"] is True
     assert not _keys(saved) & METRIC_KEYS
 
 
@@ -477,6 +477,78 @@ def test_only_an_empty_staging_folder_is_removed(tmp_path, dataset, monkeypatch)
         run_stage(stage, ledger, tmp_path / "reports" / "out")
     (staged,) = (tmp_path / "reports").iterdir()
     assert (staged / "someone_elses.txt").read_text() == "kept\n"
+
+
+def test_a_claim_written_but_not_acknowledged_keeps_its_receipt(tmp_path, dataset, monkeypatch):
+    ledger = EvaluationLedger(tmp_path / "ledger.jsonl")
+    stage = stage_for(dataset)
+    register(stage, ledger, REGISTERED_AT)
+    append = EvaluationLedger._append
+
+    def fails_after_writing(self, entries, kind, payload):
+        append(self, entries, kind, payload)
+        raise OSError("fsync failed")
+
+    monkeypatch.setattr(EvaluationLedger, "_append", fails_after_writing)
+    with pytest.raises(OSError, match="fsync failed") as error:
+        run_stage(stage, ledger, tmp_path / "reports" / "out")
+    (claim,) = ledger.holdout_claims(stage.holdout_key)
+    (kept,) = (tmp_path / "reports").iterdir()
+    assert _files(kept) == ["claim.json"]
+    saved = json.loads((kept / "claim.json").read_text())
+    assert saved["ledger_tip_after_claim"] == claim["entry_hash"]
+    assert saved["claim_confirmed"] is False
+    notes = "\n".join(error.value.__notes__)
+    assert claim["entry_hash"] in notes and str(kept) in notes and "may have been" in notes
+
+
+def test_a_full_disk_refuses_the_run_before_any_claim(tmp_path, dataset, monkeypatch):
+    ledger = EvaluationLedger(tmp_path / "ledger.jsonl")
+    stage = stage_for(dataset)
+    register(stage, ledger, REGISTERED_AT)
+
+    def full(path, size):
+        path.write_bytes(b"partial")
+        raise OSError("no space left")
+
+    monkeypatch.setattr(holdout_run, "_reserve", full)
+    with pytest.raises(OSError, match="no space left"):
+        run_stage(stage, ledger, tmp_path / "reports" / "out")
+    assert ledger.holdout_claims(stage.holdout_key) == []
+    assert _files(tmp_path / "reports") == []
+
+
+def test_the_reserved_space_covers_the_checkpoint(outcome):
+    root, _, stage, _ = outcome
+    out = root / "reports" / "holdout"
+    written = sum((out / name).stat().st_size for name in ("holdout.json", "predictions.json"))
+    assert (out / "predictions.json").stat().st_size < (
+        holdout_run._checkpoint_size(stage) - holdout_run._REPORT_BYTES
+    )
+    assert written < holdout_run._checkpoint_size(stage)
+
+
+@pytest.mark.parametrize("lost, saved", [
+    ("holdout.json", "predictions.json"), ("predictions.json", "holdout.json"),
+])
+def test_one_failed_checkpoint_file_does_not_lose_the_other(
+    tmp_path, dataset, monkeypatch, lost, saved
+):
+    ledger = EvaluationLedger(tmp_path / "ledger.jsonl")
+    stage = stage_for(dataset)
+    register(stage, ledger, REGISTERED_AT)
+    write = holdout_run._write
+
+    def failing(folder, name, payload):
+        if name == lost:
+            raise OSError("write failed")
+        return write(folder, name, payload)
+
+    monkeypatch.setattr(holdout_run, "_write", failing)
+    with pytest.raises(OSError, match="write failed"):
+        run_stage(stage, ledger, tmp_path / "reports" / "out")
+    (kept,) = (tmp_path / "reports").iterdir()
+    assert _files(kept) == [saved]
 
 
 def test_a_receipt_that_cannot_be_written_never_hides_the_evaluation_error(

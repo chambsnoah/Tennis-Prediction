@@ -214,16 +214,23 @@ class EvaluationLedger:
             finally:
                 fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
 
-    def _append(
-        self, entries: list[dict[str, Any]], kind: str, payload: Mapping[str, Any]
+    @staticmethod
+    def _entry(
+        entries: list[dict[str, Any]], kind: str, payload: Mapping[str, Any]
     ) -> dict[str, Any]:
+        """The entry ``_append`` writes after ``entries``, with its hash."""
         body = {
             **payload,
             "schema_version": LEDGER_SCHEMA_VERSION,
             "kind": kind,
             "previous_hash": entries[-1]["entry_hash"] if entries else _GENESIS,
         }
-        entry = {**body, "entry_hash": digest_json(body)}
+        return {**body, "entry_hash": digest_json(body)}
+
+    def _append(
+        self, entries: list[dict[str, Any]], kind: str, payload: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        entry = self._entry(entries, kind, payload)
         with self.path.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(entry, sort_keys=True) + "\n")
             handle.flush()

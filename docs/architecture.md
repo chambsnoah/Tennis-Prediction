@@ -547,7 +547,12 @@ claim keeps its staging folder and names it, with the tip, in the error,
 since the holdout cannot be run again. A failure inside `evaluate_holdout`
 after its claim, or a run killed outright before the checkpoint, loses the
 evaluation, which exists only in memory until it returns; a caught failure
-then keeps the folder with `claim.json`, the claim's receipt. Its tests use invented data only.
+then keeps the folder with `claim.json`, the claim's receipt
+(`claim_confirmed: false` if the ledger write itself failed part-way, so the
+claim must be checked with `receipt`). Space for the checkpoint is reserved
+before the claim, so a full disk refuses the run without consuming the
+holdout. The two checkpoint files are written independently; if the disk
+itself fails at that moment, whatever it could not write is lost. Its tests use invented data only.
 
 **Splits and folds.** `SeasonSplits.from_policy` accepts only the frozen
 partitions: 2000-2022 train, 2023-2024 validation, 2025 holdout, 2026 shadow,
