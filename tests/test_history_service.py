@@ -25,7 +25,7 @@ from test_dashboard import (  # noqa: F401 - fixtures are used by name
     season_root, services,
 )
 from test_local_services import legacy_root, pool_root  # noqa: F401
-from web_interface import history as history_module
+from web_interface import history as history_module, services as services_module
 from web_interface.errors import ServiceError
 from web_interface.history import HISTORY_DIR, LOCK_FILE, SNAPSHOT_FILE, HistoryStore
 
@@ -262,6 +262,26 @@ def test_scheduled_refresh_needs_a_due_configured_slot(client, clock, season_roo
     assert view["refresh"]["next_scheduled"] == (NOW + timedelta(hours=4)).isoformat()
     invalid = client.post("/api/pool/decision", json=decision_payload(trigger="news"))
     assert invalid.get_json() == {"error": "invalid_trigger"}
+
+
+def test_a_rollback_before_the_schedule_is_read_stops_a_scheduled_refresh(
+    client, season_root, history_dir, monkeypatch
+):
+    schedule = RefreshSchedule(event_id="monte_carlo", times=(NOW - timedelta(hours=1),))
+    write_monitoring(season_root, schedules=[schedule.to_dict()])
+    kind = json.loads((season_root / "artifacts/manifest.json").read_text())["artifacts"][0]["kind"]
+    checks = []
+
+    def promoted_once(ref, registry):
+        checks.append(ref.name)
+        if len(checks) > 1:
+            raise ServiceError("artifact_not_promoted", 409)
+
+    monkeypatch.setattr(services_module, "RELEASED_KIND", kind)
+    monkeypatch.setattr(services_module, "require_promoted", promoted_once)
+    refused = client.post("/api/pool/decision", json=decision_payload(trigger="schedule"))
+    assert (refused.status_code, refused.get_json()) == (409, {"error": "artifact_not_promoted"})
+    assert len(checks) == 2 and history(client)["snapshots"] == []
 
 
 def test_scheduled_refresh_needs_the_history_folder(client, season_root):
