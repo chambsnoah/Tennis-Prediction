@@ -616,7 +616,9 @@ local app's pool directory. The owner's steps are in
   holdout event, and its evidence is the holdout run: digests, window, match
   count, log loss, Brier score and the stronger baseline's log loss on the
   shared matches. `monitoring.json` is written last, so an interrupted release
-  leaves at most an unpromoted file. Running it again finishes the release.
+  leaves at most an unpromoted file. Running it again finishes the release. The
+  evidence is checked again just before, and the ledger stays locked until the
+  registry is written.
 
 Standard output carries digests, counts and names, never a metric. Its tests
 use invented data only.
@@ -1480,8 +1482,9 @@ folder, whose stored snapshots record the slots already used
 by itself; an operator-run scheduler may post the scheduled request.
 
 The optional, operator-maintained `monitoring.json` in the pool directory is
-read for scheduled refreshes and the history view, never for a refresh the
-user asked for, and never written:
+read for scheduled refreshes and the history view. A refresh the user asked for
+reads it only to check that a released model is the promoted one, and is then
+refused if any part of the file is invalid. The app never writes it:
 
 ```json
 {"schema_version": 1, "predictions": <PredictionLog>, "registry": <ModelRegistry>,

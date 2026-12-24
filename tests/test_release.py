@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 from datetime import datetime, timedelta, timezone
+import fcntl
 import hashlib
 import json
 import os
@@ -406,7 +407,7 @@ def test_a_baseline_is_released_promoted_and_served(stage, dataset, evidence, po
     answer = services.predict(request)
     assert answer["artifact_sha256"] == summary["artifact_sha256"]
     assert answer["prediction"]["model_version"] == summary["model_version"] == registry.active()
-    # The worker hashes the very bytes it loads: a same-length change is refused.
+    # A file changed without changing its length is refused.
     original = path.read_bytes()
     path.write_bytes(original[:-1] + b" ")
     with pytest.raises(ServiceError, match="artifact_digest_mismatch"):
@@ -442,6 +443,25 @@ def test_an_interrupted_release_is_not_served_and_can_be_finished(
     with pytest.raises(ReleaseRefused, match="was released before"):
         run_release(stage, evidence, pool, evidence.baseline)
     assert _tree(pool) == before
+
+
+def test_no_claim_can_be_recorded_while_a_release_is_committed(
+    stage, evidence, pool, monkeypatch
+):
+    write, held = release_command._write_registry, []
+
+    def checked(*args):
+        with evidence.ledger.path.with_name("ledger.jsonl.lock").open("a") as lock:
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        held.append(True)
+        write(*args)
+
+    monkeypatch.setattr(release_command, "_write_registry", checked)
+    run_release(stage, evidence, pool, evidence.baseline)
+    assert held == [True]
+    registration = holdout_run.recorded_registration(evidence.ledger, "invented-holdout")
+    evidence.ledger.claim_holdout(registration, NOW, "invented second look")  # released again
 
 
 def test_a_later_release_can_be_rolled_back(stage, dataset, evidence, pool, tmp_path):
@@ -554,6 +574,19 @@ def test_a_malformed_released_file_is_refused(released_elo, change):
     artifact = SimpleNamespace(data=json.dumps(document).encode())
     with pytest.raises(ServiceError, match="invalid_artifact"):
         release_command.load_released_model(artifact)
+
+
+@pytest.mark.parametrize("change", [
+    {"k": "nan"}, {"k": "inf"}, {"slope_bo3": "inf"}, {"slope_bo5": "nan"},
+    {"tuning_log_loss": "nan"}, {"shrinkage": "nan"}, {"half_life_days": "inf"},
+    {"half_life_days": "0x0.0p+0"}, {"half_life_days": "-0x1.0p+3"},
+])
+def test_impossible_elo_parameters_are_refused(released_elo, change):
+    stored = json.loads(released_elo)["artifact"]["parameters"]
+    for allowed in ({}, {"shrinkage": "inf"}, {"half_life_days": None}):
+        evaluation_release._elo_parameters({**stored, **allowed})
+    with pytest.raises(ValueError, match="malformed Elo parameters"):
+        evaluation_release._elo_parameters({**stored, **change})
 
 
 @pytest.fixture(scope="module")

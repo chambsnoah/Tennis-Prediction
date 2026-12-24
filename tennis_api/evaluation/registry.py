@@ -214,6 +214,13 @@ class EvaluationLedger:
             finally:
                 fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
 
+    @contextmanager
+    def locked(self) -> Iterator[None]:
+        """Keep every other writer out while the caller acts on what it reads
+        here. Reading is allowed inside; registering or claiming would deadlock."""
+        with self._transaction():
+            yield
+
     @staticmethod
     def _entry(
         entries: list[dict[str, Any]], kind: str, payload: Mapping[str, Any]

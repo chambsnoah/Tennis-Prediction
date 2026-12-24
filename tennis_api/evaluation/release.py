@@ -536,13 +536,17 @@ def _elo_parameters(stored: Mapping[str, Any]) -> EloParameters:
         for key, value in stored.items()
     }
     parameters = EloParameters(**values)
-    # Only the half-life and shrinkage may be infinite, and nothing may be NaN.
-    if any(
-        not math.isfinite(value)
-        and (math.isnan(value) or key not in ("half_life_days", "shrinkage"))
-        for key, value in values.items()
-        if isinstance(value, float)
-    ) or elo_record(parameters) != stored:
+    half_life = parameters.half_life_days
+    # Only the shrinkage may be infinite (no decay is ``None``), nothing may be NaN.
+    if (
+        any(
+            not math.isfinite(value) and (math.isnan(value) or key != "shrinkage")
+            for key, value in values.items()
+            if isinstance(value, float)
+        )
+        or (half_life is not None and half_life <= 0)
+        or elo_record(parameters) != stored
+    ):
         raise ValueError("malformed Elo parameters")
     return parameters
 
@@ -622,7 +626,7 @@ def load_document(data: bytes) -> StoredModel:
             raise ReleaseRefused("the stored model is not the version the file names")
     except (ReleaseRefused, ArtifactError):
         raise
-    except (KeyError, TypeError, AttributeError, ValueError, OverflowError) as error:
+    except (KeyError, TypeError, AttributeError, ValueError, ArithmeticError) as error:
         raise ReleaseRefused(f"malformed released model ({type(error).__name__})") from None
     return StoredModel(
         provider,

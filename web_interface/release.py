@@ -263,8 +263,10 @@ def release(stage: HoldoutStage, ledger: EvaluationLedger, holdout: Path, develo
     if len(data) > limit:
         raise ReleaseRefused(f"the model file would exceed the app's limit of {limit} bytes")
     version = model.provider.model_version
-    with _locked(root):
-        # Read again under the lock: the refit took minutes.
+    # The ledger stays locked until the registry is written, so no second claim
+    # can be recorded between this check and the promotion it allows.
+    with _locked(root), ledger.locked():
+        # Read again under the locks: the refit took minutes.
         if verify_holdout(stage, ledger, holdout) != evidence:
             raise ReleaseRefused("the holdout evidence changed during the release")
         document, registry = read_registry(root)

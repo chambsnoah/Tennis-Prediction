@@ -140,6 +140,20 @@ editing `monitoring.json` while it runs.
    Restart the app if it was already running. If you pin the manifest with
    `TENNIS_ARTIFACT_MANIFEST_SHA256`, use the printed `manifest_sha256`.
 
+If the release stops partway, run `plan` again. `active_model` shows whether
+the model was promoted. If it was not, run `release` again. If it was, the
+release is complete, and only the summary is missing. Either way the manifest
+may have changed, so a pinned app may refuse to start with the old pin. Print
+the new one once `plan` accepts the folder:
+
+```bash
+shasum -a 256 ~/tennis-pool/artifacts/manifest.json
+```
+
+With a released model, an error anywhere in `monitoring.json` also stops
+predictions and recommendations, because the app cannot tell which model is
+promoted. Correct the file to restore them.
+
 The player IDs in `registry.json` must be the dataset's (`enwiki:<page id>`),
 because the model knows players by those IDs only. The app refuses other
 namespaces. An ID in that namespace that the model has no result for is rated
