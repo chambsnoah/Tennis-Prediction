@@ -24,6 +24,7 @@ from flask import Flask, Response, jsonify, request, send_from_directory
 from werkzeug.exceptions import HTTPException
 from werkzeug.wrappers import Response as BaseResponse
 
+from web_interface.artifacts import RELEASED_LOADERS
 from web_interface.config import LocalAppConfig
 from web_interface.errors import ServiceError
 from web_interface.services import LocalServices
@@ -169,10 +170,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Start the local Tennis Prediction app on 127.0.0.1.")
     parser.add_argument("--port", type=int, help="port (default TENNIS_PORT or 5000)")
+    parser.add_argument("--released-model", action="store_true",
+                        help="allow the model promoted with web_interface.release")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     try:
-        config = LocalAppConfig.from_env(os.environ, port=args.port)
+        config = LocalAppConfig.from_env(
+            os.environ, port=args.port,
+            provider_loaders=RELEASED_LOADERS if args.released_model else None)
         app = create_app(config)
     except ServiceError as error:
         print(f"Cannot start: {error.code}", file=sys.stderr)

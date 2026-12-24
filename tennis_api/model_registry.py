@@ -205,6 +205,11 @@ class ModelRegistry(Contract):
         """The active version strictly before ``at`` (all entries when omitted)."""
         return self._replay(at).active
 
+    def active_candidate(self, at: datetime | None = None) -> ModelCandidate | None:
+        """The active version's registration, or ``None`` before any promotion."""
+        state = self._replay(at)
+        return state.candidates[state.active] if state.active is not None else None
+
     def reference(self, model_version: str,
                   at: datetime | None = None) -> ChronologicalEvidence | None:
         """The evaluation a version was promoted on, strictly before ``at`` (all

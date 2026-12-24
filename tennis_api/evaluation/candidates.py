@@ -1384,7 +1384,7 @@ def save_artifact(provider: CandidateProvider, path: Path, *, code_version: str)
     return digest
 
 
-def _read_document(path: Path) -> tuple[str, dict[str, Any]]:
+def _read_document(path: Path) -> object:
     try:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError as exc:
@@ -1392,9 +1392,13 @@ def _read_document(path: Path) -> tuple[str, dict[str, Any]]:
     except (OSError, UnicodeDecodeError) as exc:
         raise ArtifactCorrupt(f"unreadable candidate artifact at {path}: {exc}") from exc
     try:
-        document = json.loads(text)
+        document: object = json.loads(text)
     except ValueError as exc:
         raise ArtifactCorrupt(f"candidate artifact at {path} is not JSON") from exc
+    return document
+
+
+def _checked_payload(document: object, path: Path | str) -> tuple[str, dict[str, Any]]:
     schema = document.get("schema") if isinstance(document, dict) else None
     if schema != ARTIFACT_SCHEMA and schema not in OLDER_ARTIFACT_SCHEMAS:
         raise ArtifactCorrupt(f"candidate artifact at {path} has an unknown schema")
@@ -1585,7 +1589,30 @@ def load_artifact(
     packages (NumPy, XGBoost) are installed at other versions than recorded
     raises ``ArtifactMismatch`` too, since its predictions could differ.
     """
-    digest, payload = _read_document(path)
+    return load_artifact_document(
+        _read_document(path),
+        features,
+        path=path,
+        expected_digest=expected_digest,
+        calibration=calibration,
+        code_version=code_version,
+        window=window,
+    )
+
+
+def load_artifact_document(
+    document: object,
+    features: AsOfFeatures,
+    *,
+    path: Path | str = "<memory>",
+    expected_digest: str | None = None,
+    calibration: CalibrationConfig | None | _Unchecked = UNCHECKED,
+    code_version: str | None = None,
+    window: TrainingWindow | None = None,
+) -> CandidateProvider:
+    """``load_artifact`` for an already parsed document; ``path`` only names it
+    in errors. Every check is the same."""
+    digest, payload = _checked_payload(document, path)
     if expected_digest is not None and digest != expected_digest:
         raise ArtifactMismatch(f"candidate artifact at {path} is not the expected artifact")
     if payload.get("trained") is not True:

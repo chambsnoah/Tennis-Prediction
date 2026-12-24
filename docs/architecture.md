@@ -575,6 +575,54 @@ sync. A process killed outright may leave a
 random bytes and can be deleted. A registration naming a boosted candidate is
 refused by every stage but `receipt` when the `ml` extra is not installed. Its tests use invented data only.
 
+**Releasing the confirmed model.** `python -m web_interface.release STAGE
+--pool-root P` turns one recorded holdout run into a promoted model in the
+local app's pool directory. The owner's steps are in
+[local operation](pool/operations.md#release-the-model). The checks live in
+`tennis_api.evaluation.release`:
+
+- *Evidence.* The ledger must hold exactly one claim for the holdout, clean and
+  made under the registration, and one run whose `report_digest` is that of
+  `holdout.json`. `predictions.json` must score to that report's own numbers.
+  The registration file, dataset and code are checked as `holdout_run` checks
+  them. The development run's `comparison.json` gives each ML candidate's
+  release decision and must come from the same dataset and from the same
+  configurations of the candidate and its stronger baseline.
+- *Eligibility.* The holdout confirms a choice made on development data; it
+  never makes one. Every model must have passed its registered thresholds. An
+  ML candidate must also have been released on development, and have a lower
+  holdout log loss than that decision's stronger baseline on the matches both
+  predicted (a tie is refused). `elo` or `surface_elo` may be released when it
+  is the stronger baseline of a development decision. A model or baseline
+  missing from the registration can never be released. The ranking baseline
+  cannot be stored.
+- *Refit.* The registered factory is fitted on the holdout fold's own training
+  window, and the fold is replayed, as is an ML candidate's stronger baseline.
+  Unless every number in the report and every match's prediction equals the
+  recorded one, the release is refused without saying what differs. This checks
+  the recorded run and claims nothing. It is not another evaluation. The model
+  is then given every later result known now (2025 and the 2026 shadow season)
+  through `observe`, the harness's own delivery. Ratings and form move on, but
+  no parameter is fitted on them.
+- *File.* A released model (`released_model/1`) is one JSON file with the
+  `save_artifact` document (or the Elo parameters), the feature and Elo
+  settings, and every result the model has seen, from which the app rebuilds
+  the ratings and features. It holds real match records, so it stays in the
+  pool directory, which must be outside the repository or under `cache/`. At
+  most its SHA-256 may be made public (owner decision on #96). The stored
+  bytes must predict exactly what the fitted model predicts before anything is
+  written.
+- *Registry.* The candidate's training cutoff is the instant before the first
+  holdout event, and its evidence is the holdout run: digests, window, match
+  count, log loss, Brier score and the stronger baseline's log loss on the
+  shared matches. `monitoring.json` is written last, so an interrupted release
+  leaves at most an unpromoted file. Running it again finishes the release. The
+  evidence is checked again just before, and the ledger stays locked until the
+  registry is written.
+
+Standard output carries digests, counts and names, never a metric. Its tests
+use invented data only.
+
 **Splits and folds.** `SeasonSplits.from_policy` accepts only the frozen
 partitions: 2000-2022 train, 2023-2024 validation, 2025 holdout, 2026 shadow,
 keyed by event start season. It also requires the prior-event cutoff rule and
@@ -1267,9 +1315,14 @@ is reported as `file_unreadable`, never treated as absent. Pinning the manifest
 itself with `TENNIS_ARTIFACT_MANIFEST_SHA256` also refuses an edited manifest.
 Loaders map a manifest `kind` to a `module:function` in
 `LocalAppConfig.provider_loaders`; they are set in code only, never by a
-request or environment variable. No loader ships yet: calibrated model
-artifacts are future work, so prediction and pool routes answer
-`no_provider_loader` until one is configured. Legacy pickle/joblib ensembles are
+request or environment variable. None is on by default, so prediction and pool
+routes answer `no_provider_loader`. `python -m web_interface --released-model`
+turns on the loader for models written by `web_interface.release` (kind
+`released-model`). The app serves such a model only while its SHA-256 is that
+of the active version in `monitoring.json`'s registry, read on every request
+(`artifact_not_promoted` otherwise). It refuses a player whose ID namespace the
+model has never seen (`unknown_player_namespace`) and a cutoff earlier than the
+model's latest results (`prediction_refused`). Legacy pickle/joblib ensembles are
 not loadable through this boundary.
 
 **Pool dashboard.** The default tab (`dashboard.js`) walks one event: import
@@ -1333,8 +1386,8 @@ Not yet in the dashboard: exporting the commissioner sheet
 (`tennis_pool.submission`) and importing season workbooks or results through
 the page; the operator edits `season.json` and `monitoring.json`, and the
 history view checks that no edit changed what a stored snapshot saw.
-Stress tests and calibrated artifacts are separate work, so without a
-configured provider loader the decision route answers `no_provider_loader`.
+Stress tests are separate work. Without a configured provider loader the
+decision route answers `no_provider_loader`.
 
 Tests build synthetic tournaments, workbooks, registries, draws, seasons and a
 fixture provider at runtime; the fixture provider is uncalibrated and exists
@@ -1429,8 +1482,9 @@ folder, whose stored snapshots record the slots already used
 by itself; an operator-run scheduler may post the scheduled request.
 
 The optional, operator-maintained `monitoring.json` in the pool directory is
-read for scheduled refreshes and the history view, never for a refresh the
-user asked for, and never written:
+read for scheduled refreshes and the history view. A refresh the user asked for
+reads it only to check that a released model is the promoted one, and is then
+refused if any part of the file is invalid. The app never writes it:
 
 ```json
 {"schema_version": 1, "predictions": <PredictionLog>, "registry": <ModelRegistry>,

@@ -203,16 +203,29 @@ class EvaluationLedger:
         entries = self.entries()
         return entries[-1]["entry_hash"] if entries else _GENESIS
 
+    @property
+    def lock_path(self) -> Path:
+        """Beside the real file, so a ledger opened through a symlink shares it."""
+        path = self.path.resolve()
+        return path.with_name(path.name + ".lock")
+
     @contextmanager
     def _transaction(self) -> Iterator[list[dict[str, Any]]]:
         """Hold an exclusive lock from reading the chain until the append completes."""
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self.path.with_name(self.path.name + ".lock").open("a") as lock:
+        with self.lock_path.open("a") as lock:
             fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
             try:
                 yield self.entries()
             finally:
                 fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+
+    @contextmanager
+    def locked(self) -> Iterator[None]:
+        """Keep every other writer out while the caller acts on what it reads
+        here. Reading is allowed inside; registering or claiming would deadlock."""
+        with self._transaction():
+            yield
 
     @staticmethod
     def _entry(

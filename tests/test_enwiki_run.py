@@ -280,13 +280,13 @@ def test_a_ledger_overlapping_the_reports_is_refused_before_any_write(tmp_path, 
     require_separate_ledger(tmp_path / "out", tmp_path / "out-ledger.jsonl")
 
 
-def test_the_lock_beside_a_symlinked_ledger_is_named_from_the_given_path(tmp_path):
-    # EvaluationLedger(alias) locks alias.jsonl.lock, not the target's lock.
+def test_the_lock_of_a_symlinked_ledger_is_beside_the_real_file(tmp_path):
+    # EvaluationLedger(alias) locks ledger.jsonl.lock, whatever the alias.
     (tmp_path / "ledger.jsonl").touch()
     (tmp_path / "alias.jsonl").symlink_to(tmp_path / "ledger.jsonl")
-    require_separate_ledger(tmp_path / "ledger.jsonl.lock", tmp_path / "alias.jsonl")
+    require_separate_ledger(tmp_path / "alias.jsonl.lock", tmp_path / "alias.jsonl")
     with pytest.raises(PrivateOutputRefused, match="overlaps the report folder"):
-        require_separate_ledger(tmp_path / "alias.jsonl.lock", tmp_path / "alias.jsonl")
+        require_separate_ledger(tmp_path / "ledger.jsonl.lock", tmp_path / "alias.jsonl")
 
 
 def test_a_lock_symlinked_into_the_reports_is_refused(tmp_path):

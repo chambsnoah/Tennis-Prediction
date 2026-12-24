@@ -359,6 +359,11 @@ class EloState:
         self._first: datetime | None = None
         self._checkpoints: list[_Checkpoint] = []
 
+    @property
+    def accepted(self) -> tuple[Match, ...]:
+        """Every result delivered so far; a new state fed them has equal ratings."""
+        return tuple(self._accepted.values())
+
     def _decay(self, last: datetime, at: datetime) -> float:
         if self.half_life_days is None:
             return 1.0
@@ -651,9 +656,14 @@ class EloProvider:
     ) -> None:
         self.state = state
         self.parameters = parameters
+        self.fold = fold
         self.model_version = f"{model}:{fold}:{parameters.label()}"
         self._as_of = as_of
         self._training_rows = training_rows
+
+    @property
+    def training_rows(self) -> int:
+        return self._training_rows
 
     @property
     def as_of(self) -> datetime:

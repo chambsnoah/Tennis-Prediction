@@ -70,7 +70,8 @@ Files the app reads from it:
   SHA-256.
 
 The app reads `season.json` and `monitoring.json` and never writes them. Edit
-them by hand or from Python, then reload the page. The formats are in the
+them by hand or from Python, then reload the page. Only the release command
+below writes the model registry in `monitoring.json`. The formats are in the
 [local app section](../architecture.md#local-app-and-services).
 
 ## Use
@@ -85,12 +86,107 @@ Open `http://127.0.0.1:5000` (or pass `--port`). The dashboard walks one
 event: import the event workbook, load the season, then refresh the
 recommendation.
 
-No provider loader ships yet, so the scenario, recommend and decision routes
-answer `no_provider_loader`. Until a calibrated artifact exists (#77),
-the dashboard can preview workbooks and show the season and history, and the
-recommendation steps cannot run on real data. Pool routes also run in strict
-rule mode by default and answer `rules_unresolved` while commissioner
-decisions are provisional. Set `allow_provisional` only for development.
+No provider loader is on by default, so the scenario, recommend and decision
+routes answer `no_provider_loader`. Until a model is released (see
+[Release the Model](#release-the-model)), the dashboard can preview workbooks
+and show the season and history, and the recommendation steps cannot run on
+real data. Pool routes also run in strict rule mode by default and answer
+`rules_unresolved` while commissioner decisions are provisional. Set `allow_provisional` only for development.
+
+## Release the Model
+
+Do this once, after the real 2025 holdout has run (#95) and you have read its
+private report. It puts one model file on this computer and marks it as the
+one the app may use. The model file contains match records: never commit or
+share it. At most its fingerprint (`artifact_sha256`) may be made public.
+
+Before the holdout, check that the registration's `candidates` include `elo`,
+`surface_elo` and the ML model you may want. A model that was not in the
+holdout cannot be released afterwards.
+
+Use the same computer, code version and installed packages as the holdout run,
+because the command repeats its training and refuses any difference.
+
+Before `release` or `rollback`, save and close `monitoring.json` everywhere it
+is open, and open it again only afterwards. The same goes for a Python session
+that has read it. An older copy saved later would put the previous model back
+without a new approval.
+
+1. **See what may be released.** This changes nothing. Give the same files as
+   for the holdout, plus the two report folders and the pool directory:
+
+   ```bash
+   uv run --locked --all-extras python -m web_interface.release plan \
+     --pool-root ~/tennis-pool --registration <registration.json> \
+     --raw-root <raw folder> --manifest <raw manifest> --ledger <ledger.jsonl> \
+     --anchor <ledger_tip_after_claim> \
+     --holdout <holdout report folder> --development <development report folder>
+   ```
+
+   `releasable` lists the models you may choose. `refused` gives a reason for
+   each other one. If the ML model is refused, choose the Elo baseline in
+   `releasable`. If the list is empty, release nothing.
+2. **Release one.** Run the same command with `release` instead of `plan`, and
+   add your choice, your name and your reason:
+
+   ```text
+   --provider <name> --approved-by "<your name>" --reason "<why>" --code-version <commit>
+   ```
+
+   Training takes a while. Note the printed `artifact` and `artifact_sha256`.
+3. **Start the app with the model turned on**, and choose the artifact in the
+   dashboard:
+
+   ```bash
+   TENNIS_POOL_ROOT=~/tennis-pool uv run --locked --all-extras python -m web_interface --released-model
+   ```
+
+   Restart the app if it was already running. If you pin the manifest with
+   `TENNIS_ARTIFACT_MANIFEST_SHA256`, first check that
+   `artifacts/manifest.json` lists only models you know, because the new pin
+   approves all of them. Then use the printed `manifest_sha256`.
+
+If the release stops partway, run `plan` again. `active_model` shows whether
+the model was promoted. If it was not, run `release` again. If it was, the
+release is complete, and only the summary is missing. If `plan` refuses the
+evidence, look at the end of `registry` in `monitoring.json` instead: a last
+entry with the action `promote` names the active model. Either way the manifest
+may have changed, so a pinned app may refuse to start with the old pin. Check
+the manifest as in step 3, then print the new pin:
+
+```bash
+shasum -a 256 ~/tennis-pool/artifacts/manifest.json
+```
+
+With a released model, an error anywhere in `monitoring.json` also stops
+predictions and recommendations, because the app cannot tell which model is
+promoted. Correct the file to restore them.
+
+The player IDs in `registry.json` must be the dataset's (`enwiki:<page id>`),
+because the model knows players by those IDs only. The app refuses other
+namespaces. An ID in that namespace that the model has no result for is rated
+as a newcomer and reported as missing history. An information cutoff earlier
+than the model's latest results is refused too. The model does not learn new
+results by itself (#97), and releasing the same model again to pick them up is refused.
+
+**Go back to an earlier model.** Once a second model has been released, this
+makes an earlier one active again:
+
+```bash
+uv run --locked --all-extras python -m web_interface.release rollback \
+  --pool-root ~/tennis-pool --to <earlier artifact name> \
+  --approved-by "<your name>" --reason "<why>"
+```
+
+Then choose the earlier artifact in the dashboard. A running app refuses new
+requests for the other model at once, but a recommendation it had already
+started still finishes and is saved. Restart the app if it was started before
+the earlier model was released, because it reads the list of artifacts only
+at start.
+
+The first release has nothing earlier to go back to. To stop using it, start
+the app without `--released-model`. The app then makes no recommendations, as
+before. Keep the files: the registry is the record of what was approved.
 
 ## Import
 
@@ -202,8 +298,8 @@ hold:
   the real season (#76).
 - The commissioner has confirmed the provisional rule decisions, so strict
   mode passes (#75).
-- A calibrated provider loader is configured and its artifact is pinned
-  (#77). Without one, the new tool cannot recommend.
+- The confirmed model is [released](#release-the-model) and the app runs with
+  `--released-model` (#96). Without one, the new tool cannot recommend.
 
 Record each confirmation on its issue before relying on the new tool for a
 real sheet.

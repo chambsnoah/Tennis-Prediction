@@ -349,6 +349,14 @@ class FeatureStore:
         """Latest play or publication time of any record held."""
         return self._horizon
 
+    @property
+    def matches(self) -> tuple[Match, ...]:
+        return tuple(self._matches.values())
+
+    @property
+    def statistics(self) -> tuple[PlayerMatchStats, ...]:
+        return tuple(self._statistics.values())
+
     def _extend(self, instant: datetime) -> None:
         self._horizon = instant if self._horizon is None else max(self._horizon, instant)
 
