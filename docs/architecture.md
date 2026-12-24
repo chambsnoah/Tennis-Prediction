@@ -586,7 +586,8 @@ local app's pool directory. The owner's steps are in
   `holdout.json`. `predictions.json` must score to that report's own numbers.
   The registration file, dataset and code are checked as `holdout_run` checks
   them. The development run's `comparison.json` gives each ML candidate's
-  release decision and must come from the same dataset and configuration.
+  release decision and must come from the same dataset and from the same
+  configurations of the candidate and its stronger baseline.
 - *Eligibility.* The holdout confirms a choice made on development data; it
   never makes one. Every model must have passed its registered thresholds. An
   ML candidate must also have been released on development, and have a lower
@@ -596,8 +597,9 @@ local app's pool directory. The owner's steps are in
   missing from the registration can never be released. The ranking baseline
   cannot be stored.
 - *Refit.* The registered factory is fitted on the holdout fold's own training
-  window, and the fold is replayed. Unless every number equals the recorded
-  report's, the release is refused without saying what differs. This checks
+  window, and the fold is replayed, as is an ML candidate's stronger baseline.
+  Unless every number in the report and every match's prediction equals the
+  recorded one, the release is refused without saying what differs. This checks
   the recorded run and claims nothing. It is not another evaluation. The model
   is then given every later result known now (2025 and the 2026 shadow season)
   through `observe`, the harness's own delivery. Ratings and form move on, but

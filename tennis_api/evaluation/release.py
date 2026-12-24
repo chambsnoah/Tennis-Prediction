@@ -7,8 +7,10 @@ Nothing here evaluates, selects or tunes a model, and nothing is written.
 ledger holds exactly one claim for the holdout, clean and made under the
 registration, and exactly one run whose ``report_digest`` is the report's.
 ``predictions.json`` must score to the report's own coverage, log loss and
-Brier score. ``verify_development`` reads the development run's release
-decisions, bound to the same dataset and candidate configurations.
+Brier score; which match each probability belongs to is settled by ``refit``,
+which replays the model and its baseline. ``verify_development`` reads the
+development run's release decisions, bound to the same dataset and to the same
+configurations of the candidate and of its stronger baseline.
 
 **What may be released** (``release_refusal``). Selection happened on
 development data; the holdout only confirms it. Every model must have passed
@@ -20,7 +22,8 @@ baseline cannot be stored.
 
 **The model.** ``refit`` fits the registered factory on the holdout fold's own
 training window (never on the holdout), replays the fold as the harness did and
-refuses unless every number equals the recorded report's entry. It is a check
+refuses unless every number and every match's prediction equals the recorded
+one. An ML candidate's stronger baseline is replayed too. It is a check
 of the recorded run, not another evaluation: no claim is needed, no metric is
 returned, and a difference is refused without saying what it is. The fitted
 model then receives the remaining known results through ``observe``, exactly as
@@ -182,10 +185,12 @@ def _predictions(
     folder: Path, fold: str, providers: Mapping[str, Mapping[str, Any]]
 ) -> dict[str, dict[str, tuple[float, int]]]:
     """The checkpoint's predictions, which the ledger does not bind itself: each
-    provider's must score to the bound report's own numbers."""
+    provider's must score to the bound report's own numbers, and all must agree
+    on every outcome. A swap of match IDs passes here and is caught by ``refit``."""
     path = folder / "predictions.json"
     payload, _ = _load_json(path)
     result: dict[str, dict[str, tuple[float, int]]] = {}
+    known: dict[str, int] = {}
     try:
         for name, item in providers.items():
             rows = {str(match): (float(p), int(y)) for match, p, y in payload[fold][name]}
@@ -201,6 +206,8 @@ def _predictions(
                 )
             if not same:
                 raise ReleaseRefused(f"{path} does not match the recorded report for {name}")
+            if any(known.setdefault(match, y) != y for match, (_, y) in rows.items()):
+                raise ReleaseRefused(f"{path} gives one match two outcomes")
             result[name] = rows
     except (KeyError, TypeError, ValueError) as error:
         if isinstance(error, ReleaseRefused):
@@ -227,15 +234,24 @@ def verify_development(stage: HoldoutStage, folder: Path) -> dict[str, dict[str,
         if report["kind"] != "development" or lineage["dataset_digest"] != stage.dataset.digest:
             raise ReleaseRefused(f"{folder} is not a development run on this dataset")
         configs = lineage["candidate_configs"]
-        decisions = {
-            str(name): dict(decision)
-            for name, decision in comparison["release_decisions"].items()
-            # A decision about another configuration says nothing about this one.
-            if configs.get(name) == stage.file.candidate_configs.get(name)
-        }
-        for decision in decisions.values():
-            if type(decision["released"]) is not bool or "stronger_baseline" not in decision:
+        registered = stage.file.candidate_configs
+        decisions = {}
+        for name, decision in comparison["release_decisions"].items():
+            released, baseline = decision["released"], decision["stronger_baseline"]
+            # Without shared matches there is no stronger baseline, and no release.
+            if type(released) is not bool or not (
+                isinstance(baseline, str) or (baseline is None and not released)
+            ):
                 raise ReleaseRefused(f"the release decisions in {folder} are malformed")
+            # A decision about another configuration, of the candidate or of the
+            # baseline it was compared with, says nothing about the registered one.
+            # (``release_refusal`` names a baseline that was not registered.)
+            if configs.get(name) == registered.get(name) and (
+                baseline is None
+                or baseline not in registered
+                or configs.get(baseline) == registered[baseline]
+            ):
+                decisions[str(name)] = dict(decision)
         return decisions
     except (KeyError, TypeError, AttributeError):
         raise ReleaseRefused(f"the development reports in {folder} are malformed") from None
@@ -318,19 +334,30 @@ def refit(
     refusal = release_refusal(name, evidence, decisions)
     if refusal is not None:
         raise ReleaseRefused(f"{name} may not be released: {refusal}")
-    factory = next(item for item in stage.factories if item.name == name)
     data = prepare(stage.dataset, stage.splits)
     config = stage.file.config
     cutoff, window, steps, _ = _build_steps(data, holdout_fold(stage.splits), config)
     if cutoff is None or window is None:
         raise ReleaseRefused("the dataset has no holdout event")
-    provider = factory.fit(window)
-    result = _run_provider(factory, window, steps, config, stage.file.thresholds, provider)
-    if json.loads(json.dumps(result.to_dict())) != evidence.providers[name]:
-        raise ReleaseRefused(
-            f"refitting {name} does not reproduce the recorded holdout run; use the code, "
-            "packages and machine the holdout ran on"
+    factories = {item.name: item for item in stage.factories}
+    provider = factories[name].fit(window)
+    replayed = {name: provider}
+    if name not in BASELINE_NAMES:
+        # Its recorded predictions decided that the candidate beat it.
+        stronger = decisions[name]["stronger_baseline"]
+        replayed[stronger] = factories[stronger].fit(window)
+    for item, fitted in replayed.items():
+        result = _run_provider(
+            factories[item], window, steps, config, stage.file.thresholds, fitted
         )
+        if (
+            json.loads(json.dumps(result.to_dict())) != evidence.providers[item]
+            or {match: (p, y) for match, p, y in result.predictions} != evidence.predictions[item]
+        ):
+            raise ReleaseRefused(
+                f"refitting {item} does not reproduce the recorded holdout run; use the code, "
+                "packages and machine the holdout ran on"
+            )
     if not isinstance(provider, (CandidateProvider, EloProvider)):
         raise ReleaseRefused(f"{name} cannot be stored")
     if isinstance(provider, CandidateProvider) and not provider.trained:
@@ -393,25 +420,33 @@ def _at(context: PredictionContext, cutoff: datetime) -> PredictionContext:
 def _observe_known(
     provider: Released, data: PreparedData, last: datetime, now: datetime
 ) -> datetime:
-    """Deliver the results released after the last holdout event started, by the
-    harness's own rule; returns the state's time, the earliest at which all of
-    them are known."""
+    """Deliver the results released after the last holdout event started, and
+    every statistics record known of a stored result, by the harness's own rule;
+    returns the state's time, the earliest at which all of them are known."""
     later = [
         item for item in data.matches if item.match.status in DECIDED and last < item.release <= now
     ]
-    as_of = max((item.release for item in later), default=last)
-    provider.observe([item.match for item in later], as_of)
+    matches = [item.match for item in later]
+    statistics: list[PlayerMatchStats] = []
     if isinstance(provider, CandidateProvider):
-        store = provider.features.store
-        provider.observe_statistics(
-            [
-                stats
-                for match in store.matches
-                for stats in data.statistics.get(match.match_id, ())
-                if stats.provenance.available_at < as_of
-            ],
-            as_of,
-        )
+        statistics = [
+            stats
+            for match in (*provider.features.store.matches, *matches)
+            for stats in data.statistics.get(match.match_id, ())
+            if stats.provenance.available_at < now
+        ]
+    # A record is known strictly after its publication, as in ``prepare``.
+    instant = timedelta(microseconds=1)
+    as_of = max(
+        [
+            last,
+            *(item.release for item in later),
+            *(stats.provenance.available_at + instant for stats in statistics),
+        ]
+    )
+    provider.observe(matches, as_of)
+    if isinstance(provider, CandidateProvider):
+        provider.observe_statistics(statistics, as_of)
     return as_of
 
 
@@ -532,8 +567,11 @@ def load_document(data: bytes) -> StoredModel:
             raise ReleaseRefused("not a released model file")
         artifact, as_of = document["artifact"], datetime.fromisoformat(document["state_as_of"])
         matches = [Match.from_dict(item) for item in document["matches"]]
-        if any(not match.provenance.available_at < as_of for match in matches):
-            raise ReleaseRefused("a stored result was published after the state's time")
+        statistics = [PlayerMatchStats.from_dict(item) for item in document["statistics"]]
+        published = [item.provenance.available_at for item in matches]
+        published += [item.provenance.available_at for item in statistics]
+        if any(not available < as_of for available in published):
+            raise ReleaseRefused("a stored record was published after the state's time")
         provider: Released
         if document["kind"] == "candidate":
             payload = artifact["payload"]
@@ -541,7 +579,7 @@ def load_document(data: bytes) -> StoredModel:
                 _feature_config(document["features"]), _elo_parameters(payload["elo_parameters"])
             )
             store.add_matches(matches)
-            store.add_statistics(PlayerMatchStats.from_dict(item) for item in document["statistics"])
+            store.add_statistics(statistics)
             provider = load_artifact_document(
                 artifact,
                 AsOfFeatures(
@@ -575,7 +613,7 @@ def load_document(data: bytes) -> StoredModel:
             raise ReleaseRefused("unknown released model kind")
         if provider.model_version != document["model_version"]:
             raise ReleaseRefused("the stored model is not the version the file names")
-    except (KeyError, TypeError, AttributeError) as error:
+    except (KeyError, TypeError, AttributeError, OverflowError) as error:
         raise ReleaseRefused(f"malformed released model ({type(error).__name__})") from None
     return StoredModel(
         provider,

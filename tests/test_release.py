@@ -235,6 +235,34 @@ def test_predictions_that_do_not_score_to_the_report_are_refused(stage, evidence
         verify_holdout(stage, evidence.ledger, evidence.holdout)
 
 
+def test_providers_that_disagree_on_an_outcome_are_refused(stage, evidence):
+    path = evidence.holdout / "predictions.json"
+    predictions = json.loads(path.read_text())
+    rows = predictions["holdout-2025"]["logistic"]
+    won, lost = (next(row for row in rows if row[2] == outcome) for outcome in (1, 0))
+    won[0], lost[0] = lost[0], won[0]
+    path.write_text(json.dumps(predictions))
+    with pytest.raises(ReleaseRefused, match="gives one match two outcomes"):
+        verify_holdout(stage, evidence.ledger, evidence.holdout)
+
+
+@pytest.mark.parametrize("swapped", ["logistic", "baseline"])
+def test_predictions_moved_to_another_match_are_refused(stage, evidence, monkeypatch, swapped):
+    # Same outcome, so the scores and outcomes still agree with the report.
+    path = evidence.holdout / "predictions.json"
+    predictions = json.loads(path.read_text())
+    name = evidence.baseline if swapped == "baseline" else swapped
+    first, second = [row for row in predictions["holdout-2025"][name] if row[2] == 1][:2]
+    assert first[1] != second[1]
+    first[0], second[0] = second[0], first[0]
+    path.write_text(json.dumps(predictions))
+    holdout = verify_holdout(stage, evidence.ledger, evidence.holdout)
+    decisions = verify_development(stage, evidence.development)
+    monkeypatch.setattr(evaluation_release, "release_refusal", lambda *args: None)
+    with pytest.raises(ReleaseRefused, match=f"refitting {name} does not reproduce"):
+        refit(stage, "logistic", holdout, decisions, NOW)
+
+
 def test_a_registration_file_other_than_the_recorded_one_is_refused(dataset, evidence):
     changed = payload(dataset)
     changed["thresholds"]["max_ece"] = 0.5
@@ -255,16 +283,23 @@ def test_development_reports_must_be_intact_and_on_this_dataset(stage, evidence)
     other = dataclasses.replace(stage, dataset=synthetic_dataset(players=16, events_per_season=2))
     with pytest.raises(ReleaseRefused, match="not a development run on this dataset"):
         verify_development(other, folder)
+    for change in ({"stronger_baseline": ["elo"]}, {"stronger_baseline": None}, {"released": 1}):
+        write_decisions(folder, lambda decisions: decisions["logistic"].update(
+            {"released": True, "stronger_baseline": "elo", **change}))
+        with pytest.raises(ReleaseRefused, match="malformed"):
+            verify_development(stage, folder)
     write_decisions(folder, lambda decisions: decisions["logistic"].pop("released"))
     with pytest.raises(ReleaseRefused, match="malformed"):
         verify_development(stage, folder)
 
 
 def test_a_decision_about_another_configuration_is_ignored(stage, evidence):
-    configs = {**stage.file.candidate_configs, "logistic": "0" * 64}
-    other = dataclasses.replace(
-        stage, file=dataclasses.replace(stage.file, candidate_configs=configs))
-    assert verify_development(other, evidence.development) == {}
+    # Of the candidate, or of the baseline it was compared with.
+    for name in ("logistic", evidence.baseline):
+        configs = {**stage.file.candidate_configs, name: "0" * 64}
+        other = dataclasses.replace(
+            stage, file=dataclasses.replace(stage.file, candidate_configs=configs))
+        assert verify_development(other, evidence.development) == {}
 
 
 # --- which model may be released ----------------------------------------------------------
@@ -312,6 +347,10 @@ def test_a_refused_release_writes_nothing(stage, evidence, pool, monkeypatch):
     for missing in ({"approved_by": None}, {"approved_by": " "}, {"reason": None}, {"reason": ""}):
         with pytest.raises(ReleaseRefused, match="approver"):
             run_release(stage, evidence, pool, evidence.baseline, **missing)
+    with monkeypatch.context() as patch:
+        patch.setattr(release_command, "sha256", lambda data: "NOT-A-NAME" * 2)
+        with pytest.raises(ReleaseRefused, match="does not accept"):
+            run_release(stage, evidence, pool, evidence.baseline)
     real = evaluation_release._run_provider
 
     def drifted(*args):
@@ -378,7 +417,7 @@ def test_an_interrupted_release_is_not_served_and_can_be_finished(
     assert run_plan(stage, evidence, pool)["artifacts"] == [name]
     app(tmp_path, pool).predict(request)
     before = _tree(pool)
-    with pytest.raises(PromotionRefused, match="registered once"):
+    with pytest.raises(ReleaseRefused, match="was released before"):
         run_release(stage, evidence, pool, evidence.baseline)
     assert _tree(pool) == before
 
@@ -417,15 +456,27 @@ def test_a_later_release_can_be_rolled_back(stage, dataset, evidence, pool, tmp_
         rollback(pool, second["artifact"], **after)
 
 
-def test_an_ml_candidate_keeps_its_fit_and_only_its_state_moves_on(stage, dataset, evidence, pool):
+def test_an_ml_candidate_keeps_its_fit_and_only_its_state_moves_on(
+    stage, dataset, evidence, monkeypatch
+):
     holdout = verify_holdout(stage, evidence.ledger, evidence.holdout)
     decisions = verify_development(stage, evidence.development)
-    # Whatever the invented data gave, make the candidate beat its baseline.
-    predictions = {**holdout.predictions, evidence.baseline: {
-        match: (0.5, y) for match, (_, y) in holdout.predictions["logistic"].items()}}
-    holdout = dataclasses.replace(holdout, predictions=predictions)
+    # Whether the candidate beat its baseline on the invented data is not the point.
+    monkeypatch.setattr(evaluation_release, "release_refusal", lambda *args: None)
+    # The last result's statistics are published two days after the result itself.
+    data = evaluation_release.prepare(stage.dataset, stage.splits)
+    last = next(item for item in reversed(data.matches)
+                if item.match.match_id in data.statistics)
+    published = max(item.release for item in data.matches) + timedelta(days=2)
+    late = tuple(dataclasses.replace(stats, provenance=dataclasses.replace(
+        stats.provenance, available_at=published, ingested_at=published))
+        for stats in data.statistics[last.match.match_id])
+    monkeypatch.setattr(evaluation_release, "prepare", lambda *args: dataclasses.replace(
+        data, statistics={**data.statistics, last.match.match_id: late}))
     model = refit(stage, "logistic", holdout, decisions, NOW)
     fitted = model.provider
+    assert model.state_as_of == published + timedelta(microseconds=1)
+    assert set(late) <= set(fitted.features.store.statistics)
     assert model.trained_through < model.evidence.test_start <= fitted.features.as_of
     assert fitted.training_cutoff == model.evidence.test_start
     events = {event.event_id: event for event in dataset.events}
@@ -464,6 +515,7 @@ def test_an_ml_candidate_keeps_its_fit_and_only_its_state_moves_on(stage, datase
     lambda document: document.update(model_version="elo_baseline/1:other"),
     lambda document: document.update(state_as_of="2001-01-01T00:00:00+00:00"),
     lambda document: document["artifact"]["parameters"].update(k=32.0),
+    lambda document: document["artifact"]["parameters"].update(k="0x1p99999"),
     lambda document: document["artifact"]["config"].update(prior_rating="x"),
     lambda document: document["artifact"].pop("surface_aware"),
     lambda document: document["matches"][0].pop("surface"),

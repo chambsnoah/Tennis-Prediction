@@ -43,7 +43,7 @@ MANIFEST_BYTES = 256 * 1024
 RELEASED_KIND = "released-model"
 """Artifacts written by ``web_interface.release``; served only while promoted."""
 RELEASED_LOADERS = ((RELEASED_KIND, "web_interface.release:load_released_model"),)
-_ARTIFACT = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
+ARTIFACT_NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 _KIND = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 _LOADER = re.compile(r"[A-Za-z_][\w.]*:[A-Za-z_]\w*")
@@ -98,7 +98,7 @@ def _spec(entry: object, max_bytes: int) -> ArtifactSpec:
     if not isinstance(entry, dict) or set(entry) != keys:
         raise ServiceError("invalid_artifact_manifest", 503)
     name, file, digest, kind, size = (entry[k] for k in ("name", "file", "sha256", "kind", "bytes"))
-    if not (isinstance(name, str) and _ARTIFACT.fullmatch(name)
+    if not (isinstance(name, str) and ARTIFACT_NAME.fullmatch(name)
             and isinstance(file, str) and NAME.fullmatch(file) and file != MANIFEST
             and isinstance(digest, str) and _DIGEST.fullmatch(digest)
             and isinstance(kind, str) and _KIND.fullmatch(kind)

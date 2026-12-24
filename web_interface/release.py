@@ -72,6 +72,7 @@ from tennis_api.model_registry import ModelRegistry, PromotionRefused
 from tennis_api.models.canonical import MatchProbability, PredictionContext
 from tennis_api.source_policy import load_policy
 from web_interface.artifacts import (
+    ARTIFACT_NAME,
     DIRECTORY,
     MANIFEST,
     MANIFEST_BYTES,
@@ -256,6 +257,8 @@ def release(stage: HoldoutStage, ledger: EvaluationLedger, holdout: Path, develo
     require_same_predictions(model, data)
     digest = sha256(data)
     name = f"{provider}-{digest[:12]}"
+    if not ARTIFACT_NAME.fullmatch(name):
+        raise ReleaseRefused(f"the app does not accept {name} as an artifact name")
     limit = LocalAppConfig().max_artifact_bytes
     if len(data) > limit:
         raise ReleaseRefused(f"the model file would exceed the app's limit of {limit} bytes")
@@ -264,6 +267,10 @@ def release(stage: HoldoutStage, ledger: EvaluationLedger, holdout: Path, develo
         # Read again under the lock: the refit took minutes.
         document, registry = read_registry(root)
         entries = read_artifacts(root)
+        if any(item.model_version == version for item in registry.entries):
+            raise ReleaseRefused(
+                f"{version} was released before; a model is released once, and newer results "
+                "do not refresh it (use rollback to make it active again)")
         registry = registry.register(
             model.candidate(digest, stage.dataset.digest, code_version), at=now, actor=approver
         ).record_evaluation(version, model.evidence, at=now, actor=approver).promote(

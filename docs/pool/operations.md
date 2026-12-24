@@ -145,7 +145,7 @@ because the model knows players by those IDs only. The app refuses other
 namespaces. An ID in that namespace that the model has no result for is rated
 as a newcomer and reported as missing history. An information cutoff earlier
 than the model's latest results is refused too. The model does not learn new
-results by itself (#97).
+results by itself (#97), and releasing the same model again to pick them up is refused.
 
 **Go back to an earlier model.** Once a second model has been released, this
 makes an earlier one active again. The running app follows at once:
