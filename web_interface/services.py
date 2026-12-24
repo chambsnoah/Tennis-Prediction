@@ -625,14 +625,18 @@ class LocalServices:
         trigger = RefreshTrigger(_choice(request, "trigger", "user_request", TRIGGERS))
         store = self._history_store()
         history = store.load() if store else RecommendationHistory()
-        # monitoring.json is read only for a scheduled refresh, so a broken file never
-        # blocks a refresh the user asked for. A scheduled refresh also needs the
-        # history folder: the stored snapshot is what marks its slot as used.
+        # The schedule is read only for a scheduled refresh; one the user asked for reads
+        # monitoring.json only to admit a released model. A scheduled refresh also needs
+        # the history folder: the stored snapshot is what marks its slot as used.
         schedule = None
         if trigger is RefreshTrigger.SCHEDULE:
             if store is None or not store.configured():
                 raise ServiceError("refresh_history_not_configured", 409)
-            schedule = self._monitoring().schedule(event_id)
+            monitoring = self._monitoring()
+            if scenarios.artifact.spec.kind == RELEASED_KIND:
+                # The slot and the model must be allowed by one and the same file.
+                require_promoted(scenarios.artifact, monitoring.registry)
+            schedule = monitoring.schedule(event_id)
         refresh = authorize_refresh(trigger, event_id=event_id, now=now,
                                     deadline=terms.deadline, history=history,
                                     schedule=schedule)
