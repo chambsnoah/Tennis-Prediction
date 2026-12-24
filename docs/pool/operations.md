@@ -108,8 +108,9 @@ Use the same computer, code version and installed packages as the holdout run,
 because the command repeats its training and refuses any difference.
 
 Before `release` or `rollback`, save and close `monitoring.json` everywhere it
-is open, and open it again only afterwards. An older copy saved later would put
-the previous model back without a new approval.
+is open, and open it again only afterwards. The same goes for a Python session
+that has read it. An older copy saved later would put the previous model back
+without a new approval.
 
 1. **See what may be released.** This changes nothing. Give the same files as
    for the holdout, plus the two report folders and the pool directory:
@@ -141,15 +142,17 @@ the previous model back without a new approval.
    ```
 
    Restart the app if it was already running. If you pin the manifest with
-   `TENNIS_ARTIFACT_MANIFEST_SHA256`, use the printed `manifest_sha256`.
+   `TENNIS_ARTIFACT_MANIFEST_SHA256`, first check that
+   `artifacts/manifest.json` lists only models you know, because the new pin
+   approves all of them. Then use the printed `manifest_sha256`.
 
 If the release stops partway, run `plan` again. `active_model` shows whether
 the model was promoted. If it was not, run `release` again. If it was, the
 release is complete, and only the summary is missing. If `plan` refuses the
 evidence, look at the end of `registry` in `monitoring.json` instead: a last
 entry with the action `promote` names the active model. Either way the manifest
-may have changed, so a pinned app may refuse to start with the old pin. Print
-the new one:
+may have changed, so a pinned app may refuse to start with the old pin. Check
+the manifest as in step 3, then print the new pin:
 
 ```bash
 shasum -a 256 ~/tennis-pool/artifacts/manifest.json
