@@ -148,13 +148,19 @@ than the model's latest results is refused too. The model does not learn new
 results by itself (#97), and releasing the same model again to pick them up is refused.
 
 **Go back to an earlier model.** Once a second model has been released, this
-makes an earlier one active again. The running app follows at once:
+makes an earlier one active again:
 
 ```bash
 uv run --locked --all-extras python -m web_interface.release rollback \
   --pool-root ~/tennis-pool --to <earlier artifact name> \
   --approved-by "<your name>" --reason "<why>"
 ```
+
+Then choose the earlier artifact in the dashboard. A running app refuses new
+requests for the other model at once, but a recommendation it had already
+started still finishes and is saved. Restart the app if it was started before
+the earlier model was released, because it reads the list of artifacts only
+at start.
 
 The first release has nothing earlier to go back to. To stop using it, start
 the app without `--released-model`. The app then makes no recommendations, as

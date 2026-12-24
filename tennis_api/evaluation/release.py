@@ -50,6 +50,7 @@ import tempfile
 from typing import Any
 
 from tennis_api.evaluation.candidates import (
+    ArtifactError,
     CandidateProvider,
     elo_record,
     load_artifact_document,
@@ -209,7 +210,7 @@ def _predictions(
             if any(known.setdefault(match, y) != y for match, (_, y) in rows.items()):
                 raise ReleaseRefused(f"{path} gives one match two outcomes")
             result[name] = rows
-    except (KeyError, TypeError, ValueError) as error:
+    except (KeyError, TypeError, ValueError, OverflowError) as error:
         if isinstance(error, ReleaseRefused):
             raise
         raise ReleaseRefused(f"{path} is malformed") from None
@@ -535,7 +536,13 @@ def _elo_parameters(stored: Mapping[str, Any]) -> EloParameters:
         for key, value in stored.items()
     }
     parameters = EloParameters(**values)
-    if elo_record(parameters) != stored:
+    # Only the half-life and shrinkage may be infinite, and nothing may be NaN.
+    if any(
+        not math.isfinite(value)
+        and (math.isnan(value) or key not in ("half_life_days", "shrinkage"))
+        for key, value in values.items()
+        if isinstance(value, float)
+    ) or elo_record(parameters) != stored:
         raise ValueError("malformed Elo parameters")
     return parameters
 
@@ -613,7 +620,9 @@ def load_document(data: bytes) -> StoredModel:
             raise ReleaseRefused("unknown released model kind")
         if provider.model_version != document["model_version"]:
             raise ReleaseRefused("the stored model is not the version the file names")
-    except (KeyError, TypeError, AttributeError, OverflowError) as error:
+    except (ReleaseRefused, ArtifactError):
+        raise
+    except (KeyError, TypeError, AttributeError, ValueError, OverflowError) as error:
         raise ReleaseRefused(f"malformed released model ({type(error).__name__})") from None
     return StoredModel(
         provider,

@@ -225,6 +225,8 @@ def test_a_report_other_than_the_recorded_one_is_refused(stage, evidence):
     lambda rows: rows[0].__setitem__(1, 1 - rows[0][1] / 2),
     lambda rows: rows.append(rows[0]),
     lambda rows: rows[0].pop(),
+    lambda rows: rows[0].__setitem__(2, float("inf")),
+    lambda rows: rows[0].__setitem__(1, 10 ** 400),
 ])
 def test_predictions_that_do_not_score_to_the_report_are_refused(stage, evidence, change):
     path = evidence.holdout / "predictions.json"
@@ -351,6 +353,14 @@ def test_a_refused_release_writes_nothing(stage, evidence, pool, monkeypatch):
         patch.setattr(release_command, "sha256", lambda data: "NOT-A-NAME" * 2)
         with pytest.raises(ReleaseRefused, match="does not accept"):
             run_release(stage, evidence, pool, evidence.baseline)
+    real_refit = release_command.refit
+
+    def claimed_again(*args):
+        model = real_refit(*args)
+        registration = holdout_run.recorded_registration(evidence.ledger, "invented-holdout")
+        evidence.ledger.claim_holdout(registration, NOW, "invented second look")
+        return model
+
     real = evaluation_release._run_provider
 
     def drifted(*args):
@@ -360,6 +370,12 @@ def test_a_refused_release_writes_nothing(stage, evidence, pool, monkeypatch):
     with pytest.raises(ReleaseRefused, match="does not reproduce the recorded holdout run"):
         run_release(stage, evidence, pool, evidence.baseline)
     assert _tree(pool) == before
+    # A second claim recorded while the model was being refitted.
+    monkeypatch.setattr(evaluation_release, "_run_provider", real)
+    monkeypatch.setattr(release_command, "refit", claimed_again)
+    with pytest.raises(ReleaseRefused, match="has 2, 1 contaminated"):
+        run_release(stage, evidence, pool, evidence.baseline)
+    assert {**_tree(pool), ".release.lock": b""} == {**before, ".release.lock": b""}
 
 
 def test_a_baseline_is_released_promoted_and_served(stage, dataset, evidence, pool, tmp_path):
@@ -390,6 +406,12 @@ def test_a_baseline_is_released_promoted_and_served(stage, dataset, evidence, po
     answer = services.predict(request)
     assert answer["artifact_sha256"] == summary["artifact_sha256"]
     assert answer["prediction"]["model_version"] == summary["model_version"] == registry.active()
+    # The worker hashes the very bytes it loads: a same-length change is refused.
+    original = path.read_bytes()
+    path.write_bytes(original[:-1] + b" ")
+    with pytest.raises(ServiceError, match="artifact_digest_mismatch"):
+        services.predict(request)
+    path.write_bytes(original)
     # Not promoted (any more): the same pinned file is refused.
     (pool / "monitoring.json").unlink()
     with pytest.raises(ServiceError, match="artifact_not_promoted"):
@@ -516,6 +538,10 @@ def test_an_ml_candidate_keeps_its_fit_and_only_its_state_moves_on(
     lambda document: document.update(state_as_of="2001-01-01T00:00:00+00:00"),
     lambda document: document["artifact"]["parameters"].update(k=32.0),
     lambda document: document["artifact"]["parameters"].update(k="0x1p99999"),
+    lambda document: document["artifact"]["parameters"].update(k="nan"),
+    lambda document: document["artifact"]["parameters"].update(slope_bo3="inf"),
+    lambda document: document["artifact"]["parameters"].update(shrinkage="nan"),
+    lambda document: document["artifact"]["parameters"].update(k="1e9999"),
     lambda document: document["artifact"]["config"].update(prior_rating="x"),
     lambda document: document["artifact"].pop("surface_aware"),
     lambda document: document["matches"][0].pop("surface"),
@@ -523,7 +549,7 @@ def test_an_ml_candidate_keeps_its_fit_and_only_its_state_moves_on(
 def test_a_malformed_released_file_is_refused(released_elo, change):
     document = json.loads(released_elo)
     change(document)
-    with pytest.raises(ValueError):
+    with pytest.raises(ReleaseRefused):
         load_document(json.dumps(document).encode())
     artifact = SimpleNamespace(data=json.dumps(document).encode())
     with pytest.raises(ServiceError, match="invalid_artifact"):

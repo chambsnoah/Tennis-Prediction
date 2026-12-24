@@ -265,6 +265,8 @@ def release(stage: HoldoutStage, ledger: EvaluationLedger, holdout: Path, develo
     version = model.provider.model_version
     with _locked(root):
         # Read again under the lock: the refit took minutes.
+        if verify_holdout(stage, ledger, holdout) != evidence:
+            raise ReleaseRefused("the holdout evidence changed during the release")
         document, registry = read_registry(root)
         entries = read_artifacts(root)
         if any(item.model_version == version for item in registry.entries):
