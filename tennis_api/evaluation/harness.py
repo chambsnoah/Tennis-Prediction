@@ -738,8 +738,11 @@ def _run_provider(
     steps: tuple[_EventStep, ...],
     config: EvaluationConfig,
     thresholds: EvaluationThresholds,
+    provider: MatchProbabilityProvider | None = None,
 ) -> ProviderFoldResult:
-    provider = factory.fit(window)
+    """``provider`` is ``factory``'s own fit on ``window``, when the caller keeps it."""
+    if provider is None:
+        provider = factory.fit(window)
     observe = getattr(provider, "observe", None)
     observe_statistics = getattr(provider, "observe_statistics", None)
     observe_information = getattr(provider, "observe_information", None)

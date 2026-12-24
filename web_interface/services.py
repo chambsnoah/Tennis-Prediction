@@ -25,6 +25,7 @@ from typing import Any
 from tennis_api.models.canonical import (
     Draw, Event, MatchProbability, PlayerId, PredictionContext, Provenance, RankingSnapshot,
 )
+from tennis_api.model_registry import ModelRegistry
 from tennis_api.models.identity import IdentityRegistry
 from tennis_pool.history import (
     RecommendationHistory, RecommendationSnapshot, RefreshTrigger, authorize_refresh,
@@ -32,7 +33,7 @@ from tennis_pool.history import (
 )
 from tennis_pool.ledger import EntryState, Pair
 from tennis_pool.workbooks import WorkbookImportError, WorkbookLimits, WorkbookPreview, preview_workbook
-from web_interface.artifacts import ArtifactRef, ArtifactStore, load_provider
+from web_interface.artifacts import RELEASED_KIND, ArtifactRef, ArtifactStore, load_provider
 from web_interface.config import LocalAppConfig
 from web_interface.dashboard import SeasonInputs, SeasonJob, load_season, mode
 from web_interface.errors import ServiceError, safe_code
@@ -278,6 +279,13 @@ def summarize_preview(preview: WorkbookPreview, upload_sha256: str) -> dict[str,
     }
 
 
+def require_promoted(ref: ArtifactRef, registry: ModelRegistry) -> None:
+    """A released model is served only while it is the registry's active version."""
+    active = registry.active_candidate()
+    if active is None or active.artifact_sha256 != ref.sha256:
+        raise ServiceError("artifact_not_promoted", 409)
+
+
 def workbook_preview_job(job: WorkbookPreviewJob) -> dict[str, object]:
     return summarize_preview(preview_staged(job), job.sha256)
 
@@ -454,9 +462,16 @@ class LocalServices:
                 "web_interface.services:workbook_preview_job", job)
         return result
 
+    def _artifact(self, name: object) -> ArtifactRef:
+        ref = self.artifacts.resolve(name)
+        if ref.spec.kind == RELEASED_KIND:
+            assert self.config.pool_root is not None  # resolve() found it there
+            require_promoted(ref, load_monitoring(self.config.pool_root).registry)
+        return ref
+
     def predict(self, data: object) -> dict[str, object]:
         request = _object(data, {"artifact", "context"})
-        artifact = self.artifacts.resolve(request.get("artifact"))
+        artifact = self._artifact(request.get("artifact"))
         context = _contract(PredictionContext, request.get("context"), "invalid_prediction_context")
         result: dict[str, object] = self.runner.run(
             "web_interface.services:prediction_job",
@@ -464,7 +479,7 @@ class LocalServices:
         return result
 
     def _scenario_job(self, request: Mapping[str, Any]) -> ScenarioJob:
-        artifact = self.artifacts.resolve(request.get("artifact"))
+        artifact = self._artifact(request.get("artifact"))
         draw = _contract(Draw, request.get("draw"), "invalid_draw")
         withdrawals = request.get("withdrawal_probabilities", {})
         if not isinstance(withdrawals, dict) or len(withdrawals) > MAX_WITHDRAWALS:

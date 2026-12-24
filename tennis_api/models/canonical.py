@@ -67,6 +67,17 @@ class EntryKind(str, Enum):
     BYE = "bye"
 
 
+_HINTS: dict[type, dict[str, Any]] = {}
+
+
+def _hints(contract: type) -> Mapping[str, Any]:
+    """A contract's resolved field types, kept: resolving them again for every
+    record dominated the time to read a long match history."""
+    if contract not in _HINTS:
+        _HINTS[contract] = get_type_hints(contract)
+    return _HINTS[contract]
+
+
 def _value(value: Any, annotation: Any, *, wire: bool) -> Any:
     """Validate constructors and decode JSON using the same closed field types."""
     origin = get_origin(annotation)
@@ -113,7 +124,7 @@ def _value(value: Any, annotation: Any, *, wire: bool) -> Any:
             or value["schema_version"] != SCHEMA_VERSION
         ):
             raise ValueError("Missing or unsupported schema_version")
-        hints = get_type_hints(annotation)
+        hints = _hints(annotation)
         return annotation(
             **{key: _value(item, hints[key], wire=True) for key, item in value.items()}
         )
@@ -171,7 +182,7 @@ class Contract:
     _omitted_when_none: ClassVar[frozenset[str]] = frozenset()
 
     def __post_init__(self) -> None:
-        for name, annotation in get_type_hints(type(self)).items():
+        for name, annotation in _hints(type(self)).items():
             if get_origin(annotation) is ClassVar:
                 continue
             _value(getattr(self, name), annotation, wire=False)

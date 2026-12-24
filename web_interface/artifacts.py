@@ -13,10 +13,12 @@ pinned digest, and the loader deserializes those same verified bytes, so the
 file cannot be swapped between check and use and no artifact buffer is held by
 the server or by a request that is refused as ``busy``.
 
-No calibrated provider exists yet, so no loader is registered by default and
-prediction routes refuse with ``no_provider_loader``. Loaders are configured in
-code (``LocalAppConfig.provider_loaders``), never by a request or environment
-variable. Pickle-based legacy artifacts are not loadable through this boundary.
+No loader is registered by default, so prediction routes refuse with
+``no_provider_loader``. Loaders are configured in code
+(``LocalAppConfig.provider_loaders``), never by a request or environment
+variable; ``python -m web_interface --released-model`` registers the one for
+models written by ``web_interface.release``. Pickle-based legacy artifacts are
+not loadable through this boundary.
 """
 
 from __future__ import annotations
@@ -38,6 +40,9 @@ from web_interface.files import NAME, read_bounded
 DIRECTORY = "artifacts"
 MANIFEST = "manifest.json"
 MANIFEST_BYTES = 256 * 1024
+RELEASED_KIND = "released-model"
+"""Artifacts written by ``web_interface.release``; served only while promoted."""
+RELEASED_LOADERS = ((RELEASED_KIND, "web_interface.release:load_released_model"),)
 _ARTIFACT = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 _KIND = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 _DIGEST = re.compile(r"[0-9a-f]{64}")
