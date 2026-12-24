@@ -354,6 +354,16 @@ def test_a_refused_release_writes_nothing(stage, evidence, pool, monkeypatch):
         patch.setattr(release_command, "sha256", lambda data: "NOT-A-NAME" * 2)
         with pytest.raises(ReleaseRefused, match="does not accept"):
             run_release(stage, evidence, pool, evidence.baseline)
+    for limit, name in (("MANIFEST_BYTES", "manifest"), ("MONITORING_BYTES", "monitoring")):
+        with monkeypatch.context() as patch:
+            patch.setattr(release_command, limit, 10)
+            with pytest.raises(ReleaseRefused, match=f"{name}.json would exceed"):
+                run_release(stage, evidence, pool, evidence.baseline)
+        assert not (pool / "artifacts").exists()
+    shared = SimpleNamespace(**{**vars(evidence), "ledger": EvaluationLedger(pool / ".release")})
+    with pytest.raises(ReleaseRefused, match="share one lock file"):
+        run_release(stage, shared, pool, evidence.baseline)
+    before = _tree(pool)
     real_refit = release_command.refit
 
     def claimed_again(*args):
@@ -451,12 +461,16 @@ def test_no_claim_can_be_recorded_while_a_release_is_committed(
     write, held = release_command._write_registry, []
 
     def checked(*args):
-        with evidence.ledger.path.with_name("ledger.jsonl.lock").open("a") as lock:
+        with evidence.ledger.lock_path.open("a") as lock:
             with pytest.raises(BlockingIOError):
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         held.append(True)
         write(*args)
 
+    # The lock is the same one for a ledger opened through a symlink.
+    link = evidence.root / "link.jsonl"
+    link.symlink_to(evidence.ledger.path)
+    assert EvaluationLedger(link).lock_path == evidence.ledger.lock_path
     monkeypatch.setattr(release_command, "_write_registry", checked)
     run_release(stage, evidence, pool, evidence.baseline)
     assert held == [True]

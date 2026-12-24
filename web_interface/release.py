@@ -181,10 +181,14 @@ def _locked(root: Path) -> Iterator[None]:
         os.close(handle)
 
 
+def _require_size(name: str, data: bytes, limit: int) -> None:
+    if len(data) > limit:
+        raise ReleaseRefused(f"{name} would exceed the app's limit of {limit} bytes")
+
+
 def _replace(path: Path, data: bytes, limit: int) -> None:
     """Write through an owner-only temporary file, an fsync and an atomic replace."""
-    if len(data) > limit:
-        raise ReleaseRefused(f"{path.name} would exceed the app's limit of {limit} bytes")
+    _require_size(path.name, data, limit)
     descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
         with os.fdopen(descriptor, "wb") as stream:
@@ -206,10 +210,17 @@ def _pretty(document: dict[str, Any]) -> bytes:
     return (json.dumps(document, indent=1, sort_keys=True) + "\n").encode()
 
 
-def _write_registry(root: Path, document: dict[str, Any], registry: ModelRegistry) -> None:
+def _registry_file(document: dict[str, Any], registry: ModelRegistry) -> bytes:
+    """``monitoring.json`` with ``registry`` in it, checked as the app will read it."""
     document = {**document, "registry": registry.to_dict()}
-    parse_monitoring(document)  # what the app will read
-    _replace(root / MONITORING_FILE, _pretty(document), MONITORING_BYTES)
+    parse_monitoring(document)
+    data = _pretty(document)
+    _require_size(MONITORING_FILE, data, MONITORING_BYTES)
+    return data
+
+
+def _write_registry(root: Path, data: bytes) -> None:
+    _replace(root / MONITORING_FILE, data, MONITORING_BYTES)
 
 
 def _approval(approved_by: str | None, reason: str | None) -> tuple[str, str]:
@@ -248,6 +259,9 @@ def release(stage: HoldoutStage, ledger: EvaluationLedger, holdout: Path, develo
             code_version: str, now: datetime) -> dict[str, Any]:
     """Write, register and promote ``provider``; every refusal comes before any write."""
     approver, why = _approval(approved_by, reason)
+    if ledger.lock_path.resolve() == (root / LOCK).resolve():
+        raise ReleaseRefused("the ledger and the pool directory would share one lock file; "
+                             "move the ledger")
     evidence = verify_holdout(stage, ledger, holdout)
     decisions = verify_development(stage, development)
     read_registry(root)
@@ -260,8 +274,7 @@ def release(stage: HoldoutStage, ledger: EvaluationLedger, holdout: Path, develo
     if not ARTIFACT_NAME.fullmatch(name):
         raise ReleaseRefused(f"the app does not accept {name} as an artifact name")
     limit = LocalAppConfig().max_artifact_bytes
-    if len(data) > limit:
-        raise ReleaseRefused(f"the model file would exceed the app's limit of {limit} bytes")
+    _require_size("the model file", data, limit)
     version = model.provider.model_version
     # The ledger stays locked until the registry is written, so no second claim
     # can be recorded between this check and the promotion it allows.
@@ -279,15 +292,17 @@ def release(stage: HoldoutStage, ledger: EvaluationLedger, holdout: Path, develo
             model.candidate(digest, stage.dataset.digest, code_version), at=now, actor=approver
         ).record_evaluation(version, model.evidence, at=now, actor=approver).promote(
             version, at=now, approved_by=approver, reason=why)
-        folder = root / DIRECTORY
-        folder.mkdir(mode=0o700, exist_ok=True)
         entry = {"name": name, "file": f"{name}.json", "kind": RELEASED_KIND, "sha256": digest,
                  "bytes": len(data)}
         manifest = _pretty({"schema_version": 1, "artifacts": [
             *(item for item in entries if item["name"] != name), entry]})
+        _require_size(MANIFEST, manifest, MANIFEST_BYTES)
+        monitoring = _registry_file(document, registry)
+        folder = root / DIRECTORY
+        folder.mkdir(mode=0o700, exist_ok=True)
         _replace(folder / f"{name}.json", data, limit)
         _replace(folder / MANIFEST, manifest, MANIFEST_BYTES)
-        _write_registry(root, document, registry)
+        _write_registry(root, monitoring)
     return {
         "stage": "release",
         "provider": provider,
@@ -323,7 +338,7 @@ def rollback(root: Path, to: str, *, approved_by: str | None, reason: str | None
         if data is None or sha256(data) != entry["sha256"]:
             raise ReleaseRefused(f"the file of artifact {to} is missing or changed")
         registry = registry.rollback(version, at=now, approved_by=approver, reason=why)
-        _write_registry(root, document, registry)
+        _write_registry(root, _registry_file(document, registry))
     return {
         "stage": "rollback",
         "artifact": to,

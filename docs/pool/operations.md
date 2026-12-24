@@ -105,8 +105,11 @@ Before the holdout, check that the registration's `candidates` include `elo`,
 holdout cannot be released afterwards.
 
 Use the same computer, code version and installed packages as the holdout run,
-because the command repeats its training and refuses any difference. Stop
-editing `monitoring.json` while it runs.
+because the command repeats its training and refuses any difference.
+
+Before `release` or `rollback`, save and close `monitoring.json` everywhere it
+is open, and open it again only afterwards. An older copy saved later would put
+the previous model back without a new approval.
 
 1. **See what may be released.** This changes nothing. Give the same files as
    for the holdout, plus the two report folders and the pool directory:
@@ -142,9 +145,11 @@ editing `monitoring.json` while it runs.
 
 If the release stops partway, run `plan` again. `active_model` shows whether
 the model was promoted. If it was not, run `release` again. If it was, the
-release is complete, and only the summary is missing. Either way the manifest
+release is complete, and only the summary is missing. If `plan` refuses the
+evidence, look at the end of `registry` in `monitoring.json` instead: a last
+entry with the action `promote` names the active model. Either way the manifest
 may have changed, so a pinned app may refuse to start with the old pin. Print
-the new one once `plan` accepts the folder:
+the new one:
 
 ```bash
 shasum -a 256 ~/tennis-pool/artifacts/manifest.json
