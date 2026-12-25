@@ -1515,10 +1515,17 @@ steps are in [local operation](pool/operations.md#monitor-the-model).
   promoted. The cutoff is the event's UTC start, as in the evaluation, or now
   when that is earlier. The clock is read again just before writing, and a match whose stated
   start has passed is refused. The start time is the operator's statement: no
-  approved source gives one, and none gives a draw before it is played. The
+  approved source gives one. The
   event's end date, rounds and format are derived from its schedule facts by the
   ingestion's rules, so the file replaces `events.json` here. Cohorts are the
   evaluation's surface, format, level and round.
+- *Filling that file.* `python -m web_interface.draw_list` lists one round from
+  the event's live Wikipedia draw page (`source_policy.require_live_draws`, for
+  this purpose only). It uses the ingestion's parsing and page IDs. The operator
+  types the event's facts and the start of the round's first match. Pairs it
+  cannot read, resolve or place, and pairs with a result, are named and left out.
+  Requests are serial, with `maxlag` and `Retry-After`; the revision and read
+  time go in a `.source.json` file beside the list.
 - *Match names.* The dataset numbers matches by their place in the finished
   draw. Two players meet at most once in a knockout draw, so a logged match is
   named `enwiki-draw:<page id>.<player page id>.<player page id>`, and a result

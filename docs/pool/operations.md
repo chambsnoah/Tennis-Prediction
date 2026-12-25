@@ -229,8 +229,8 @@ events. Missing matches are not an error, but they lower `coverage` in the repor
    - `starts_at` is the scheduled start with its time zone. The command trusts
      it, so copy it carefully.
 
-   You write this file by hand from the published draw. No command looks up
-   draws: a monthly dump comes too late, and no live source is approved.
+   You can write this file by hand, or let a command
+   [fill it from Wikipedia](#fill-the-file-from-wikipedia).
 2. Save the predictions:
 
    ```bash
@@ -242,6 +242,37 @@ events. Missing matches are not an error, but they lower `coverage` in the repor
    adding to the same file, because a match already saved is left as it was.
    Check that `with_missing_inputs` is what you expect. A wrong player number
    looks like a player with no history.
+
+### Fill the file from Wikipedia
+
+This command reads one event's live draw page on English Wikipedia and writes
+the matches of one round to a new file. It saves no predictions. You still run
+`log` yourself. Run it for each round, before that round's first match:
+
+```bash
+uv run --locked --all-extras python -m web_interface.draw_list --draw "<name of the singles draw article>" --start-date 2027-01-18 --surface hard --level "Grand Slam" --places 128 --round 1 --starts-at 2027-01-18T11:00:00+11:00 --out <new matches file>
+```
+
+- Copy the article's name exactly, for example `2027 <event> – Men's singles`.
+  Use only events of the ATP season article. The command cannot tell a
+  Challenger or a women's draw named only "Singles" from an ATP draw.
+- You type the event's facts, as described above. `--starts-at` is when the
+  **first match of that round** starts, with its time zone. It is used for every
+  match of the round. The page does not show start times, and the command never
+  makes one up.
+- `left_out` in the answer names every place it did not list, and why. Common
+  reasons are a player not known yet, a qualifier not filled in, a player without
+  an article, or a match that already has a score. Wait and run it again with a
+  new `--out` name if a place is filled in later, but before the round starts.
+  You can log both files: a match already saved is left alone.
+- A second file, `<name>.source.json`, keeps the version of the page that was
+  read, when, and the players' names. Compare a few names with the published
+  draw before you run `log`: anyone can edit Wikipedia.
+- If it says Wikipedia is busy, wait and try again later. Do not run several
+  copies at once. Keep both files private and outside the pool folder.
+
+The [source policy](../data/HISTORICAL_SOURCE_POLICY.md#live-draw-pages-2026-12-25)
+allows live pages for this list only. Results still come from the monthly dump.
 
 ### After the event
 
