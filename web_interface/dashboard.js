@@ -175,10 +175,11 @@
 
     function refusal(code) { return Object.assign(new Error(code), { code }); }
 
-    // Some explanations quote player IDs; show the names the page knows instead. IDs may
-    // hold dots, but a dot at the end belongs to the sentence.
+    // Some explanations quote player IDs; show the names the page knows instead. A dot at
+    // the end belongs to the sentence, unless a known ID ends in one.
     function withNames(text) {
         return text.replace(/[A-Za-z0-9._:-]+/g, word => {
+            if (Object.hasOwn(state.names, word)) return name(word);
             let end = word.length;
             while (end && '.:'.includes(word[end - 1])) end -= 1;
             const id = word.slice(0, end);

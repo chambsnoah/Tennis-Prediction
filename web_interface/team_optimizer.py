@@ -29,14 +29,19 @@ def _undominated(teams: list[_Team]) -> list[_Team]:
     return kept
 
 
+def _exact(amount: float) -> Fraction:
+    """An amount as written: thirty prices of 0.1 make exactly 3."""
+    return Fraction(str(amount))
+
+
 def best_team(points: Mapping[str, float], costs: Mapping[str, float], budget: float,
               team_size: int) -> list[str]:
     """The highest-scoring ``team_size`` players that fit ``budget``."""
-    # Whole-number prices, exact as written: adding 0.1 thirty times must cost 3, not more.
-    exact = {name: Fraction(str(costs[name])) for name in points}
+    # Whole-number prices, so that adding them never rounds.
+    exact = {name: _exact(costs[name]) for name in points}
     scale = lcm(*(price.denominator for price in exact.values()))
     prices = {name: int(price * scale) for name, price in exact.items()}
-    available = floor(Fraction(str(budget)) * scale)
+    available = floor(_exact(budget) * scale)
     by_cost: defaultdict[int, list[str]] = defaultdict(list)
     for name in sorted(points, key=lambda name: (-points[name], name)):
         # Of equally priced players only the best team_size can ever be needed.
@@ -88,7 +93,7 @@ def optimize_team(
     costs = {name: records[name].cost for name in scores}
     best = best_team(scores, costs, budget, team_size)
     best.sort(key=lambda name: (-scores[name], name))
-    total_cost = sum(costs[name] for name in best)
+    total_cost = float(sum(_exact(costs[name]) for name in best))
     return {
         "team_roster": [{
             "name": name, "seed": records[name].seed, "cost": records[name].cost,

@@ -32,9 +32,9 @@ from web_interface.artifacts import ArtifactStore, VerifiedArtifact, load_provid
 from web_interface.config import REPOSITORY_ROOT, LocalAppConfig
 from web_interface.errors import ServiceError
 from web_interface.jobs import JobLimits, JobRunner
-from web_interface.legacy_data import Gender, LegacyCatalog
+from web_interface.legacy_data import Gender, LegacyCatalog, PlayerRecord
 from web_interface.services import TARGETS, LocalServices, MatchSimulationJob
-from web_interface.team_optimizer import best_team
+from web_interface.team_optimizer import best_team, optimize_team
 
 START = datetime(2026, 1, 1, tzinfo=timezone.utc)
 CUTOFF = START + timedelta(hours=1)
@@ -899,6 +899,13 @@ def test_fractional_costs_that_fill_the_budget_exactly_still_fit(cost, team_size
     assert sorted(best_team(points, costs, budget, team_size)) == names
     with pytest.raises(ServiceError, match="budget_too_small"):
         best_team(points, costs | {"P00": cost + 1e-9}, budget, team_size)
+
+
+def test_reported_total_cost_never_rounds_above_the_budget():
+    players = [PlayerRecord(name=f"P{n:02}", seed=n + 1, cost=0.1, p_factor=0, n_factor=0)
+               for n in range(30)]
+    result = optimize_team(players, None, budget=3, team_size=30, seed=1)
+    assert (result["total_cost"], result["budget_used"]) == (3, 100)
 
 
 def test_team_totals_are_rounded_for_display(legacy_root, client):
