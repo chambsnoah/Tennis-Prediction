@@ -9,8 +9,10 @@
     other than the promoted one are refused, and nothing is written.
 ``check``
     reads results from an enwiki dataset and writes the new ones to the private
-    file ``--out`` for a person to compare with the articles. It imports nothing
-    and prints the ``results_digest`` of all of them.
+    file ``--out`` for a person to compare with the articles, with the results
+    the ingestion had to leave out. It imports nothing and prints a
+    ``results_digest`` that binds the results, which ones are new and what was
+    left out.
 ``import``
     reads the same results again and refuses unless they have that
     ``--results-digest``; then stores them as verified by ``--verified-by``.
@@ -48,10 +50,12 @@ from __future__ import annotations
 import argparse
 from collections import Counter
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime, time, timedelta, timezone
 import json
 import math
+import os
+import re
 from pathlib import Path
 import sys
 from typing import Any
@@ -67,7 +71,7 @@ from tennis_api.evaluation.data import (
 from tennis_api.evaluation.enwiki_run import POLICY, PrivateOutputRefused, require_private_output
 from tennis_api.evaluation.harness import PredictionUnavailable, _round_label
 from tennis_api.evaluation.release import ReleaseRefused, StoredModel, load_document
-from tennis_api.ingestion.draw_adapter import TWO_WEEK_PLACES
+from tennis_api.ingestion.draw_adapter import TWO_WEEK_PLACES, AdapterProblem
 from tennis_api.model_registry import ModelRegistry
 from tennis_api.models.canonical import (
     Event,
@@ -99,6 +103,8 @@ from web_interface.release import (
 JOURNAL = "predictions.jsonl"
 JOURNAL_BYTES = MONITORING_BYTES
 MATCHES_BYTES = 1024 * 1024
+# Kept free in monitoring.json, so a full log never blocks a release or rollback.
+STATE_BYTES = MONITORING_BYTES - 1024 * 1024
 _GENESIS = "0" * 64
 _DAY = timedelta(days=1)
 _EVENT_FACTS = ("start_date", "end_date", "surface", "best_of", "round_count", "level")
@@ -128,6 +134,8 @@ class Journal:
     tip: str
     events: Mapping[str, Event]
     """Each logged event as it was last predicted, by event ID."""
+    versions: tuple[Event, ...]
+    """Every logged event as it was predicted each time, in order."""
     records: tuple[PredictionRecord, ...]
 
 
@@ -147,7 +155,7 @@ def read_journal(root: Path) -> Journal:
     """Every logged prediction, with the chain verified."""
     data = _read(root, [JOURNAL], JOURNAL_BYTES) or b""
     tip = _GENESIS
-    events: dict[str, Event] = {}
+    versions: list[Event] = []
     records: list[PredictionRecord] = []
     try:
         if data and not data.endswith(b"\n"):
@@ -159,7 +167,7 @@ def read_journal(root: Path) -> Journal:
                 raise ValueError
             tip = chain
             event = Event.from_dict(entry["event"])
-            events[event.event_id] = event
+            versions.append(event)
             for item in entry["predictions"]:
                 record = PredictionRecord.from_dict(item["record"])
                 if (record.event_id != event.event_id
@@ -171,7 +179,8 @@ def read_journal(root: Path) -> Journal:
         raise MonitoringRefused(
             f"{JOURNAL} in the pool directory was changed or damaged; restore it from a backup"
         ) from None
-    return Journal(data, tip, events, tuple(records))
+    return Journal(data, tip, {event.event_id: event for event in versions}, tuple(versions),
+                   tuple(records))
 
 
 def reconcile(inputs: MonitoringInputs, journal: Journal) -> tuple[PredictionLog, int]:
@@ -243,6 +252,10 @@ def _fixture(item: Any, event: Event, where: str) -> Fixture:
     number = found["round_number"]
     if type(number) is not int or not 1 <= number <= event.round_count:
         raise ValueError(f"{where} needs a round_number from 1 to {event.round_count}")
+    # The source has no bracket for group matches, and the final may pair the same two again.
+    if "finals" in event.level.lower() and number < event.round_count - 1:
+        raise ValueError(f"{where} is a group match, whose result cannot be matched; list only "
+                         "the semifinals and the final")
     starts_at = datetime.fromisoformat(found["starts_at"])
     if starts_at.utcoffset() is None:
         raise ValueError(f"{where} needs a time zone in starts_at")
@@ -359,10 +372,11 @@ def log_predictions(root: Path, matches: Path, clock: Clock = _now) -> dict[str,
         monitoring = monitoring_file(document, predictions=log.to_dict())
         if records:
             _require_size(JOURNAL, data, JOURNAL_BYTES)
+            _require_size(MONITORING_FILE, monitoring, STATE_BYTES)
             _late(new, clock())  # loading the model and predicting took time
             _replace(root / JOURNAL, data, JOURNAL_BYTES)
         if records or restored:
-            _replace(root / MONITORING_FILE, monitoring, MONITORING_BYTES)
+            _replace(root / MONITORING_FILE, monitoring, STATE_BYTES)
     return {
         "stage": "log",
         "model_version": version,
@@ -388,11 +402,20 @@ class Results:
     new: frozenset[str]
     conflicts: tuple[str, ...]
     differences: tuple[str, ...]
+    absent: tuple[str, ...]
+    """Logged events that were over before the dump but are not in the dataset."""
+    omitted: tuple[AdapterProblem, ...]
+    """What the ingestion left out of the draws in scope, and why."""
     counts: Mapping[str, int]
 
     @property
     def digest(self) -> str:
-        return digest_json([outcome.to_dict() for outcome in self.outcomes])
+        """Of what the check file shows, so an import cannot add a result it did not list."""
+        return digest_json({
+            "outcomes": [outcome.to_dict() for outcome in self.outcomes],
+            "new": sorted(self.new), "conflicts": list(self.conflicts),
+            "differences": list(self.differences), "absent": list(self.absent),
+            "omitted": [asdict(problem) for problem in self.omitted]})
 
 
 def _require_admitted(dataset: EvaluationDataset, policy: Mapping[str, Any], today: date) -> date:
@@ -413,8 +436,19 @@ def _require_admitted(dataset: EvaluationDataset, policy: Mapping[str, Any], tod
     return dumped
 
 
+def _in_scope(problem: AdapterProblem, events: Mapping[str, Event], in_scope: set[str],
+              since: date) -> bool:
+    known = [key for key, event in events.items() if event.name == problem.draw_title]
+    if known:
+        return any(key in in_scope for key in known)
+    # A draw left out whole has no event or dates; its title names the year.
+    year = re.search(r"\d{4}", problem.draw_title)
+    return year is None or int(year.group()) >= since.year
+
+
 def find_results(dataset: EvaluationDataset, policy: Mapping[str, Any], log: PredictionLog,
-                 journal: Journal, today: date) -> Results:
+                 journal: Journal, today: date,
+                 problems: tuple[AdapterProblem, ...] = ()) -> Results:
     """Every result since the first logged event, of events over before the dump."""
     dumped = _require_admitted(dataset, policy, today)
     if not journal.records:
@@ -449,8 +483,13 @@ def find_results(dataset: EvaluationDataset, policy: Mapping[str, Any], log: Pre
                 previous.event_id, previous.winner_id, previous.status) != (
                 outcome.event_id, outcome.winner_id, outcome.status):
             conflicts.append(name)
-    differences = [f"{key}.{fact}" for key in sorted(finished & set(journal.events)) for fact in _EVENT_FACTS
-                   if getattr(journal.events[key], fact) != getattr(events[key], fact)]
+    # Every version that was predicted from, not only the last one entered.
+    differences = sorted({
+        f"{event.event_id}.{fact}" for event in journal.versions if event.event_id in finished
+        for fact in _EVENT_FACTS if getattr(event, fact) != getattr(events[event.event_id], fact)})
+    absent = tuple(sorted(key for key, event in journal.events.items()
+                          if key not in events and event.end_date < dumped))
+    omitted = tuple(problem for problem in problems if _in_scope(problem, events, in_scope, since))
     predicted: dict[str, str] = {}
     for record in log.predictions:
         if record.event_id in finished:
@@ -460,14 +499,16 @@ def find_results(dataset: EvaluationDataset, policy: Mapping[str, Any], log: Pre
         if found is not None and label != _round_label(
                 found.round_number, events[found.event_id].round_count):
             differences.append(f"{name}.round")
+    differences.sort()
     return Results(
         outcomes=tuple(outcomes), matches=matches, new=frozenset(new),
-        conflicts=tuple(conflicts), differences=tuple(differences),
+        conflicts=tuple(conflicts), differences=tuple(differences), absent=absent, omitted=omitted,
         counts={
             "events": len(finished),
-            "events_not_in_dataset": sum(key not in events for key in journal.events),
+            "events_not_in_dataset": len(absent),
             "events_not_finished": len(in_scope) - len(finished),
             "events_without_prediction": len(finished - set(journal.events)),
+            "omitted_by_ingestion": len(omitted),
             "results": len(outcomes),
             "new_results": len(new),
             "conflicts": len(conflicts),
@@ -477,11 +518,25 @@ def find_results(dataset: EvaluationDataset, policy: Mapping[str, Any], log: Pre
         })
 
 
-def _new_private_file(path: Path) -> Path:
+def _new_private_file(path: Path, root: Path) -> Path:
     resolved = require_private_output(path)
+    if resolved.is_relative_to(root.resolve()):
+        raise MonitoringRefused(f"{path} is inside the pool directory; choose another folder")
     if resolved.exists() or not resolved.parent.is_dir():
         raise MonitoringRefused(f"{path} must be a new file in an existing folder")
     return resolved
+
+
+def _publish(out: Path, data: bytes) -> None:
+    """Write a new file whole; one that appeared meanwhile is kept, not replaced."""
+    staged = out.with_name(f".{out.name}.{os.getpid()}.part")
+    _replace(staged, data, MONITORING_BYTES)
+    try:
+        os.link(staged, out)
+    except FileExistsError:
+        raise MonitoringRefused(f"{out.name} must be a new file") from None
+    finally:
+        staged.unlink()
 
 
 def _state(root: Path) -> tuple[dict[str, Any], MonitoringInputs, Journal, PredictionLog, int]:
@@ -492,12 +547,13 @@ def _state(root: Path) -> tuple[dict[str, Any], MonitoringInputs, Journal, Predi
 
 
 def check_results(root: Path, dataset: EvaluationDataset, policy: Mapping[str, Any], out: Path,
-                  clock: Clock = _now) -> dict[str, Any]:
+                  clock: Clock = _now, problems: tuple[AdapterProblem, ...] = (),
+                  ) -> dict[str, Any]:
     """Write the results a person must verify; the pool directory is not changed."""
-    out = _new_private_file(out)
+    out = _new_private_file(out, root)
     with _locked(root):
         _, _, journal, log, _ = _state(root)
-    results = find_results(dataset, policy, log, journal, clock().date())
+    results = find_results(dataset, policy, log, journal, clock().date(), problems)
     predicted = {record.match_id for record in log.predictions}
     rows = []
     for name, match in sorted(results.matches.items()):
@@ -519,14 +575,18 @@ def check_results(root: Path, dataset: EvaluationDataset, policy: Mapping[str, A
     data = _pretty({"schema_version": 1, "results_digest": results.digest,
                     "dataset_digest": dataset.digest, "source_version": dataset.source_version,
                     "conflicts": list(results.conflicts),
-                    "differences": list(results.differences), "results": rows})
-    _replace(out, data, MONITORING_BYTES)
+                    "differences": list(results.differences),
+                    "events_not_in_dataset": list(results.absent),
+                    "omitted_by_ingestion": [asdict(problem) for problem in results.omitted],
+                    "results": rows})
+    _publish(out, data)
     return {"stage": "check", "results_digest": results.digest, "dataset_digest": dataset.digest,
             "source_version": dataset.source_version, "file": out.name, **results.counts}
 
 
 def import_results(root: Path, dataset: EvaluationDataset, policy: Mapping[str, Any], *,
-                   results_digest: str, verified_by: str, clock: Clock = _now) -> dict[str, Any]:
+                   results_digest: str, verified_by: str, clock: Clock = _now,
+                   problems: tuple[AdapterProblem, ...] = ()) -> dict[str, Any]:
     """Store the results a named person verified; recorded predictions stay as they are."""
     verifier = verified_by.strip()
     if not verifier:
@@ -534,14 +594,14 @@ def import_results(root: Path, dataset: EvaluationDataset, policy: Mapping[str, 
     with _locked(root):
         document, _, journal, log, restored = _state(root)
         now = clock()
-        results = find_results(dataset, policy, log, journal, now.date())
+        results = find_results(dataset, policy, log, journal, now.date(), problems)
         if results.digest != results_digest:
             raise MonitoringRefused("these are not the results that were checked; run check again")
         if results.conflicts:
             raise MonitoringRefused(
                 f"{len(results.conflicts)} result(s) differ from those already recorded, or were "
                 f"recorded without verification; the check file lists them. Remove the wrong ones "
-                f"from predictions.outcomes in {MONITORING_FILE} and import again")
+                f"from predictions.outcomes in {MONITORING_FILE}, then check and import again")
         new = tuple(replace(outcome, verified_by=verifier) for outcome in results.outcomes
                     if outcome.match_id in results.new)
         try:
@@ -550,7 +610,7 @@ def import_results(root: Path, dataset: EvaluationDataset, policy: Mapping[str, 
             raise MonitoringRefused(str(error)) from None
         if done.accepted or restored:
             _replace(root / MONITORING_FILE,
-                     monitoring_file(document, predictions=done.log.to_dict()), MONITORING_BYTES)
+                     monitoring_file(document, predictions=done.log.to_dict()), STATE_BYTES)
     return {
         "stage": "import",
         "results_digest": results.digest,
@@ -569,10 +629,10 @@ def import_results(root: Path, dataset: EvaluationDataset, policy: Mapping[str, 
 
 def write_report(root: Path, out: Path, clock: Clock = _now) -> dict[str, Any]:
     """Run ``monitor`` for the active model and write its report privately."""
-    out = _new_private_file(out)
+    out = _new_private_file(out, root)
     with _locked(root):
+        now = clock()
         _, inputs, journal, log, restored = _state(root)
-    now = clock()
     version = inputs.registry.active(now)
     if version is None:
         raise MonitoringRefused("no model is promoted; there is nothing to monitor")
@@ -580,7 +640,8 @@ def write_report(root: Path, out: Path, clock: Clock = _now) -> dict[str, Any]:
     report = monitor(
         log, now=now, model_version=version, thresholds=inputs.thresholds, policy=inputs.policy,
         reference_log_loss=None if reference is None else reference.log_loss,
-        baseline=inputs.baseline, sources=inputs.sources, ownership=inputs.ownership)
+        baseline=inputs.baseline, sources=inputs.sources, ownership=inputs.ownership,
+        active_since=inputs.registry.active_since(now))
     lineage = {
         "model_version": version,
         "registry_digest": inputs.registry.digest,
@@ -588,11 +649,13 @@ def write_report(root: Path, out: Path, clock: Clock = _now) -> dict[str, Any]:
         "log_digest": log.digest,
         "predictions": len(log.predictions),
         "outcomes": len(log.outcomes),
+        "matches_without_result": len({record.match_id for record in log.predictions}
+                                      - {outcome.match_id for outcome in log.outcomes}),
         "missing_from_monitoring_file": restored,
     }
     data = _pretty({"schema_version": 1, "lineage": lineage, "policy": inputs.policy.to_dict(),
                     "report": report.to_dict()})
-    _replace(out, data, MONITORING_BYTES)
+    _publish(out, data)
     return {"stage": "report", "file": out.name, "report_sha256": sha256(data), **lineage}
 
 
@@ -634,12 +697,14 @@ def main(argv: list[str] | None = None) -> int:
             summary = write_report(root, args.out)
         else:
             policy = load_policy(POLICY)
-            dataset = build(read_manifest(args.manifest), args.raw_root).dataset
+            built = build(read_manifest(args.manifest), args.raw_root)
+            dataset = built.dataset
             if args.stage == "check":
-                summary = check_results(root, dataset, policy, args.out)
+                summary = check_results(root, dataset, policy, args.out, problems=built.problems)
             else:
                 summary = import_results(root, dataset, policy, verified_by=args.verified_by,
-                                         results_digest=args.results_digest)
+                                         results_digest=args.results_digest,
+                                         problems=built.problems)
     except (*REFUSALS, DatasetRefused) as error:
         print(error, file=sys.stderr)
         return 1

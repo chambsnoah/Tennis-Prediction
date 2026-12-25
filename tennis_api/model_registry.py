@@ -210,6 +210,12 @@ class ModelRegistry(Contract):
         state = self._replay(at)
         return state.candidates[state.active] if state.active is not None else None
 
+    def active_since(self, at: datetime | None = None) -> datetime | None:
+        """When the active version was last promoted or rolled back to, strictly before ``at``."""
+        return next((entry.at for entry in reversed(self.entries)
+                     if entry.action in (RegistryAction.PROMOTE, RegistryAction.ROLLBACK)
+                     and (at is None or entry.at < at)), None)
+
     def reference(self, model_version: str,
                   at: datetime | None = None) -> ChronologicalEvidence | None:
         """The evaluation a version was promoted on, strictly before ``at`` (all

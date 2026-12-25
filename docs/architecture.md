@@ -1537,13 +1537,18 @@ steps are in [local operation](pool/operations.md#monitor-the-model).
   They take every main-draw result from the first logged event's start date on,
   of events that ended before the dump's date, so a match nobody predicted counts
   against coverage, also in an event nobody logged. `check` writes the new
-  results to a private file for a person to compare. `import` needs that file's
-  `results_digest` and `--verified-by`. A later dump may repeat a recorded
+  results, and what the ingestion left out of the draws in scope, to a private
+  file for a person to compare. `import` needs that file's `results_digest` and
+  `--verified-by`; the digest also binds which results were new, so an import
+  cannot add one the file did not list. A later dump may repeat a recorded
   result, but one that contradicts it stops the import.
 - *`report`* runs `monitor` for the active model with the thresholds, window and
   baseline in `monitoring.json`, and writes a private file with the lineage.
+  Coverage leaves out results known before the model became active, unless it
+  predicted them.
 
 A season of about 2,700 invented matches takes about 3 MB of the 16 MiB that
-`monitoring.json` may hold. Every stage holds the release command's lock, writes
-use its atomic replacement, and the rest of `monitoring.json` is kept. Standard
-output carries digests, counts and names only. Tests use invented data only.
+`monitoring.json` may hold; `log` and `import` leave 1 MiB of it free for the
+registry. Every stage holds the release command's lock, writes use its atomic
+replacement, and the rest of `monitoring.json` is kept. Standard output carries
+digests, counts and names only. Tests use invented data only.

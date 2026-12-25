@@ -16,7 +16,7 @@ fetched too. ``--manifest-dir`` then writes a raw manifest of every stored page.
 The policy record decides the dump and whether retrieval is allowed today; see
 ``dump_retrieval``. ``--monitoring-dump`` reads a newer monthly dump instead, if
 the policy admits it, for the results that monitor a released model
-(``source_policy.monitoring_policy``). Give each dump its own ``RAW``.
+(``source_policy.monitoring_policy``). Each dump needs its own ``RAW``.
 """
 
 from __future__ import annotations
@@ -49,6 +49,7 @@ from tennis_api.ingestion.season_calendar import draw_titles
 from tennis_api.source_policy import MonitoringDumpRefused, load_policy, monitoring_policy
 
 POLICY = Path(__file__).resolve().parents[2] / "docs" / "data" / "historical_source_policy.json"
+DUMP_FILE = "dump.txt"
 _SEASON_TITLE = re.compile(r"(\d{4}) ATP (?:World )?Tour")
 _MAX_REDIRECT_ROUNDS = 3
 
@@ -120,6 +121,22 @@ def fetch_with_redirects(
     return tuple(sorted(set(unresolved)))
 
 
+def one_dump(raw_root: Path, dump: str, monitoring: bool) -> bool:
+    """Whether ``raw_root`` may hold pages of ``dump``, which it then names in ``DUMP_FILE``.
+
+    A manifest calls every stored page the chosen dump's, so a folder keeps to
+    one. A folder from before this file existed holds the pinned dump's pages.
+    """
+    marker = raw_root / DUMP_FILE
+    if marker.exists():
+        return marker.read_text(encoding="utf-8").strip() == dump
+    if monitoring and (raw_root / RECORDS_FILE).exists():
+        return False
+    raw_root.mkdir(parents=True, exist_ok=True)
+    marker.write_text(dump + "\n", encoding="utf-8")
+    return True
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--raw-root", type=Path, required=True)
@@ -142,6 +159,9 @@ def main(argv: list[str] | None = None) -> int:
             print(error, file=sys.stderr)
             return 1
     data_url, index_url = dump_urls(policy, now.date())
+    if not one_dump(args.raw_root, policy["source"]["revision"], args.monitoring_dump is not None):
+        print(f"{args.raw_root} holds pages of another dump; use a new folder", file=sys.stderr)
+        return 1
     directory, index_name = index_url.rsplit("/", 1)
     dump_id = index_name.split("-pages-")[0]
     verify_index(args.index, _remote_text(f"{directory}/{dump_id}-sha1sums.txt"), index_url)

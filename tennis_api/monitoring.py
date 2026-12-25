@@ -457,11 +457,15 @@ def _cohort_findings(cohort: tuple[str, str], scored: list[ScoredPrediction],
 
 
 def _coverage(log: PredictionLog, model_version: str, scored: tuple[ScoredPrediction, ...],
-              thresholds: EvaluationThresholds, window: int) -> tuple[dict[str, Any], list[Finding]]:
-    eligible = sorted((o for o in log.outcomes
-                       if o.verified_by is not None and o.status in SCORED_STATUSES),
-                      key=lambda o: (o.evidence.available_at, o.match_id))[-window:]
+              thresholds: EvaluationThresholds, window: int, active_since: datetime | None,
+              ) -> tuple[dict[str, Any], list[Finding]]:
     covered = {s.record.match_id for s in scored}
+    decided = [o for o in log.outcomes
+               if o.verified_by is not None and o.status in SCORED_STATUSES]
+    # A model cannot have predicted what was known before it became active.
+    counted = [o for o in decided if active_since is None or o.match_id in covered
+               or o.evidence.available_at > active_since]
+    eligible = sorted(counted, key=lambda o: (o.evidence.available_at, o.match_id))[-window:]
     hits = sum(o.match_id in covered for o in eligible)
     missing: Counter[str] = Counter()
     for record in log.predictions:
@@ -469,6 +473,7 @@ def _coverage(log: PredictionLog, model_version: str, scored: tuple[ScoredPredic
             missing.update(record.prediction.coverage.missing)
     rate = hits / len(eligible) if eligible else None
     data = {"eligible": len(eligible), "scored": hits, "rate": rate,
+            "before_model_active": len(decided) - len(counted),
             "unverified_outcomes": sum(o.verified_by is None for o in log.outcomes),
             "missing_features": [{"value": k, "count": n} for k, n in sorted(missing.items())]}
     findings = []
@@ -539,11 +544,14 @@ def monitor(log: PredictionLog, *, now: datetime, model_version: str | None,
             thresholds: EvaluationThresholds, policy: MonitoringPolicy = MonitoringPolicy(),
             reference_log_loss: float | None = None, baseline: NamedBaseline | None = None,
             sources: tuple[SourceStatus, ...] = (),
-            ownership: tuple[OwnershipObservation, ...] = ()) -> MonitoringReport:
+            ownership: tuple[OwnershipObservation, ...] = (),
+            active_since: datetime | None = None) -> MonitoringReport:
     """Rolling diagnostics and warnings for ``model_version`` at ``now``.
 
     ``reference_log_loss`` is the active model's chronological evaluation result
     recorded at promotion. Only verified outcomes available before ``now`` count.
+    With ``active_since``, the time the model became active, results known by then
+    that it did not predict are left out of its coverage.
     """
     _aware(now, "Monitoring time")
     visible = PredictionLog(
@@ -578,7 +586,7 @@ def monitor(log: PredictionLog, *, now: datetime, model_version: str | None,
                                              status=status))
             findings.extend(found)
         coverage, coverage_findings = _coverage(visible, model_version, scored, thresholds,
-                                                policy.window)
+                                                policy.window, active_since)
         findings.extend(coverage_findings)
     findings.extend(ownership_findings)
     findings.extend(source_findings)

@@ -184,6 +184,22 @@ def test_a_newer_dump_is_read_only_with_the_monitoring_option(tmp_path, monkeypa
     assert "newer than the pinned one" in capsys.readouterr().err and len(asked) == 1
 
 
+def test_a_raw_folder_keeps_to_one_dump(tmp_path, monkeypatch, capsys):
+    pinned, newer = "enwiki-20261201", "enwiki-20270101"
+    old = tmp_path / "old"
+    old.mkdir()
+    (old / "pages.json").write_text("{}")  # stored before the folder named its dump
+    assert not fetch_enwiki.one_dump(old, newer, True)
+    assert fetch_enwiki.one_dump(old, pinned, False)
+    fresh = tmp_path / "fresh"
+    assert fetch_enwiki.one_dump(fresh, newer, True) and fetch_enwiki.one_dump(fresh, newer, True)
+    assert not fetch_enwiki.one_dump(fresh, pinned, False)
+    assert not fetch_enwiki.one_dump(fresh, "enwiki-20270201", True)
+    monkeypatch.setattr(fetch_enwiki, "dump_urls", lambda policy, day: ("https://x/a", "https://x/b"))
+    assert fetch_enwiki.main(["--raw-root", str(fresh), "--index", "x", "--titles", "x"]) == 1
+    assert "another dump" in capsys.readouterr().err
+
+
 INDEX_URL = (
     "https://dumps.wikimedia.org/enwiki/20261201/"
     "enwiki-20261201-pages-articles-multistream-index.txt.bz2"

@@ -16,7 +16,8 @@ from tennis_api.evaluation.elo import (
     OVERALL_MODEL, EloConfig, EloParameters, EloProvider, EloState,
 )
 from tennis_api.evaluation.enwiki_run import PrivateOutputRefused
-from tennis_api.evaluation.release import build_document, encode_document
+from tennis_api.evaluation.release import ReleaseRefused, build_document, encode_document
+from tennis_api.ingestion.draw_adapter import AdapterProblem
 from tennis_api.ingestion.enwiki_dataset import build
 from tennis_api.ingestion.manifest import write_manifest
 from tennis_api.model_registry import ChronologicalEvidence, ModelCandidate, ModelRegistry
@@ -275,6 +276,24 @@ def test_several_events_are_logged_together_or_not_at_all(pool, tmp_path):
         "surface": "clay", "format": "best_of_5", "level": "Grand Slam", "round": "round_of_128"}
 
 
+def test_group_matches_of_the_season_finals_are_refused(pool, matches):
+    promote(pool)
+    finals = {"level": "ATP Finals", "places": 8}
+    with pytest.raises(MonitoringRefused, match="group match"):
+        log_predictions(pool, matches(item(round_number=1), **finals), at(BEFORE))
+    assert log_predictions(pool, matches(item(round_number=2), **finals), at(BEFORE))["logged"] == 1
+
+
+def test_a_full_log_leaves_room_for_a_rollback(pool, matches, monkeypatch):
+    promote(pool)
+    before = files(pool)
+    monkeypatch.setattr(command, "STATE_BYTES", len(before["monitoring.json"]))
+    with pytest.raises(ReleaseRefused, match="exceed"):
+        log_predictions(pool, matches(item()), at(BEFORE))
+    assert files(pool) == before  # the journal did not get ahead either
+    assert command.STATE_BYTES < command.MONITORING_BYTES
+
+
 def test_only_the_promoted_model_may_predict(pool, matches):
     with pytest.raises(MonitoringRefused, match="no model is promoted"):
         log_predictions(pool, matches(item()), at(BEFORE))
@@ -413,6 +432,57 @@ def test_only_the_checked_results_are_imported_and_by_a_named_person(
     assert files(pool) == stored
 
 
+def test_an_import_cannot_add_a_result_the_check_file_did_not_list(
+    pool, matches, dataset, tmp_path
+):
+    promote(pool)
+    log_predictions(pool, matches(item()), at(BEFORE))
+    path = pool / "monitoring.json"
+    older = path.read_bytes()
+    imported(pool, dataset, tmp_path / "a.json")
+    digest = check_results(pool, dataset, POLICY, tmp_path / "b.json", at(IMPORTED))["results_digest"]
+    assert json.loads((tmp_path / "b.json").read_text())["results"] == []
+    path.write_bytes(older)  # a backup from before the import
+    with pytest.raises(MonitoringRefused, match="not the results that were checked"):
+        import_results(pool, dataset, POLICY, results_digest=digest, verified_by="x",
+                       clock=at(IMPORTED))
+    assert path.read_bytes() == older
+
+
+def test_results_the_ingestion_left_out_are_shown_and_approved(pool, matches, tmp_path):
+    promote(pool)
+    log_predictions(pool, matches(FINAL), at(BEFORE))
+    folder = tmp_path / "partial"
+    folder.mkdir()
+    root, manifest = _raw(folder, [page for page in PAGES if page[0] not in (11, 12)])
+    built = build(manifest, root)
+    old = AdapterProblem("2025 Invented Open – Singles", None, None, None, "no_schedule_row")
+    problems = (*built.problems, old)
+    checked = check_results(pool, built.dataset, POLICY, tmp_path / "check.json", at(IMPORTED),
+                            problems)
+    assert (checked["results"], checked["omitted_by_ingestion"]) == (1, 2)
+    listed = json.loads((tmp_path / "check.json").read_text())["omitted_by_ingestion"]
+    assert {row["draw_title"] for row in listed} == {"2026 Invented Open – Singles"}
+    with pytest.raises(MonitoringRefused, match="not the results that were checked"):
+        import_results(pool, built.dataset, POLICY, results_digest=checked["results_digest"],
+                       verified_by="x", clock=at(IMPORTED))
+    done = import_results(pool, built.dataset, POLICY, results_digest=checked["results_digest"],
+                          verified_by="x", clock=at(IMPORTED), problems=problems)
+    assert (done["imported"], done["omitted_by_ingestion"]) == (1, 2)
+
+
+def test_coverage_leaves_out_results_from_before_the_active_model(pool, matches, dataset, tmp_path):
+    first = promote(pool)
+    log_predictions(pool, matches(*FIRST_ROUND), at(BEFORE))
+    imported(pool, dataset, tmp_path / "check.json")
+    second = promote(pool, k=24.0, at=datetime(2026, 2, 1, tzinfo=UTC))
+    for name, now, version, counted, before in (
+            ("a", datetime(2026, 1, 20, tzinfo=UTC), first, 3, 0), ("b", IMPORTED, second, 0, 3)):
+        assert write_report(pool, tmp_path / name, at(now))["model_version"] == version
+        coverage = json.loads((tmp_path / name).read_text())["report"]["coverage"]
+        assert (coverage["eligible"], coverage["before_model_active"]) == (counted, before)
+
+
 def test_a_later_dump_repeats_a_result_but_may_not_change_it(pool, matches, dataset, tmp_path):
     promote(pool)
     log_predictions(pool, matches(item()), at(BEFORE))
@@ -516,7 +586,11 @@ def test_wrong_event_facts_and_rounds_are_listed(pool, matches, dataset, tmp_pat
     log_predictions(pool, matches(item(round_number=2), surface="clay"), at(BEFORE))
     check_results(pool, dataset, POLICY, tmp_path / "check.json", at(IMPORTED))
     assert json.loads((tmp_path / "check.json").read_text())["differences"] == [
-        "enwiki-draw:2.surface", "enwiki-draw:2.10.11.round"]
+        "enwiki-draw:2.10.11.round", "enwiki-draw:2.surface"]
+    # Entering it right for the next round does not hide what the first was predicted from.
+    log_predictions(pool, matches(item(13, 12)), at(BEFORE))
+    assert check_results(pool, dataset, POLICY, tmp_path / "again.json",
+                         at(IMPORTED))["differences"] == 2
 
 
 # --- private files and the command ---------------------------------------------------------------
@@ -528,11 +602,22 @@ def test_private_files_are_new_and_outside_the_repository(pool, matches, dataset
     (tmp_path / "old.json").write_text("{}")
     for path, error in ((REPOSITORY / "docs/report.json", PrivateOutputRefused),
                         (tmp_path / "old.json", MonitoringRefused),
+                        (pool / command.JOURNAL, MonitoringRefused),
+                        (pool / "report.json", MonitoringRefused),
                         (tmp_path / "missing/report.json", MonitoringRefused)):
         with pytest.raises(error):
             write_report(pool, path, at(IMPORTED))
         with pytest.raises(error):
             check_results(pool, dataset, POLICY, path, at(IMPORTED))
+
+
+def test_a_file_that_appears_meanwhile_is_not_replaced(tmp_path):
+    out = tmp_path / "report.json"
+    out.write_text("first")
+    with pytest.raises(MonitoringRefused, match="new file"):
+        command._publish(out, b"second")
+    assert [path.name for path in tmp_path.iterdir()] == ["report.json"]
+    assert out.read_text() == "first"
 
 
 def test_the_command(pool, matches, raw, tmp_path, monkeypatch, capsys):

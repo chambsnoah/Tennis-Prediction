@@ -350,7 +350,8 @@ def history_job(job: HistoryJob) -> dict[str, object]:
     report = monitor(job.monitoring.log, now=job.now, model_version=model,
                      thresholds=job.monitoring.thresholds, policy=job.monitoring.policy,
                      reference_log_loss=reference, baseline=job.monitoring.baseline,
-                     sources=job.monitoring.sources, ownership=job.monitoring.ownership)
+                     sources=job.monitoring.sources, ownership=job.monitoring.ownership,
+                     active_since=job.monitoring.registry.active_since(job.now))
     tally = Counter(s.event_id for s in job.history.snapshots)
     return {
         "event_id": job.event_id,

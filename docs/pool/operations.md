@@ -223,7 +223,9 @@ events. Missing matches are not an error, but they lower `coverage` in the repor
    - `start_date`, `surface`, `level` and `places` (the size of the singles draw)
      come from the event's row in the ATP season article. Copy the level as
      written there, for example `ATP 250`.
-   - Round 1 is the first round of the main draw.
+   - Round 1 is the first round of the main draw. For the season finals, `places`
+     is 8, the semifinals are round 2 and the final is round 3. Their group
+     matches are refused, because no result can be matched to them.
    - `starts_at` is the scheduled start with its time zone. The command trusts
      it, so copy it carefully.
 
@@ -251,7 +253,8 @@ check, but it is no early warning.
 1. Put the new dump's pages in a new, empty private folder and make its manifest,
    as for the training data, adding `--monitoring-dump enwiki-<YYYYMM>01` to each
    `fetch_enwiki` command. It needs the season article, its draws and the players'
-   articles. The [source policy](../data/HISTORICAL_SOURCE_POLICY.md#monitoring-results-2026-12-25)
+   articles. Fetch again anything it prints as `unresolved`, or those matches are
+   missing. The [source policy](../data/HISTORICAL_SOURCE_POLICY.md#monitoring-results-2026-12-25)
    allows newer dumps for this only. If Wikimedia no longer offers the dump at the
    old address, stop: the downloader must be changed first.
 2. Write the results to a private file for you to check. This imports nothing:
@@ -264,18 +267,23 @@ check, but it is no early warning.
    exact article version and both players. Compare them with the article. Look at
    `differences` too: it names event facts or rounds that you entered differently
    from the article. A saved prediction cannot be redone, so correct your file for
-   next time.
+   next time. `omitted_by_ingestion` lists results of these events that could not
+   be read, often because a player's article is missing from the folder.
+   `events_not_in_dataset` lists predicted events without a draw. Fetch the
+   missing articles, make a new manifest and check again. What stays omitted is
+   not in the report's `coverage`, so a long list makes coverage look too good.
 4. If the results are right, import them with the printed `results_digest`:
 
    ```bash
    uv run --locked --all-extras python -m web_interface.monitoring_run import --pool-root ~/tennis-pool --raw-root <raw folder> --manifest <raw manifest> --results-digest <results_digest> --verified-by "<your name>"
    ```
 
-   Events that were still being played when the dump was made are left for the
-   next dump. If Wikipedia changed a result you had already imported, the import
+   Run `check` again first if anything was imported or restored in between. Events
+   that were still being played when the dump was made are left for the next
+   dump. If Wikipedia changed a result you had already imported, the import
    stops. The check file marks it as `conflict`. Find out which one is right.
    If yours was wrong, remove it from `predictions.outcomes` in `monitoring.json`
-   and import again.
+   and run `check` and `import` again.
 
 ### Read the report
 
@@ -285,18 +293,27 @@ uv run --locked --all-extras python -m web_interface.monitoring_run report --poo
 
 `report.warnings` are problems worth acting on. `report.cautions` mostly mean
 "too few matches to judge": a group needs 30 results from at least two events by
-default. `report.cohorts` gives the number of matches in each group, which is
+default. `report.coverage` leaves out results known before the active model was
+promoted. `matches_without_result` counts predicted matches that still wait for
+a result. `report.cohorts` gives the number of matches in each group, which is
 what to compare with the limits. To change the limits, edit `thresholds` or
 `policy` in `monitoring.json` and write down why. Start with the thresholds
 registered for the holdout. Without a `thresholds` entry the report uses the
 code's defaults.
 
-Keep the matches, check and report files private, like the model.
+Keep the matches, check and report files private, like the model, and outside the
+pool folder.
 
 If a command says a prediction was changed or is not known, an edit or an older
 copy of a file is the likely cause. Restore `monitoring.json` or
 `predictions.jsonl` from a backup. If predictions are only missing from
-`monitoring.json`, the next `log` or `import` puts them back by itself.
+`monitoring.json`, the next `log` or `import` puts them back by itself. Imported
+results are not put back: after restoring an older `monitoring.json`, run `check`
+and `import` again for each dump imported since that copy was made.
+
+If `monitoring.json` already holds predictions that these commands did not make,
+every command refuses. Keep a copy of the file, then remove `predictions` from it
+before the first `log`. The app no longer shows the removed predictions.
 
 ## Import
 
