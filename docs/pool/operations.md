@@ -200,28 +200,36 @@ private report. It never changes the model.
 
 Before each command, save and close `monitoring.json` everywhere it is open.
 
+Every men's singles main-draw match on the tour counts, not only the pool's
+events. Missing matches are not an error, but they lower `coverage` in the report.
+
 ### Before the matches
 
-1. Add the event to `events.json`. Its `event_id` must be
-   `enwiki-draw:<number>`. To find the number, open the English Wikipedia
-   article of the event's men's singles draw, choose "Page information", and
-   copy the "Page ID". If the article does not exist yet, wait: results can only
-   be matched through it. Take the start date, surface, level and draw size from
-   the ATP season article, because the results will be compared with them. For a
-   draw of 96 or more places the end date is the start date plus 13 days.
-   Otherwise it is plus 6.
-2. Write a private file, for example `matches.json`, outside the repository.
-   Player numbers are the "Page ID" of each player's own article:
+1. Write a private file, for example `matches.json`, outside the repository. It
+   can hold several events:
 
    ```json
-   {"schema_version": 1, "event": "<name of the event in events.json>",
-    "matches": [{"player1_id": "enwiki:<page id>", "player2_id": "enwiki:<page id>",
-                 "round_number": 1, "starts_at": "2027-01-18T11:00:00+11:00"}]}
+   {"schema_version": 1, "events": [
+     {"page_id": 123, "name": "<event>", "start_date": "2027-01-18",
+      "surface": "hard", "level": "Grand Slam", "places": 128,
+      "matches": [{"players": [456, 789], "round_number": 1,
+                   "starts_at": "2027-01-18T11:00:00+11:00"}]}]}
    ```
 
-   `starts_at` is the scheduled start with its time zone. The command trusts it,
-   so copy it carefully. Round 1 is the first round of the draw.
-3. Save the predictions:
+   - `page_id` is the number of the event's singles draw article, and `players`
+     are the numbers of the two players' own articles. On English Wikipedia,
+     open the article, choose "Page information" and copy the "Page ID". If the
+     draw has no article yet, wait: results can only be matched through it.
+   - `start_date`, `surface`, `level` and `places` (the size of the singles draw)
+     come from the event's row in the ATP season article. Copy the level as
+     written there, for example `ATP 250`.
+   - Round 1 is the first round of the main draw.
+   - `starts_at` is the scheduled start with its time zone. The command trusts
+     it, so copy it carefully.
+
+   You write this file by hand from the published draw. No command looks up
+   draws: a monthly dump comes too late, and no live source is approved.
+2. Save the predictions:
 
    ```bash
    uv run --locked --all-extras python -m web_interface.monitoring_run log --pool-root ~/tennis-pool --matches <matches.json>
@@ -229,30 +237,34 @@ Before each command, save and close `monitoring.json` everywhere it is open.
 
    If any new match has already started, nothing is saved: remove it and run
    again. Do this again for each round, once its pairs are known. You may keep
-   adding to the same file, because a match already saved is left as it was. Try
-   to cover every match of the event: the ones you miss count against coverage.
+   adding to the same file, because a match already saved is left as it was.
    Check that `with_missing_inputs` is what you expect. A wrong player number
    looks like a player with no history.
 
 ### After the event
 
-The results come from a Wikipedia dump, the same kind of source as the training
-data. The dump must be newer than the event, and it must be the one named in the
-[source policy](../data/HISTORICAL_SOURCE_POLICY.md). A newer dump needs a new
-policy version approved by you first (#97).
+The results come from the monthly English Wikipedia dump, the same kind of
+source as the training data. The dump of the 1st is ready about one to two weeks
+later, so an event waits roughly one to six weeks. That is fine for a monthly
+check, but it is no early warning.
 
-1. Put the dump's pages in a new private folder and make its manifest, as for the
-   training data (`python -m tennis_api.ingestion.fetch_enwiki --help`).
+1. Put the new dump's pages in a new, empty private folder and make its manifest,
+   as for the training data, adding `--monitoring-dump enwiki-<YYYYMM>01` to each
+   `fetch_enwiki` command. It needs the season article, its draws and the players'
+   articles. The [source policy](../data/HISTORICAL_SOURCE_POLICY.md#monitoring-results-2026-12-25)
+   allows newer dumps for this only. If Wikimedia no longer offers the dump at the
+   old address, stop: the downloader must be changed first.
 2. Write the results to a private file for you to check. This imports nothing:
 
    ```bash
    uv run --locked --all-extras python -m web_interface.monitoring_run check --pool-root ~/tennis-pool --raw-root <raw folder> --manifest <raw manifest> --out <new check file>
    ```
 
-3. Open the check file. Each result links the exact article version and both
-   players. Compare the results with the article. Look at `differences` too: it
-   names event facts or rounds that you entered differently from the article. A
-   saved prediction cannot be redone, so correct `events.json` for next time.
+3. Open the check file. It lists the results not imported yet. Each one links the
+   exact article version and both players. Compare them with the article. Look at
+   `differences` too: it names event facts or rounds that you entered differently
+   from the article. A saved prediction cannot be redone, so correct your file for
+   next time.
 4. If the results are right, import them with the printed `results_digest`:
 
    ```bash
@@ -261,7 +273,7 @@ policy version approved by you first (#97).
 
    Events that were still being played when the dump was made are left for the
    next dump. If Wikipedia changed a result you had already imported, the import
-   stops. The check file lists it under `conflicts`. Find out which one is right.
+   stops. The check file marks it as `conflict`. Find out which one is right.
    If yours was wrong, remove it from `predictions.outcomes` in `monitoring.json`
    and import again.
 

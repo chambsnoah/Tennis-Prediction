@@ -4,13 +4,13 @@
 
 ``log``
     predicts the matches listed in ``--matches`` with the registry's active
-    model and records each one before its match starts. A match that has
-    started, an event or player the results source could never name, and a model
-    file other than the promoted one are refused, and nothing is written.
+    model and records each one before its match starts. The operator writes that
+    file; nothing here fetches a draw. A match that has started and a model file
+    other than the promoted one are refused, and nothing is written.
 ``check``
-    reads the results of every logged event from an enwiki dataset and writes
-    them to the private file ``--out`` for a person to compare with the
-    articles. It imports nothing and prints their ``results_digest``.
+    reads results from an enwiki dataset and writes the new ones to the private
+    file ``--out`` for a person to compare with the articles. It imports nothing
+    and prints the ``results_digest`` of all of them.
 ``import``
     reads the same results again and refuses unless they have that
     ``--results-digest``; then stores them as verified by ``--verified-by``.
@@ -27,8 +27,13 @@ restored from the journal exactly as recorded.
 
 **Matches.** A dataset numbers matches by their place in the finished draw,
 which is unknown beforehand. Two players meet at most once in a knockout draw,
-so a match is named by its event and its two players instead. Results of the
-whole event are imported, so a match nobody predicted counts against coverage.
+so a match is named by its event and its two players instead.
+
+**Scope.** Every main-draw match the dataset covers counts, not only the pool's
+events (owner, #97): all results are imported from the first logged event's
+start date on, so a match nobody predicted lowers coverage. The dataset is the
+policy's pinned dump or a newer monthly one, which the policy admits for this
+use only (``source_policy.monitoring_policy``).
 
 **Cutoff.** As in the evaluation, an event is predicted at its UTC start, or now
 when that is earlier. The stated start time only decides whether it is too late.
@@ -44,10 +49,10 @@ import argparse
 from collections import Counter
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 import json
+import math
 from pathlib import Path
-import re
 import sys
 from typing import Any
 
@@ -62,12 +67,22 @@ from tennis_api.evaluation.data import (
 from tennis_api.evaluation.enwiki_run import POLICY, PrivateOutputRefused, require_private_output
 from tennis_api.evaluation.harness import PredictionUnavailable, _round_label
 from tennis_api.evaluation.release import ReleaseRefused, StoredModel, load_document
+from tennis_api.ingestion.draw_adapter import TWO_WEEK_PLACES
 from tennis_api.model_registry import ModelRegistry
-from tennis_api.models.canonical import Event, Match, MatchId, PlayerId, PredictionContext
+from tennis_api.models.canonical import (
+    Event,
+    EventId,
+    Match,
+    MatchId,
+    PlayerId,
+    PredictionContext,
+    Provenance,
+    Surface,
+    Tour,
+)
 from tennis_api.monitoring import MatchOutcome, PredictionLog, PredictionRecord, monitor
-from tennis_api.source_policy import load_policy
+from tennis_api.source_policy import MonitoringDumpRefused, load_policy, monitoring_policy
 from web_interface.artifacts import DIRECTORY, sha256
-from web_interface.errors import ServiceError
 from web_interface.history import MONITORING_BYTES, MONITORING_FILE, MonitoringInputs
 from web_interface.release import (
     _locked,
@@ -80,15 +95,11 @@ from web_interface.release import (
     read_monitoring,
     require_pool_root,
 )
-from web_interface.services import load_pool_inputs
 
 JOURNAL = "predictions.jsonl"
 JOURNAL_BYTES = MONITORING_BYTES
 MATCHES_BYTES = 1024 * 1024
 _GENESIS = "0" * 64
-_EVENT = re.compile(r"enwiki-draw:[1-9]\d*")
-_PLAYER = re.compile(r"enwiki:[1-9]\d*")
-_DUMP = re.compile(r"enwiki-(\d{4})(\d{2})(\d{2})")
 _DAY = timedelta(days=1)
 _EVENT_FACTS = ("start_date", "end_date", "surface", "best_of", "round_count", "level")
 Clock = Callable[[], datetime]
@@ -192,35 +203,81 @@ class Fixture:
     starts_at: datetime
 
 
-def read_matches(path: Path) -> tuple[str, list[Fixture]]:
-    """The pool event ID and the listed matches, players in ID order."""
+def _fields(item: Any, names: set[str], where: str) -> dict[str, Any]:
+    if not isinstance(item, dict) or set(item) != names:
+        raise ValueError(f"{where} needs exactly {', '.join(sorted(names))}")
+    return item
+
+
+def _page(value: object, where: str) -> int:
+    if type(value) is not int or value < 1:
+        raise ValueError(f"{where} needs the page ID of a Wikipedia article, a whole number")
+    return value
+
+
+def _event(item: Mapping[str, Any], where: str, now: datetime) -> Event:
+    """The event as the ingestion will build it from the same schedule facts."""
+    places = item["places"]
+    if type(places) is not int or not 2 <= places <= 128:
+        raise ValueError(f"{where} needs places, the size of its draw")
+    start = date.fromisoformat(item["start_date"])
+    # Schedule facts count as known the day before the start (source policy).
+    known = min(now - timedelta(microseconds=1),
+                datetime.combine(start - _DAY, time.min, tzinfo=timezone.utc))
+    return Event(
+        event_id=EventId(f"enwiki-draw:{_page(item['page_id'], where)}"), name=item["name"],
+        tour=Tour.ATP, start_date=start,
+        end_date=start + timedelta(days=13 if places >= TWO_WEEK_PLACES else 6),
+        surface=Surface(item["surface"]),
+        best_of=5 if "grand slam" in item["level"].lower() else 3,
+        round_count=math.ceil(math.log2(places)), level=item["level"],
+        provenance=Provenance(source="operator", source_version="1", source_record_id=None,
+                              observed_at=None, available_at=known, ingested_at=now))
+
+
+def _fixture(item: Any, event: Event, where: str) -> Fixture:
+    found = _fields(item, {"players", "round_number", "starts_at"}, where)
+    pages = sorted(f"enwiki:{_page(page, where)}" for page in found["players"])
+    if len(set(pages)) != 2 or len(pages) != 2:
+        raise ValueError(f"{where} needs two different players")
+    number = found["round_number"]
+    if type(number) is not int or not 1 <= number <= event.round_count:
+        raise ValueError(f"{where} needs a round_number from 1 to {event.round_count}")
+    starts_at = datetime.fromisoformat(found["starts_at"])
+    if starts_at.utcoffset() is None:
+        raise ValueError(f"{where} needs a time zone in starts_at")
+    # A day of slack at each end: local play can fall on the next or previous UTC date.
+    if not (event.start_date - _DAY <= starts_at.astimezone(timezone.utc).date()
+            <= event.end_date + _DAY):
+        raise ValueError(f"{where} starts outside its event's dates")
+    return Fixture((PlayerId(pages[0]), PlayerId(pages[1])), number, starts_at)
+
+
+def read_matches(path: Path, now: datetime) -> list[tuple[Event, list[Fixture]]]:
+    """The listed events and matches, each match's players in ID order."""
     try:
         with path.open("rb") as stream:
             data = stream.read(MATCHES_BYTES + 1)
         if len(data) > MATCHES_BYTES:
             raise ValueError("the file is too large")
-        document = json.loads(data)
-        if set(document) != {"schema_version", "event", "matches"} or document["schema_version"] != 1:
-            raise ValueError("expected schema_version 1, event and matches")
-        fixtures = []
-        for number, item in enumerate(document["matches"], start=1):
-            where = f"match {number}"
-            if set(item) != {"player1_id", "player2_id", "round_number", "starts_at"}:
-                raise ValueError(f"{where} needs player1_id, player2_id, round_number and starts_at")
-            players = sorted((item["player1_id"], item["player2_id"]))
-            if not all(_PLAYER.fullmatch(player) for player in players) or players[0] == players[1]:
-                raise ValueError(f"{where} needs two different enwiki:<page id> players")
-            if type(item["round_number"]) is not int:
-                raise ValueError(f"{where} needs a whole round_number")
-            starts_at = datetime.fromisoformat(item["starts_at"])
-            if starts_at.utcoffset() is None:
-                raise ValueError(f"{where} needs a time zone in starts_at")
-            fixtures.append(Fixture((PlayerId(players[0]), PlayerId(players[1])),
-                                    item["round_number"], starts_at))
-        if not fixtures or len({fixture.players for fixture in fixtures}) != len(fixtures):
-            raise ValueError("list at least one match, and each pair of players once")
-        return str(document["event"]), fixtures
-    except (OSError, KeyError, TypeError, AttributeError) as error:
+        document = _fields(json.loads(data), {"schema_version", "events"}, "the file")
+        if document["schema_version"] != 1:
+            raise ValueError("schema_version must be 1")
+        listed = []
+        for number, item in enumerate(document["events"], start=1):
+            where = f"event {number}"
+            _fields(item, {"page_id", "name", "start_date", "surface", "level", "places",
+                           "matches"}, where)
+            event = _event(item, where, now)
+            fixtures = [_fixture(match, event, f"{where} match {place}")
+                        for place, match in enumerate(item["matches"], start=1)]
+            if not fixtures or len({fixture.players for fixture in fixtures}) != len(fixtures):
+                raise ValueError(f"{where} needs at least one match, and each pair once")
+            listed.append((event, fixtures))
+        if not listed or len({event.event_id for event, _ in listed}) != len(listed):
+            raise ValueError("list at least one event, and each event once")
+        return listed
+    except (OSError, KeyError, TypeError, AttributeError, OverflowError) as error:
         raise MonitoringRefused(f"{path} cannot be used ({type(error).__name__})") from None
     except ValueError as error:
         raise MonitoringRefused(f"{path} cannot be used: {error}") from None
@@ -247,32 +304,14 @@ def active_model(root: Path, registry: ModelRegistry, now: datetime) -> StoredMo
     return model
 
 
-def _event(root: Path, name: str) -> Event:
-    try:
-        event = load_pool_inputs(root).events.get(name)
-    except ServiceError as error:
-        raise MonitoringRefused(f"events.json or registry.json: {error.code}") from None
-    if event is None:
-        raise MonitoringRefused(f"events.json has no event named {name}")
-    if not _EVENT.fullmatch(event.event_id):
-        raise MonitoringRefused(
-            f"the event_id of {name} must be enwiki-draw:<page id of its singles draw article>, "
-            "or its results can never be matched")
-    return event
-
-
-def _late(fixtures: list[Fixture], now: datetime) -> None:
-    late = sum(fixture.starts_at <= now for fixture in fixtures)
+def _late(new: list[tuple[Event, list[Fixture]]], now: datetime) -> None:
+    late = sum(fixture.starts_at <= now for _, fixtures in new for fixture in fixtures)
     if late:
         raise MonitoringRefused(f"{late} listed match(es) have already started; remove them from "
                                 "the file. Nothing was recorded")
 
 
 def _predict(model: StoredModel, event: Event, fixture: Fixture, now: datetime) -> PredictionRecord:
-    start = fixture.starts_at.astimezone(timezone.utc).date()
-    # A day of slack at each end: local play can fall on the next or previous UTC date.
-    if not event.start_date - _DAY <= start <= event.end_date + _DAY:
-        raise MonitoringRefused("a listed match starts outside its event's dates")
     context = PredictionContext(
         event=event, player1_id=fixture.players[0], player2_id=fixture.players[1],
         round_number=fixture.round_number, cutoff=min(now, event_cutoff(event)))
@@ -289,44 +328,47 @@ def _predict(model: StoredModel, event: Event, fixture: Fixture, now: datetime) 
 
 def log_predictions(root: Path, matches: Path, clock: Clock = _now) -> dict[str, Any]:
     """Record the active model's predictions; a match already logged is left alone."""
-    name, fixtures = read_matches(matches)
-    event = _event(root, name)
     with _locked(root):
+        now = clock()
+        listed = read_matches(matches, now)
         document, inputs = read_monitoring(root)
         journal = read_journal(root)
         log, restored = reconcile(inputs, journal)
-        now = clock()
         model = active_model(root, inputs.registry, now)
         version = model.provider.model_version
         logged = {record.key for record in log.predictions}
-        new = [item for item in fixtures
-               if (match_id(event.event_id, item.players), version) not in logged]
+        new = [(event, [item for item in fixtures
+                        if (match_id(event.event_id, item.players), version) not in logged])
+               for event, fixtures in listed]
+        new = [(event, fixtures) for event, fixtures in new if fixtures]
         _late(new, now)
+        tip, data, records = journal.tip, journal.data, []
         try:
-            records = [_predict(model, event, item, now) for item in new]
+            for event, fixtures in new:
+                made = [_predict(model, event, item, now) for item in fixtures]
+                line = _line(event, [(item.starts_at, record)
+                                     for item, record in zip(fixtures, made)], tip)
+                tip = json.loads(line)["chain"]
+                data += line
+                records += made
             log = log.record(*records)
         except PredictionUnavailable as error:
             raise MonitoringRefused(f"the model declined a listed match: {error.reason}") from None
-        except MonitoringRefused:
-            raise
         except ValueError as error:
             raise MonitoringRefused(f"a listed match cannot be predicted: {error}") from None
-        tip = journal.tip
         monitoring = monitoring_file(document, predictions=log.to_dict())
         if records:
-            line = _line(event, [(item.starts_at, record) for item, record in zip(new, records)], tip)
-            tip = json.loads(line)["chain"]
-            _require_size(JOURNAL, journal.data + line, JOURNAL_BYTES)
+            _require_size(JOURNAL, data, JOURNAL_BYTES)
             _late(new, clock())  # loading the model and predicting took time
-            _replace(root / JOURNAL, journal.data + line, JOURNAL_BYTES)
+            _replace(root / JOURNAL, data, JOURNAL_BYTES)
         if records or restored:
             _replace(root / MONITORING_FILE, monitoring, MONITORING_BYTES)
     return {
         "stage": "log",
-        "event": name,
         "model_version": version,
+        "events": len(listed),
         "logged": len(records),
-        "already_logged": len(fixtures) - len(records),
+        "already_logged": sum(len(fixtures) for _, fixtures in listed) - len(records),
         "restored": restored,
         "with_missing_inputs": sum(bool(r.prediction.coverage.missing) for r in records),
         "predictions": len(log.predictions),
@@ -339,7 +381,7 @@ def log_predictions(root: Path, matches: Path, clock: Clock = _now) -> dict[str,
 
 @dataclass(frozen=True)
 class Results:
-    """The dataset's results of the logged events, and how they fit the log."""
+    """The dataset's results since monitoring began, and how they fit the log."""
 
     outcomes: tuple[MatchOutcome, ...]
     matches: Mapping[str, Match]
@@ -353,23 +395,36 @@ class Results:
         return digest_json([outcome.to_dict() for outcome in self.outcomes])
 
 
-def _dump_date(dataset: EvaluationDataset) -> date:
-    found = _DUMP.fullmatch(dataset.source_version)
-    if found is None:
-        raise MonitoringRefused("results are read only from a dated enwiki dump")
-    return date(*(int(part) for part in found.groups()))
+def _require_admitted(dataset: EvaluationDataset, policy: Mapping[str, Any], today: date) -> date:
+    """The dump's date, if the policy admits it: the pinned one or, for this use
+    only, a newer monthly one."""
+    stamp = dataset.source_version.removeprefix("enwiki-")
+    try:
+        if not stamp.isdecimal() or len(stamp) != 8 or stamp == dataset.source_version:
+            raise ValueError
+        dumped = datetime.strptime(stamp, "%Y%m%d").date()
+    except ValueError:
+        raise MonitoringRefused("results are read only from a dated enwiki dump") from None
+    source = policy.get("source")
+    pinned = source.get("revision") if isinstance(source, Mapping) else None
+    if dataset.source_version != pinned:
+        policy = monitoring_policy(policy, dataset.source_version, today)
+    require_data_permission(dataset, policy, today)
+    return dumped
 
 
 def find_results(dataset: EvaluationDataset, policy: Mapping[str, Any], log: PredictionLog,
                  journal: Journal, today: date) -> Results:
-    """Every result of each logged event that was over before the dump was made."""
-    dumped = _dump_date(dataset)
-    require_data_permission(dataset, policy, today)
+    """Every result since the first logged event, of events over before the dump."""
+    dumped = _require_admitted(dataset, policy, today)
     if not journal.records:
         raise MonitoringRefused("no prediction has been logged")
     events: dict[str, Event] = {event.event_id: event for event in dataset.events}
+    since = min(event.start_date for event in journal.events.values())
+    in_scope = {key for key, event in events.items()
+                if key in journal.events or event.start_date >= since}
     # An event still running at the dump has a half-filled draw; a later dump has it all.
-    finished = {key for key in journal.events if key in events and events[key].end_date < dumped}
+    finished = {key for key in in_scope if events[key].end_date < dumped}
     matches: dict[str, Match] = {}
     for match in dataset.matches:
         if match.event_id in finished:
@@ -394,7 +449,7 @@ def find_results(dataset: EvaluationDataset, policy: Mapping[str, Any], log: Pre
                 previous.event_id, previous.winner_id, previous.status) != (
                 outcome.event_id, outcome.winner_id, outcome.status):
             conflicts.append(name)
-    differences = [f"{key}.{fact}" for key in sorted(finished) for fact in _EVENT_FACTS
+    differences = [f"{key}.{fact}" for key in sorted(finished & set(journal.events)) for fact in _EVENT_FACTS
                    if getattr(journal.events[key], fact) != getattr(events[key], fact)]
     predicted: dict[str, str] = {}
     for record in log.predictions:
@@ -411,7 +466,8 @@ def find_results(dataset: EvaluationDataset, policy: Mapping[str, Any], log: Pre
         counts={
             "events": len(finished),
             "events_not_in_dataset": sum(key not in events for key in journal.events),
-            "events_not_finished": sum(key in events for key in journal.events) - len(finished),
+            "events_not_finished": len(in_scope) - len(finished),
+            "events_without_prediction": len(finished - set(journal.events)),
             "results": len(outcomes),
             "new_results": len(new),
             "conflicts": len(conflicts),
@@ -445,6 +501,8 @@ def check_results(root: Path, dataset: EvaluationDataset, policy: Mapping[str, A
     predicted = {record.match_id for record in log.predictions}
     rows = []
     for name, match in sorted(results.matches.items()):
+        if name not in results.new and name not in results.conflicts:
+            continue  # verified when it was imported
         page, _, revision = (match.provenance.source_record_id or "").partition("-")
         rows.append({
             "match_id": name,
@@ -455,7 +513,7 @@ def check_results(root: Path, dataset: EvaluationDataset, policy: Mapping[str, A
             "status": match.status.value,
             "sets": None if match.score is None else [list(pair) for pair in match.score.sets],
             "article": f"https://en.wikipedia.org/w/index.php?curid={page}&oldid={revision}",
-            "new": name in results.new,
+            "conflict": name in results.conflicts,
             "predicted": name in predicted,
         })
     data = _pretty({"schema_version": 1, "results_digest": results.digest,
@@ -538,7 +596,8 @@ def write_report(root: Path, out: Path, clock: Clock = _now) -> dict[str, Any]:
     return {"stage": "report", "file": out.name, "report_sha256": sha256(data), **lineage}
 
 
-REFUSALS = (MonitoringRefused, ReleaseRefused, PrivateOutputRefused, DataGateBlocked)
+REFUSALS = (MonitoringRefused, MonitoringDumpRefused, ReleaseRefused, PrivateOutputRefused,
+            DataGateBlocked)
 _OPTIONS = {
     "log": ("matches",),
     "check": ("raw_root", "manifest", "out"),

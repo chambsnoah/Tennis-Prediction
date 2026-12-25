@@ -4,7 +4,7 @@ Usage::
 
     python -m tennis_api.ingestion.fetch_enwiki --raw-root RAW --index INDEX.bz2 \\
         (--titles FILE | --title-regex REGEX | --season-draws FIRST-LAST) \\
-        [--file-size BYTES] [--manifest-dir DIR]
+        [--file-size BYTES] [--manifest-dir DIR] [--monitoring-dump enwiki-YYYYMM01]
 
 ``INDEX.bz2`` is the dump's multistream index, downloaded beforehand. Before it
 is used, its SHA-1 is checked against the pinned dump's published
@@ -14,7 +14,9 @@ season articles already in ``RAW`` (fetch them first with
 singles draws their schedules link. Redirect pages are kept and their targets
 fetched too. ``--manifest-dir`` then writes a raw manifest of every stored page.
 The policy record decides the dump and whether retrieval is allowed today; see
-``dump_retrieval``.
+``dump_retrieval``. ``--monitoring-dump`` reads a newer monthly dump instead, if
+the policy admits it, for the results that monitor a released model
+(``source_policy.monitoring_policy``). Give each dump its own ``RAW``.
 """
 
 from __future__ import annotations
@@ -44,7 +46,7 @@ from tennis_api.ingestion.dump_retrieval import (
 )
 from tennis_api.ingestion.manifest import build_manifest, write_manifest
 from tennis_api.ingestion.season_calendar import draw_titles
-from tennis_api.source_policy import load_policy
+from tennis_api.source_policy import MonitoringDumpRefused, load_policy, monitoring_policy
 
 POLICY = Path(__file__).resolve().parents[2] / "docs" / "data" / "historical_source_policy.json"
 _SEASON_TITLE = re.compile(r"(\d{4}) ATP (?:World )?Tour")
@@ -128,10 +130,17 @@ def main(argv: list[str] | None = None) -> int:
     group.add_argument("--season-draws", help="season range FIRST-LAST, e.g. 2000-2026")
     parser.add_argument("--file-size", type=int, help="multistream file size in bytes")
     parser.add_argument("--manifest-dir", type=Path, help="write a raw manifest here")
+    parser.add_argument("--monitoring-dump", help="newer monthly dump, for monitoring only")
     args = parser.parse_args(argv)
 
     now = datetime.now(timezone.utc)
     policy = load_policy(POLICY)
+    if args.monitoring_dump is not None:
+        try:
+            policy = monitoring_policy(policy, args.monitoring_dump, now.date())
+        except MonitoringDumpRefused as error:
+            print(error, file=sys.stderr)
+            return 1
     data_url, index_url = dump_urls(policy, now.date())
     directory, index_name = index_url.rsplit("/", 1)
     dump_id = index_name.split("-pages-")[0]

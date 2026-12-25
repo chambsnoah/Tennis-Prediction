@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tennis_api.evaluation.data import DataGateBlocked
+from tennis_api.evaluation.data import DataGateBlocked, require_data_permission
 from tennis_api.evaluation.elo import (
     OVERALL_MODEL, EloConfig, EloParameters, EloProvider, EloState,
 )
@@ -21,8 +21,9 @@ from tennis_api.ingestion.enwiki_dataset import build
 from tennis_api.ingestion.manifest import write_manifest
 from tennis_api.model_registry import ChronologicalEvidence, ModelCandidate, ModelRegistry
 from tennis_api.models.canonical import (
-    Event, EventId, Match, MatchId, MatchStatus, PlayerId, Provenance, Surface, Tour,
+    EventId, Match, MatchId, MatchStatus, PlayerId, Provenance, Surface, Tour,
 )
+from tennis_api.source_policy import MonitoringDumpRefused
 from web_interface import monitoring_run as command
 from web_interface.artifacts import RELEASED_KIND, sha256
 from web_interface.history import load_monitoring
@@ -98,27 +99,10 @@ def promote(root: Path, k: float = 32.0, at: datetime = PROMOTED) -> str:
     return version
 
 
-def invented_event(**changes) -> Event:
-    values = dict(
-        event_id=EventId("enwiki-draw:2"), name="Invented Open", tour=Tour.ATP,
-        start_date=date(2026, 1, 5), end_date=date(2026, 1, 11), surface=Surface.HARD, best_of=3,
-        round_count=2, level="ATP 250",
-        provenance=provenance(datetime(2026, 1, 3, tzinfo=UTC), "event"))
-    return Event(**{**values, **changes})
-
-
-def write_events(root: Path, event: Event) -> None:
-    (root / "events.json").write_text(json.dumps(
-        {"schema_version": 1, "events": {"invented_open": event.to_dict()}}))
-
-
 @pytest.fixture
 def pool(tmp_path):
     root = tmp_path / "pool"
     root.mkdir(mode=0o700)
-    (root / "registry.json").write_text(json.dumps(
-        {"schema_version": 1, "revision": "synthetic-review-1", "players": [], "aliases": []}))
-    write_events(root, invented_event())
     (root / "monitoring.json").write_text(json.dumps(
         {"schema_version": 1, "policy": {"schema_version": 1, "window": 77},
          "thresholds": {"min_cohort_matches": 2}}))
@@ -126,10 +110,11 @@ def pool(tmp_path):
 
 
 def item(first=10, second=11, round_number=1, starts_at="2026-01-05T10:00:00+00:00", **changes):
-    return {"player1_id": f"enwiki:{first}", "player2_id": f"enwiki:{second}",
-            "round_number": round_number, "starts_at": starts_at, **changes}
+    return {"players": [first, second], "round_number": round_number, "starts_at": starts_at, **changes}
 
 
+EVENT = {"page_id": 2, "name": "Invented Open", "start_date": "2026-01-05", "surface": "hard",
+         "level": "ATP 250", "places": 4}
 FIRST_ROUND = (item(), item(13, 12))
 FINAL = item(10, 13, 2, "2026-01-11T13:00:00+00:00")
 
@@ -138,8 +123,8 @@ FINAL = item(10, 13, 2, "2026-01-11T13:00:00+00:00")
 def matches(tmp_path):
     def write(*items, **changes) -> Path:
         path = tmp_path / "matches.json"
-        path.write_text(json.dumps(
-            {"schema_version": 1, "event": "invented_open", "matches": list(items), **changes}))
+        path.write_text(json.dumps({"schema_version": 1, "events": [{**EVENT, **changes,
+                                                                     "matches": list(items)}]}))
         return path
     return write
 
@@ -231,11 +216,12 @@ def test_an_event_is_predicted_at_its_start_as_in_the_evaluation(pool, matches):
     ([item(), item(13, 12, starts_at="2026-01-04T11:00:00+00:00")], "already started"),
     ([item(starts_at="2026-02-20T11:00:00+00:00")], "outside its event's dates"),
     ([item(starts_at="2026-01-05T11:00:00")], "time zone"),
-    ([item(round_number=3)], "cannot be predicted"),
+    ([item(round_number=3)], "round_number from 1 to 2"),
     ([item(second=10)], "two different"),
-    ([item(player1_id="atp:x1")], "two different"),
-    ([item(), item(11, 10)], "each pair of players once"),
-    ([item(extra=1)], "needs player1_id"),
+    ([item(players=[10, 11, 12])], "two different"),
+    ([item(first="10")], "page ID"),
+    ([item(), item(11, 10)], "each pair once"),
+    ([item(extra=1)], "needs exactly players"),
     ([], "at least one match"),
 ])
 def test_unusable_matches_are_refused_and_nothing_is_written(pool, matches, items, reason):
@@ -255,13 +241,38 @@ def test_a_match_that_starts_while_the_model_loads_is_refused(pool, matches):
     assert files(pool) == before
 
 
-def test_an_event_the_results_could_not_name_is_refused(pool, matches):
+@pytest.mark.parametrize("changes, reason", [
+    ({"page_id": "2"}, "page ID"), ({"places": 0}, "places"), ({"surface": "ice"}, "ice"),
+    ({"start_date": "soon"}, "soon"), ({"level": None}, "AttributeError"), ({"more": 1}, "exactly"),
+])
+def test_unusable_event_facts_are_refused(pool, matches, changes, reason):
     promote(pool)
-    write_events(pool, invented_event(event_id=EventId("pool:invented")))
-    with pytest.raises(MonitoringRefused, match="enwiki-draw"):
-        log_predictions(pool, matches(item()), at(BEFORE))
-    with pytest.raises(MonitoringRefused, match="no event named"):
-        log_predictions(pool, matches(item(), event="another"), at(BEFORE))
+    with pytest.raises(MonitoringRefused, match=reason):
+        log_predictions(pool, matches(item(), **changes), at(BEFORE))
+
+
+def test_several_events_are_logged_together_or_not_at_all(pool, tmp_path):
+    promote(pool)
+    path = tmp_path / "matches.json"
+
+    def write(second_start: str) -> None:
+        path.write_text(json.dumps({"schema_version": 1, "events": [
+            {**EVENT, "matches": [item()]},
+            {**EVENT, "page_id": 3, "name": "Invented Slam", "level": "Grand Slam", "places": 128,
+             "surface": "clay", "matches": [item(starts_at=second_start)]}]}))
+
+    write("2026-01-04T10:00:00+00:00")
+    before = files(pool)
+    with pytest.raises(MonitoringRefused, match="1 listed match"):
+        log_predictions(pool, path, at(BEFORE))
+    assert files(pool) == before
+    write("2026-01-17T10:00:00+00:00")
+    assert log_predictions(pool, path, at(BEFORE))["logged"] == 2
+    slam = command.read_journal(pool).events["enwiki-draw:3"]
+    assert (slam.end_date, slam.best_of, slam.round_count) == (date(2026, 1, 18), 5, 7)
+    log = load_monitoring(pool).log
+    assert dict(log.predictions[1].cohorts) == {
+        "surface": "clay", "format": "best_of_5", "level": "Grand Slam", "round": "round_of_128"}
 
 
 def test_only_the_promoted_model_may_predict(pool, matches):
@@ -398,6 +409,7 @@ def test_only_the_checked_results_are_imported_and_by_a_named_person(
     assert report["coverage"]["rate"] == pytest.approx(1 / 3)
     stored = files(pool)
     assert imported(pool, dataset, tmp_path / "d.json")["imported"] == 0
+    assert json.loads((tmp_path / "d.json").read_text())["results"] == []  # only new ones
     assert files(pool) == stored
 
 
@@ -436,38 +448,72 @@ def test_an_unverified_result_written_by_hand_is_a_conflict(pool, matches, datas
         imported(pool, dataset, tmp_path / "b.json")
 
 
-def test_only_an_allowed_dump_and_finished_events_give_results(pool, matches, dataset, tmp_path):
+def dump(dataset, version: str, **changes):
+    def moved(record):
+        return dataclasses.replace(record, provenance=dataclasses.replace(
+            record.provenance, source_version=version))
+    return dataclasses.replace(dataset, source_version=version,
+                               events=tuple(map(moved, dataset.events)),
+                               matches=tuple(map(moved, dataset.matches)), **changes)
+
+
+def test_the_pinned_and_newer_monthly_dumps_are_admitted_and_no_other(
+    pool, matches, dataset, tmp_path
+):
     promote(pool)
     with pytest.raises(MonitoringRefused, match="no prediction has been logged"):
         check_results(pool, dataset, POLICY, tmp_path / "a.json", at(IMPORTED))
     log_predictions(pool, matches(item()), at(BEFORE))
-
-    def dump(version: str):
-        def moved(record):
-            return dataclasses.replace(record, provenance=dataclasses.replace(
-                record.provenance, source_version=version))
-        return dataclasses.replace(dataset, source_version=version,
-                                   events=tuple(map(moved, dataset.events)),
-                                   matches=tuple(map(moved, dataset.matches)))
-
+    february = at(datetime(2027, 2, 10, tzinfo=UTC))
+    newer = dump(dataset, "enwiki-20270201")
+    assert check_results(pool, newer, POLICY, tmp_path / "a.json", february)["results"] == 3
+    for version in ("enwiki-20261101", "enwiki-20270115", "enwiki-20270301"):
+        with pytest.raises(MonitoringDumpRefused):  # older, not monthly, not made yet
+            check_results(pool, dump(dataset, version), POLICY, tmp_path / "b.json", february)
+    for version in ("latest", "20270201", "enwiki-20270230"):
+        with pytest.raises(MonitoringRefused, match="dated enwiki dump"):
+            check_results(pool, dump(dataset, version), POLICY, tmp_path / "b.json", february)
+    without = {key: value for key, value in POLICY.items() if key != "monitoring_results"}
+    with pytest.raises(MonitoringDumpRefused, match="admits no dumps"):
+        check_results(pool, newer, without, tmp_path / "b.json", february)
+    # Training, evaluation and release judge by the committed policy, which keeps its pin.
     with pytest.raises(DataGateBlocked, match="dataset_revision_not_pinned_in_policy"):
-        check_results(pool, dump("enwiki-20261101"), POLICY, tmp_path / "a.json", at(IMPORTED))
-    with pytest.raises(MonitoringRefused, match="dated enwiki dump"):
-        check_results(pool, dump("latest"), POLICY, tmp_path / "a.json", at(IMPORTED))
-    # An event that ended on the dump's own day may still be half filled in.
-    running = dataclasses.replace(dataset, events=(dataclasses.replace(
-        dataset.events[0], end_date=date(2026, 12, 1)),))
-    summary = check_results(pool, running, POLICY, tmp_path / "a.json", at(IMPORTED))
-    assert (summary["events_not_finished"], summary["results"]) == (1, 0)
+        require_data_permission(newer, POLICY, date(2027, 2, 10))
+
+
+def test_every_covered_event_counts_from_the_first_logged_one(pool, matches, dataset, tmp_path):
+    promote(pool)
+    log_predictions(pool, matches(*FIRST_ROUND, FINAL), at(BEFORE))
+
+    def another(page: int, start: date):
+        event = dataclasses.replace(
+            dataset.events[0], event_id=EventId(f"enwiki-draw:{page}"), start_date=start,
+            end_date=start + timedelta(days=6))
+        match = dataclasses.replace(dataset.matches[0], event_id=event.event_id,
+                                    match_id=MatchId(f"enwiki-draw:{page}.1.1.1"),
+                                    event_start_date=start)
+        return event, match
+
+    extra = [another(5, date(2025, 12, 29)), another(6, date(2026, 1, 5)),
+             another(7, date(2026, 11, 28))]
+    wider = dataclasses.replace(
+        dataset, events=(*dataset.events, *(event for event, _ in extra)),
+        matches=(*dataset.matches, *(match for _, match in extra)))
+    done = imported(pool, wider, tmp_path / "check.json")
+    # The event before monitoring began is left out; the one still running waits.
+    assert (done["events"], done["events_without_prediction"], done["events_not_finished"],
+            done["imported"], done["results_without_prediction"]) == (2, 1, 1, 4, 1)
+    write_report(pool, tmp_path / "report.json", at(IMPORTED))
+    report = json.loads((tmp_path / "report.json").read_text())["report"]
+    assert report["coverage"]["rate"] == pytest.approx(3 / 4)
     absent = dataclasses.replace(dataset, events=(), matches=())
-    summary = check_results(pool, absent, POLICY, tmp_path / "b.json", at(IMPORTED))
+    summary = check_results(pool, absent, POLICY, tmp_path / "absent.json", at(IMPORTED))
     assert (summary["events_not_in_dataset"], summary["results"]) == (1, 0)
 
 
 def test_wrong_event_facts_and_rounds_are_listed(pool, matches, dataset, tmp_path):
     promote(pool)
-    write_events(pool, invented_event(surface=Surface.CLAY))
-    log_predictions(pool, matches(item(round_number=2)), at(BEFORE))
+    log_predictions(pool, matches(item(round_number=2), surface="clay"), at(BEFORE))
     check_results(pool, dataset, POLICY, tmp_path / "check.json", at(IMPORTED))
     assert json.loads((tmp_path / "check.json").read_text())["differences"] == [
         "enwiki-draw:2.surface", "enwiki-draw:2.10.11.round"]
