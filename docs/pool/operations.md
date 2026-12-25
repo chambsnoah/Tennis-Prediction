@@ -300,9 +300,13 @@ check, but it is no early warning.
    from the article. A saved prediction cannot be redone, so correct your file for
    next time. `omitted_by_ingestion` lists results of these events that could not
    be read, often because a player's article is missing from the folder.
-   `events_not_in_dataset` lists predicted events without a draw. Fetch the
-   missing articles, make a new manifest and check again. What stays omitted is
-   not in the report's `coverage`, so a long list makes coverage look too good.
+   `events_not_in_dataset` lists predicted events that could not be built. Fetch
+   the missing articles, make a new manifest and check again. If an event is still
+   listed, its row in the ATP season article could not be read, and fetching again
+   does not help: leave that event for a later dump. `omitted_without_dates` lists
+   draws of the dump's year that could not be read at all, so nobody can tell
+   whether they were finished. Look again with the next dump. What stays omitted
+   is not in the report's `coverage`, so a long list makes coverage look too good.
 4. If the results are right, import them with the printed `results_digest`:
 
    ```bash
@@ -325,7 +329,8 @@ uv run --locked --all-extras python -m web_interface.monitoring_run report --poo
 `report.warnings` are problems worth acting on. `report.cautions` mostly mean
 "too few matches to judge": a group needs 30 results from at least two events by
 default. `report.coverage` leaves out results known before the active model was
-promoted. `matches_without_result` counts predicted matches that still wait for
+promoted, unless that model predicted the match. After a rollback, it counts from
+the rollback, not from the model's first promotion. `matches_without_result` counts predicted matches that still wait for
 a result. `report.cohorts` gives the number of matches in each group, which is
 what to compare with the limits. To change the limits, edit `thresholds` or
 `policy` in `monitoring.json` and write down why. Start with the thresholds
@@ -337,14 +342,18 @@ pool folder.
 
 If a command says a prediction was changed or is not known, an edit or an older
 copy of a file is the likely cause. Restore `monitoring.json` or
-`predictions.jsonl` from a backup. If predictions are only missing from
+`predictions.jsonl` from a backup. Choose a `monitoring.json` copy made after the
+last `release` or `rollback`. An older copy does not know which model was active,
+and every command keeps refusing it. If predictions are only missing from
 `monitoring.json`, the next `log` or `import` puts them back by itself. Imported
 results are not put back: after restoring an older `monitoring.json`, run `check`
 and `import` again for each dump imported since that copy was made.
 
 If `monitoring.json` already holds predictions that these commands did not make,
-every command refuses. Keep a copy of the file, then remove `predictions` from it
-before the first `log`. The app no longer shows the removed predictions.
+every command refuses. Keep a copy of the file, then empty only the inner list,
+`predictions.predictions`, before the first `log`. Keep `predictions.outcomes`:
+a later import does not bring back results from before the first logged event.
+The app no longer shows the removed predictions.
 
 ## Import
 

@@ -405,7 +405,9 @@ class Results:
     absent: tuple[str, ...]
     """Logged events that were over before the dump but are not in the dataset."""
     omitted: tuple[AdapterProblem, ...]
-    """What the ingestion left out of the draws in scope, and why."""
+    """What the ingestion left out of the finished draws in scope, and why."""
+    undated: tuple[AdapterProblem, ...]
+    """Draws of the dump's own year left out whole: without dates, they may be unfinished."""
     counts: Mapping[str, int]
 
     @property
@@ -415,7 +417,8 @@ class Results:
             "outcomes": [outcome.to_dict() for outcome in self.outcomes],
             "new": sorted(self.new), "conflicts": list(self.conflicts),
             "differences": list(self.differences), "absent": list(self.absent),
-            "omitted": [asdict(problem) for problem in self.omitted]})
+            "omitted": [asdict(problem) for problem in self.omitted],
+            "undated": [asdict(problem) for problem in self.undated]})
 
 
 def _require_admitted(dataset: EvaluationDataset, policy: Mapping[str, Any], today: date) -> date:
@@ -436,14 +439,25 @@ def _require_admitted(dataset: EvaluationDataset, policy: Mapping[str, Any], tod
     return dumped
 
 
-def _in_scope(problem: AdapterProblem, events: Mapping[str, Event], in_scope: set[str],
-              since: date) -> bool:
-    known = [key for key, event in events.items() if event.name == problem.draw_title]
-    if known:
-        return any(key in in_scope for key in known)
-    # A draw left out whole has no event or dates; its title names the year.
-    year = re.search(r"\d{4}", problem.draw_title)
-    return year is None or int(year.group()) >= since.year
+def _left_out(problems: tuple[AdapterProblem, ...], events: Mapping[str, Event],
+              finished: set[str], since: date, dumped: date,
+              ) -> tuple[tuple[AdapterProblem, ...], tuple[AdapterProblem, ...]]:
+    """The problems of finished draws in scope, and those of draws that cannot be dated."""
+    omitted, undated = [], []
+    for problem in problems:
+        known = [key for key, event in events.items() if event.name == problem.draw_title]
+        if known:
+            if any(key in finished for key in known):
+                omitted.append(problem)
+            continue
+        # A draw left out whole has no event or dates; its title names the year.
+        found = re.search(r"\d{4}", problem.draw_title)
+        year = None if found is None else int(found.group())
+        if year is None or year >= max(since.year, dumped.year):
+            undated.append(problem)
+        elif year >= since.year:
+            omitted.append(problem)
+    return tuple(omitted), tuple(undated)
 
 
 def find_results(dataset: EvaluationDataset, policy: Mapping[str, Any], log: PredictionLog,
@@ -454,7 +468,7 @@ def find_results(dataset: EvaluationDataset, policy: Mapping[str, Any], log: Pre
     if not journal.records:
         raise MonitoringRefused("no prediction has been logged")
     events: dict[str, Event] = {event.event_id: event for event in dataset.events}
-    since = min(event.start_date for event in journal.events.values())
+    since = min(event.start_date for event in journal.versions)
     in_scope = {key for key, event in events.items()
                 if key in journal.events or event.start_date >= since}
     # An event still running at the dump has a half-filled draw; a later dump has it all.
@@ -489,20 +503,18 @@ def find_results(dataset: EvaluationDataset, policy: Mapping[str, Any], log: Pre
         for fact in _EVENT_FACTS if getattr(event, fact) != getattr(events[event.event_id], fact)})
     absent = tuple(sorted(key for key, event in journal.events.items()
                           if key not in events and event.end_date < dumped))
-    omitted = tuple(problem for problem in problems if _in_scope(problem, events, in_scope, since))
-    predicted: dict[str, str] = {}
-    for record in log.predictions:
-        if record.event_id in finished:
-            predicted[record.match_id] = dict(record.cohorts)["round"]
-    for name, label in sorted(predicted.items()):
-        found = matches.get(name)
-        if found is not None and label != _round_label(
-                found.round_number, events[found.event_id].round_count):
-            differences.append(f"{name}.round")
-    differences.sort()
+    omitted, undated = _left_out(problems, events, finished, since, dumped)
+    # Two models may have predicted one match, each with the round entered then.
+    labels = {(str(record.match_id), dict(record.cohorts)["round"])
+              for record in log.predictions if record.event_id in finished}
+    predicted = {name for name, _ in labels}
+    differences = sorted({*differences, *(
+        f"{name}.round" for name, label in labels if name in matches and label != _round_label(
+            matches[name].round_number, events[matches[name].event_id].round_count))})
     return Results(
         outcomes=tuple(outcomes), matches=matches, new=frozenset(new),
         conflicts=tuple(conflicts), differences=tuple(differences), absent=absent, omitted=omitted,
+        undated=undated,
         counts={
             "events": len(finished),
             "events_not_in_dataset": len(absent),
@@ -510,6 +522,7 @@ def find_results(dataset: EvaluationDataset, policy: Mapping[str, Any], log: Pre
                 key not in events and key not in absent for key in journal.events),
             "events_without_prediction": len(finished - set(journal.events)),
             "omitted_by_ingestion": len(omitted),
+            "omitted_without_dates": len(undated),
             "results": len(outcomes),
             "new_results": len(new),
             "conflicts": len(conflicts),
@@ -579,6 +592,7 @@ def check_results(root: Path, dataset: EvaluationDataset, policy: Mapping[str, A
                     "differences": list(results.differences),
                     "events_not_in_dataset": list(results.absent),
                     "omitted_by_ingestion": [asdict(problem) for problem in results.omitted],
+                    "omitted_without_dates": [asdict(problem) for problem in results.undated],
                     "results": rows})
     _publish(out, data)
     return {"stage": "check", "results_digest": results.digest, "dataset_digest": dataset.digest,

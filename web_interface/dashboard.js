@@ -9,14 +9,39 @@
     const MESSAGES = {
         rules_unresolved: 'Strict mode: the 2026 rule interpretations are still provisional. Tick "Use provisional rule interpretations" to proceed with the recorded development assumptions.',
         deadline_passed: 'The deadline has passed: recommendations are disabled and the sheet cannot be re-selected. Monitoring only.',
-        no_provider_loader: 'No calibrated provider loader is configured, so no scenarios can be simulated yet.',
+        no_provider_loader: 'No prediction model is turned on, so there can be no recommendation yet. If a model has been released, restart the app with --released-model.',
         artifact_not_promoted: 'This model is not the promoted version in monitoring.json; choose the promoted one.',
         unknown_player_namespace: 'The draw names players by IDs the released model has never seen; registry.json must use its player IDs.',
         prediction_refused: 'The model refused this prediction, for example because the information cutoff is earlier than its latest results.',
         artifact_dependency_missing: 'The released model needs packages this install lacks; start the app with the ml extra.',
         invalid_artifact: 'The released model file cannot be loaded by this version of the app.',
         unknown_artifact: 'Choose a model artifact from the configured manifest.',
-        pool_inputs_not_configured: 'TENNIS_POOL_ROOT is not configured.',
+        pool_inputs_not_configured: 'The app was started without a pool folder. Stop it, then start it again with TENNIS_POOL_ROOT set to your pool folder (see docs/pool/operations.md).',
+        no_pool_events: 'No pool events are set up yet, so there is nothing to import, load or recommend. Add your events to events.json in the pool folder, then restart the app.',
+        still_loading: 'The page is still loading. Try again in a moment.',
+        app_not_answering: 'The app is not answering. Check that it is still running in its terminal window, then reload this page.',
+        internal_error: 'The app hit an unexpected problem. Try again; if it repeats, look at the last lines in its terminal window.',
+        unknown_event: 'This event is not in events.json, or its name there is not one the pool rules know. Correct events.json, then restart the app.',
+        invalid_simulations: 'Enter Simulations as a whole number from 1 to 20000.',
+        invalid_seed: 'Enter Seed as a whole number, zero or higher.',
+        invalid_pool_request: 'The draw, rankings and season do not fit together for this event. Check that they are all for the same event and were available before now.',
+        invalid_draw: 'The imported draw cannot be used. Import it again.',
+        invalid_pool_input: 'registry.json or events.json in the pool folder has an error. Correct it, then restart the app.',
+        file_byte_limit: 'This file is too large to be an event workbook. Choose the right file.',
+        payload_too_large: 'The file is too large. Check that you chose the right one.',
+        unsupported_file_type: 'This is not an Excel workbook. Choose an .xlsx or .xlsm file.',
+        invalid_supplied_event_year_or_format: 'The workbook format does not fit this event. Choose GS128 for a Slam, M6 for Monte Carlo or Paris, and M7 for the other Masters. If it is already right, check the event name and dates in events.json.',
+        event_format_mismatch: 'The number of rounds or sets in events.json does not fit this event. Correct events.json, then restart the app.',
+        draw_slot_or_entrant_count_mismatch: 'The Draw sheet does not have the number of players this format needs. Check that the workbook is for this event.',
+        draw_seed_count_mismatch: 'The Draw sheet does not have the number of seeds this format needs. Check that the workbook is for this event.',
+        identity_requires_review: 'A player in this workbook is not in registry.json yet. Add every name exactly as the workbook writes it, then restart the app.',
+        excel_dependency_required: 'This install cannot read Excel files. Start the app with the excel extra (see docs/pool/operations.md).',
+        invalid_workbook_or_metadata: 'This file could not be read as an event workbook. Check that it opens in Excel and is the workbook for this event.',
+        missing_Draw: 'The workbook has no sheet named "Draw". Choose the event workbook.',
+        untrusted_file_permissions: 'Other users of this computer can change a file in the pool folder, so the app refuses it. Make the folder and its files writable by you only.',
+        file_unreadable: 'A file in the pool folder cannot be read. Check its permissions.',
+        artifact_digest_mismatch: 'The model file has changed since it was approved, so the app refuses it. Restore the original file.',
+        job_resource_limit: 'The calculation needed too much memory or time. Lower the simulations.',
         season_input_missing: 'No season.json in the pool directory: season state is unavailable.',
         invalid_season_input: 'season.json failed validation or its ledger does not replay.',
         event_terms_missing: 'season.json has no terms (deadline) for this event.',
@@ -39,7 +64,18 @@
         refresh_slot_already_refreshed: 'The due schedule slot was already refreshed.',
         refresh_history_not_configured: 'Scheduled refreshes need a history folder in the pool directory, which records the slots already used.',
     };
-    const BANDS = ['1-4', '5-8', '9-16', '17-32'];
+    const REFRESH_REASONS = {
+        deadline_passed: 'the deadline has passed',
+        no_schedule: 'no automatic refresh is set up',
+        not_due: 'the next slot is not due yet',
+        slot_already_refreshed: 'the due slot was already refreshed',
+        schedule_due: 'a slot is due now',
+        history_not_configured: 'automatic refreshes need a "history" folder in the pool folder',
+    };
+    const REPLAY_REASONS = {
+        ledger_no_longer_replays: 'season.json no longer replays for it',
+        ledger_history_changed_before_cutoff: 'season.json now holds different records from before its cutoff',
+    };
 
     const state = {
         status: null,
@@ -133,11 +169,33 @@
     }
 
     function explain(code) {
-        return MESSAGES[code] || `Refused: ${code}`;
+        return MESSAGES[code] || `The app could not do this and gave only a code: ${code}. `
+            + 'Check your inputs and try again.';
+    }
+
+    function refusal(code) { return Object.assign(new Error(code), { code }); }
+
+    // Some explanations quote player IDs; show the names the page knows instead. A dot at
+    // the end belongs to the sentence, unless a known ID ends in one.
+    function withNames(text) {
+        return text.replace(/[A-Za-z0-9._:-]+/g, word => {
+            if (Object.hasOwn(state.names, word)) return name(word);
+            let end = word.length;
+            while (end && '.:'.includes(word[end - 1])) end -= 1;
+            const id = word.slice(0, end);
+            return id.includes(':') ? name(id) + word.slice(end) : word;
+        });
+    }
+
+    // The words of a dropdown option for a value the server sent back.
+    function optionText(id, value) {
+        const option = [...$(id).options].find(o => o.value === value);
+        return option ? option.textContent : value;
     }
 
     async function call(path, options) {
-        const response = await fetch(path, options);
+        let response;
+        try { response = await fetch(path, options); } catch (error) { throw refusal('app_not_answering'); }
         let data = null;
         try { data = await response.json(); } catch (error) { data = { error: 'invalid_response' }; }
         if (!response.ok) throw Object.assign(new Error(data.error || 'error'), { code: data.error });
@@ -153,6 +211,8 @@
         const context = selectionContext();
         button.disabled = true;
         try {
+            // Without an event every action would be refused with a code about the event.
+            if (!context.event) throw refusal(missingEvent());
             await work();
         } catch (error) {
             if (current(context)) setStatus(explain(error.code || error.message), 'error');
@@ -168,22 +228,34 @@
         try {
             state.status = await call('/api/status');
         } catch (error) {
-            setStatus('Status unavailable.', 'error');
+            setStatus(explain(error.code || error.message), 'error');
             return;
         }
         const events = state.status.pool_events || [];
-        fill('dash-event', events.map(e => el('option', { value: e }, e.replaceAll('_', ' '))));
+        fill('dash-event', events.length
+            ? events.map(e => el('option', { value: e }, eventName(e)))
+            : [el('option', { value: '' }, 'No pool events yet')]);
         const artifacts = state.status.artifacts || [];
         fill('dash-artifact', artifacts.length
             ? artifacts.map(a => el('option', { value: a }, a))
             : [el('option', { value: '' }, 'No artifact configured')]);
-        if (!events.length) setStatus(explain('pool_inputs_not_configured'), 'warn');
+        if (!events.length) setStatus(explain(missingEvent()), 'warn');
         else if (!state.status.season_configured) setStatus(explain('season_input_missing'), 'warn');
         else if (!state.status.provider_kinds.length) setStatus(explain('no_provider_loader'), 'warn');
         else setStatus('Choose an event, import its draw, then load the season.');
     }
 
     function eventId() { return $('dash-event').value; }
+
+    // Why no event is selected.
+    function missingEvent() {
+        if (!state.status) return 'still_loading';
+        return state.status.pool_configured ? 'no_pool_events' : 'pool_inputs_not_configured';
+    }
+
+    function eventName(id) {
+        return id.split('_').map(w => w === 'us' ? 'US' : w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
+    }
 
     function provisional() { return $('dash-provisional').checked; }
 
@@ -203,9 +275,19 @@
         const context = selectionContext();
         const suffix = file.name.toLowerCase().endsWith('.xlsm') ? '.xlsm' : '.xlsx';
         const query = new URLSearchParams({ event_id: context.event, format: $('dash-format').value, suffix });
-        const data = await call(`/api/workbooks/preview?${query}`, {
-            method: 'POST', headers: { 'Content-Type': 'application/octet-stream' },
-            body: await file.arrayBuffer() });
+        let data;
+        try {
+            data = await call(`/api/workbooks/preview?${query}`, {
+                method: 'POST', headers: { 'Content-Type': 'application/octet-stream' },
+                body: await file.arrayBuffer() });
+        } catch (error) {
+            if (MESSAGES[error.code]) throw error;
+            if (current(context)) {
+                setStatus(`This workbook could not be read (${error.code || error.message}). Check that it `
+                    + 'is the workbook for this event, then import it again.', 'error');
+            }
+            return;
+        }
         if (!current(context)) return;
         state.draw = data.draw;
         state.drawEvent = context.event;
@@ -263,7 +345,7 @@
                     s.qualifying_events]))));
         fill('dash-calendar', el('h4', {}, 'Calendar'),
             table(['Event', 'Deadline', 'Status', 'Your sheet accepted'],
-                view.calendar.map(c => [c.event_id.replaceAll('_', ' '), when(c.deadline),
+                view.calendar.map(c => [eventName(c.event_id), when(c.deadline),
                     c.status, c.accepted ? 'yes' : 'no'])));
         const event = view.event;
         fill('dash-event-state',
@@ -396,11 +478,11 @@
                 } }, 'Unlock')),
             sameSheet && !compare.scorable ? [
                 el('p', {}, 'Stale: a player in the locked sheet is no longer in the draw, so it cannot be scored. Unlock it or lock a new sheet.'),
-                compare.problems.length ? el('ul', { class: 'dash-warnings' }, compare.problems.map(p => el('li', {}, p))) : null,
+                compare.problems.length ? el('ul', { class: 'dash-warnings' }, compare.problems.map(p => el('li', {}, withNames(p)))) : null,
             ] : sameSheet ? [
                 el('p', {}, compare.legal ? 'Legal against the season state before this event.'
                     : 'Not legal against the season state before this event.'),
-                compare.problems.length ? el('ul', { class: 'dash-warnings' }, compare.problems.map(p => el('li', {}, p))) : null,
+                compare.problems.length ? el('ul', { class: 'dash-warnings' }, compare.problems.map(p => el('li', {}, withNames(p)))) : null,
                 table(['', 'Expected pts', 'Downside', 'P(top-3)', 'Payout'], [
                     ['Locked', pm(compare.metrics.expected_points, compare.metrics.points_se),
                         num(compare.metrics.robust_points), pct(compare.metrics.p_top3), money(compare.metrics.expected_payout_cents)],
@@ -432,7 +514,7 @@
             ['Information cutoff', `${when(previous.cutoff)} → ${when(result.cutoff)}`],
             ['Scenarios', previous.versions.scenario_digest === result.versions.scenario_digest ? 'unchanged' : 'changed'],
             ['Artifact', previous.versions.artifact_sha256 === result.versions.artifact_sha256 ? 'unchanged' : `${previous.versions.artifact} → ${result.versions.artifact}`],
-            ['Objective', `${previous.recommendation.objective} → ${result.recommendation.objective}`],
+            ['Objective', [previous, result].map(d => optionText('dash-objective', d.recommendation.objective)).join(' → ')],
             ['Primaries in', added.length ? added.join(', ') : 'none'],
             ['Primaries out', removed.length ? removed.join(', ') : 'none'],
             ['Expected points', `${num(was.expected_points)} → ${num(now.expected_points)}`],
@@ -476,7 +558,7 @@
         }
         const chosen = plan.projections.find(p => p.policy === plan.chosen);
         fill('dash-plan',
-            el('p', {}, `Chosen policy: ${plan.chosen} (season objective ${plan.objective}). `,
+            el('p', {}, `Chosen policy: ${plan.chosen} (season objective: ${optionText('dash-season-objective', plan.objective)}). `,
                 'Policies within two paired standard errors tie; a tie spends fewer tokens now.'),
             table(['Policy', 'Season pts', 'This event', 'Later', 'Unused tokens', 'P(season top-3)', 'Season payout', 'Verdict'],
                 plan.projections.map(p => [p.policy, pm(p.season_expected_points, p.season_points_se),
@@ -491,11 +573,11 @@
             el('h4', {}, 'Band tokens: now versus later'),
             table(['Bank', 'Band', 'Left', 'Planned', 'Gain now', 'Value later', 'Advice', 'Why'],
                 plan.token_costs.map(c => [c.bank, c.band, c.remaining, c.planned_spend, num(c.gain_now),
-                    pm(c.value_later, c.value_later_se), c.advice, c.explanation])),
+                    pm(c.value_later, c.value_later_se), c.advice, withNames(c.explanation)])),
             el('h4', {}, 'Player uses: spend or preserve'),
             table(['Player', 'Uses left', 'In plan', 'Edge now', 'Value later', 'Advice', 'Why'],
                 plan.use_costs.map(c => [name(c.player_id), c.uses_left, c.in_plan ? 'yes' : 'no',
-                    num(c.edge_now), pm(c.value_later, c.value_later_se), c.advice, c.explanation])));
+                    num(c.edge_now), pm(c.value_later, c.value_later_se), c.advice, withNames(c.explanation)])));
     }
 
     function renderVersions(result) {
@@ -536,10 +618,10 @@
                     ? `${view.store.this_event} stored snapshot(s) for this event; chain head ${view.store.head.slice(0, 16)}….`
                     : 'Snapshots are not stored: create a "history" folder in the pool directory to keep them.'),
             refresh ? el('p', {}, `Schedule: ${refresh.schedule.length ? refresh.schedule.map(when).join(', ') : 'none configured'}. `,
-                `Next slot: ${when(refresh.next_scheduled)}. Status: ${refresh.reason}.`) : null,
+                `Next slot: ${when(refresh.next_scheduled)}. Status: ${REFRESH_REASONS[refresh.reason] || refresh.reason}.`) : null,
             view.retroactive.length ? [el('h4', {}, 'Snapshots whose inputs would now replay differently'),
                 el('ul', { class: 'dash-warnings' }, view.retroactive.map(r =>
-                    el('li', {}, `${r.snapshot_id.slice(0, 12)}… (cutoff ${when(r.cutoff)}): ${r.reason}`)))] : null);
+                    el('li', {}, `${r.snapshot_id.slice(0, 12)}… (cutoff ${when(r.cutoff)}): ${REPLAY_REASONS[r.reason] || r.reason}`)))] : null);
         fill('dash-snapshots', view.snapshots.length ? [el('h4', {}, 'Snapshots'),
             scroll(table(['Created', 'Cutoff', 'Trigger', 'Primaries', 'Expected points', 'P(top-3)', 'Model', 'Calibration', 'ID'],
                 view.snapshots.map(s => [when(s.created_at), when(s.cutoff),

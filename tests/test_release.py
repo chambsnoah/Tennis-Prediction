@@ -484,7 +484,9 @@ def test_a_later_release_can_be_rolled_back(stage, dataset, evidence, pool, tmp_
     write_decisions(evidence.development,
                     lambda decisions: decisions["logistic"].update(stronger_baseline=other))
     later = NOW + timedelta(hours=1)
-    second = run_release(stage, evidence, pool, other, now=later)
+    promoted = later + timedelta(minutes=5)  # the refit took a while
+    second = run_release(stage, evidence, pool, other, now=later, clock=lambda: promoted)
+    assert read_registry(pool)[1].active_since() == promoted
     services = app(tmp_path, pool)
 
     def served(name):

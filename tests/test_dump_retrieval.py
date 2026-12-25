@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import bz2
 import copy
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -27,7 +28,7 @@ from tennis_api.ingestion.dump_retrieval import (
     stream_ranges,
     verify_index,
 )
-from tennis_api.ingestion import fetch_enwiki
+from tennis_api.ingestion import dump_retrieval, fetch_enwiki
 from tennis_api.ingestion.fetch_enwiki import fetch_with_redirects
 from tennis_api.ingestion.manifest import ManifestBlocked
 from tennis_api.source_policy import load_policy, monitoring_policy
@@ -182,6 +183,18 @@ def test_a_newer_dump_is_read_only_with_the_monitoring_option(tmp_path, monkeypa
     assert asked[0]["source"]["revision"] == "enwiki-20261201"
     assert fetch_enwiki.main([*arguments, "--monitoring-dump", "enwiki-20261101"]) == 1
     assert "newer than the pinned one" in capsys.readouterr().err and len(asked) == 1
+
+
+def test_two_first_fetches_cannot_both_claim_a_folder(tmp_path):
+    root = tmp_path / "raw"
+    with ThreadPoolExecutor(1) as pool:
+        with dump_retrieval._locked(root):
+            other = pool.submit(fetch_enwiki.one_dump, root, "enwiki-20270201", True)
+            with pytest.raises(TimeoutError):
+                other.result(timeout=0.2)
+            (root / "dump.txt").write_text("enwiki-20270101\n")
+        assert other.result(timeout=10) is False
+    assert (root / "dump.txt").read_text() == "enwiki-20270101\n"
 
 
 def test_a_raw_folder_keeps_to_one_dump(tmp_path, monkeypatch, capsys):

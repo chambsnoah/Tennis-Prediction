@@ -1250,9 +1250,9 @@ build these records and call the job functions or `preview_upload` themselves.
 | Route | Service | Notes |
 | --- | --- | --- |
 | `GET /api/status` | `status` | Effective limits and which OS limits workers get; no paths or environment values |
-| `GET /api/tournaments`, `/api/players/<year>/<slug>/<gender>`, `/api/bracket/...` | legacy catalog | 2023/2024 JSON under `TENNIS_DATA_ROOT` |
+| `GET /api/tournaments`, `/api/players/<year>/<slug>/<gender>`, `/api/bracket/...` | legacy catalog | 2023/2024 JSON under `TENNIS_DATA_ROOT`; brackets come from `bracket_<division>.json` (first round), or the `.txt` copy without one |
 | `POST /api/simulate-match` | `simulate_match` | Unvalidated synthetic heuristic, seeded, at most 20,000 matches |
-| `POST /api/optimize-team` | `optimize_team` | Legacy budget annealing, seeded, from the cheapest full team; not 2026 decision support |
+| `POST /api/optimize-team` | `optimize_team` | Exact search for the best legacy budget-format team; `seed` is accepted but has no effect; not 2026 decision support |
 | `POST /api/workbooks/preview?event_id=&format=` | `preview_workbook` | Raw workbook body, at most 8 MiB; returns the canonical draw and counts only |
 | `POST /api/predict` | `predict` | `{artifact, context}`: a canonical `PredictionContext`; the response must bind to it |
 | `POST /api/pool/scenarios` | `simulate_tournament` | `build_scenarios` over a canonical draw; per-player mean/p90 points and the rule register used |
@@ -1267,7 +1267,7 @@ build these records and call the job functions or `preview_upload` themselves.
 their root one component at a time with `O_NOFOLLOW`, so `..`, separators,
 absolute paths and symlinks never resolve, and every read is size-bounded and
 schema-checked. Static routes serve only `index.html`, `app.js`,
-`dashboard.js` and `styles.css`. Pool calls always use the bundled rule register (no
+`dashboard.js`, `styles.css` and the page icon. Pool calls always use the bundled rule register (no
 `register_path`), and `allow_provisional` must be a JSON boolean defaulting to
 `false`, so strict mode still blocks with `rules_unresolved`. Scenario results
 report the rule register version and each decision's status.
