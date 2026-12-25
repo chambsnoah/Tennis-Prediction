@@ -506,7 +506,8 @@ def find_results(dataset: EvaluationDataset, policy: Mapping[str, Any], log: Pre
         counts={
             "events": len(finished),
             "events_not_in_dataset": len(absent),
-            "events_not_finished": len(in_scope) - len(finished),
+            "events_not_finished": len(in_scope) - len(finished) + sum(
+                key not in events and key not in absent for key in journal.events),
             "events_without_prediction": len(finished - set(journal.events)),
             "omitted_by_ingestion": len(omitted),
             "results": len(outcomes),

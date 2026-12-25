@@ -579,6 +579,11 @@ def test_every_covered_event_counts_from_the_first_logged_one(pool, matches, dat
     absent = dataclasses.replace(dataset, events=(), matches=())
     summary = check_results(pool, absent, POLICY, tmp_path / "absent.json", at(IMPORTED))
     assert (summary["events_not_in_dataset"], summary["results"]) == (1, 0)
+    # Without a draw because it was still to be played: a later dump may have it.
+    log_predictions(pool, matches(item(starts_at="2026-12-01T10:00:00+00:00"), page_id=8,
+                                  start_date="2026-11-30"), at(datetime(2026, 11, 29, tzinfo=UTC)))
+    summary = check_results(pool, absent, POLICY, tmp_path / "running.json", at(IMPORTED))
+    assert (summary["events_not_in_dataset"], summary["events_not_finished"]) == (1, 1)
 
 
 def test_wrong_event_facts_and_rounds_are_listed(pool, matches, dataset, tmp_path):
