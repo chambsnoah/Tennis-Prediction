@@ -84,7 +84,12 @@ from web_interface.artifacts import (
 from web_interface.config import LocalAppConfig
 from web_interface.errors import ServiceError
 from web_interface.files import read_bounded
-from web_interface.history import MONITORING_BYTES, MONITORING_FILE, parse_monitoring
+from web_interface.history import (
+    MONITORING_BYTES,
+    MONITORING_FILE,
+    MonitoringInputs,
+    parse_monitoring,
+)
 
 LOCK = ".release.lock"
 
@@ -149,13 +154,19 @@ def _document(root: Path, parts: list[str], limit: int) -> dict[str, Any]:
     return value
 
 
-def read_registry(root: Path) -> tuple[dict[str, Any], ModelRegistry]:
-    """``monitoring.json`` as the app validates it, and its model registry."""
+def read_monitoring(root: Path) -> tuple[dict[str, Any], MonitoringInputs]:
+    """``monitoring.json`` as stored, and as the app validates it."""
     document = _document(root, [MONITORING_FILE], MONITORING_BYTES)
     try:
-        return document, parse_monitoring(document).registry
+        return document, parse_monitoring(document)
     except ServiceError as error:
         raise ReleaseRefused(f"{MONITORING_FILE} in the pool directory: {error.code}") from None
+
+
+def read_registry(root: Path) -> tuple[dict[str, Any], ModelRegistry]:
+    """``monitoring.json`` and its model registry."""
+    document, inputs = read_monitoring(root)
+    return document, inputs.registry
 
 
 def read_artifacts(root: Path) -> list[dict[str, Any]]:
@@ -172,7 +183,8 @@ def read_artifacts(root: Path) -> list[dict[str, Any]]:
 
 @contextmanager
 def _locked(root: Path) -> Iterator[None]:
-    """One release or rollback at a time, from reading the registry to writing it."""
+    """One writer of the pool directory at a time, from reading ``monitoring.json``
+    to writing it; ``web_interface.monitoring_run`` holds the same lock."""
     handle = os.open(root / LOCK, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     try:
         fcntl.flock(handle, fcntl.LOCK_EX)
@@ -210,9 +222,9 @@ def _pretty(document: dict[str, Any]) -> bytes:
     return (json.dumps(document, indent=1, sort_keys=True) + "\n").encode()
 
 
-def _registry_file(document: dict[str, Any], registry: ModelRegistry) -> bytes:
-    """``monitoring.json`` with ``registry`` in it, checked as the app will read it."""
-    document = {**document, "registry": registry.to_dict()}
+def monitoring_file(document: dict[str, Any], **changes: Any) -> bytes:
+    """``monitoring.json`` with ``changes`` in it, checked as the app will read it."""
+    document = {**document, **changes}
     parse_monitoring(document)
     data = _pretty(document)
     _require_size(MONITORING_FILE, data, MONITORING_BYTES)
@@ -297,7 +309,7 @@ def release(stage: HoldoutStage, ledger: EvaluationLedger, holdout: Path, develo
         manifest = _pretty({"schema_version": 1, "artifacts": [
             *(item for item in entries if item["name"] != name), entry]})
         _require_size(MANIFEST, manifest, MANIFEST_BYTES)
-        monitoring = _registry_file(document, registry)
+        monitoring = monitoring_file(document, registry=registry.to_dict())
         folder = root / DIRECTORY
         folder.mkdir(mode=0o700, exist_ok=True)
         _replace(folder / f"{name}.json", data, limit)
@@ -338,7 +350,7 @@ def rollback(root: Path, to: str, *, approved_by: str | None, reason: str | None
         if data is None or sha256(data) != entry["sha256"]:
             raise ReleaseRefused(f"the file of artifact {to} is missing or changed")
         registry = registry.rollback(version, at=now, approved_by=approver, reason=why)
-        _write_registry(root, _registry_file(document, registry))
+        _write_registry(root, monitoring_file(document, registry=registry.to_dict()))
     return {
         "stage": "rollback",
         "artifact": to,

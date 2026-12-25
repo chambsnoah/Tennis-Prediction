@@ -9,8 +9,9 @@ rewrites or deletes a line, and a file whose chain does not verify is refused
 ``monitoring.json`` (optional, operator-maintained like ``season.json``) holds
 the pre-match prediction log with imported outcomes, the model registry, the
 named baseline, source statuses, ownership observations, refresh schedules,
-and monitoring settings. The app reads it and never writes to it. This module
-has no NumPy dependency.
+and monitoring settings. The app reads it and never writes to it; only the
+operator's ``release`` and ``monitoring_run`` commands do, under one lock. This
+module has no NumPy dependency.
 """
 
 from __future__ import annotations

@@ -1,0 +1,516 @@
+"""Logging, importing and monitoring the promoted model's predictions (#111), on invented data only."""
+
+from __future__ import annotations
+
+import dataclasses
+from datetime import date, datetime, timedelta, timezone
+import fcntl
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from tennis_api.evaluation.data import DataGateBlocked
+from tennis_api.evaluation.elo import (
+    OVERALL_MODEL, EloConfig, EloParameters, EloProvider, EloState,
+)
+from tennis_api.evaluation.enwiki_run import PrivateOutputRefused
+from tennis_api.evaluation.release import build_document, encode_document
+from tennis_api.ingestion.enwiki_dataset import build
+from tennis_api.ingestion.manifest import write_manifest
+from tennis_api.model_registry import ChronologicalEvidence, ModelCandidate, ModelRegistry
+from tennis_api.models.canonical import (
+    Event, EventId, Match, MatchId, MatchStatus, PlayerId, Provenance, Surface, Tour,
+)
+from web_interface import monitoring_run as command
+from web_interface.artifacts import RELEASED_KIND, sha256
+from web_interface.history import load_monitoring
+from web_interface.monitoring_run import (
+    MonitoringRefused, check_results, import_results, log_predictions, main, write_report,
+)
+from web_interface.release import LOCK, _locked
+
+from test_enwiki_dataset import PAGES, POLICY, _raw
+
+UTC = timezone.utc
+REPOSITORY = Path(__file__).resolve().parents[1]
+STATE = datetime(2025, 12, 31, tzinfo=UTC)
+PROMOTED = datetime(2026, 1, 2, tzinfo=UTC)
+BEFORE = datetime(2026, 1, 4, 12, tzinfo=UTC)  # the invented event starts on 2026-01-05
+IMPORTED = datetime(2026, 12, 15, tzinfo=UTC)
+METRICS = {"log_loss", "brier", "ece", "accuracy", "winner", "warnings"}
+
+
+def provenance(day: datetime, key: str) -> Provenance:
+    return Provenance(source="synthetic", source_version="v1", source_record_id=key,
+                      observed_at=day, available_at=day, ingested_at=day)
+
+
+def model_file(k: float = 32.0) -> tuple[str, bytes]:
+    """A small Elo model that has seen three invented 2025 results."""
+    day = datetime(2025, 6, 1, tzinfo=UTC)
+    state = EloState(EloConfig(), k, None, False)
+    state.apply([
+        Match(match_id=MatchId(f"synthetic:m{number}"), event_id=EventId("synthetic:e1"),
+              tour=Tour.ATP, player1_id=PlayerId(f"enwiki:{winner}"),
+              player2_id=PlayerId(f"enwiki:{loser}"), surface=Surface.HARD, best_of=3,
+              round_number=1, occurred_at=day, status=MatchStatus.COMPLETED,
+              winner_id=PlayerId(f"enwiki:{winner}"), score=None,
+              provenance=provenance(day + timedelta(days=1), f"m{number}"))
+        for number, (winner, loser) in enumerate([(10, 11), (13, 12), (10, 13)])])
+    parameters = EloParameters(
+        k=k, half_life_days=None, shrinkage=16.0, slope_bo3=1.0, slope_bo5=1.0,
+        format_effect=False, format_decision="invented", tuned=True, tuning_rows=3,
+        tuning_log_loss=0.6)
+    provider = EloProvider(state, parameters, model=OVERALL_MODEL, fold="invented", as_of=STATE,
+                           training_rows=3)
+    released = SimpleNamespace(name="elo", provider=provider, state_as_of=STATE)
+    return provider.model_version, encode_document(build_document(released, "test"))
+
+
+def promote(root: Path, k: float = 32.0, at: datetime = PROMOTED) -> str:
+    version, data = model_file(k)
+    digest = sha256(data)
+    folder = root / "artifacts"
+    folder.mkdir(mode=0o700, exist_ok=True)
+    name = f"elo-{digest[:12]}"
+    (folder / f"{name}.json").write_bytes(data)
+    manifest = folder / "manifest.json"
+    entries = json.loads(manifest.read_text())["artifacts"] if manifest.exists() else []
+    manifest.write_text(json.dumps({"schema_version": 1, "artifacts": [*entries, {
+        "name": name, "file": f"{name}.json", "kind": RELEASED_KIND, "sha256": digest,
+        "bytes": len(data)}]}))
+    path = root / "monitoring.json"
+    document = json.loads(path.read_text())
+    registry = ModelRegistry.from_dict(document.get("registry", {"schema_version": 1}))
+    registry = registry.register(ModelCandidate(
+        model_version=version, artifact_sha256=digest, trained_through=datetime(2024, 12, 31, tzinfo=UTC),
+        training_data_digest="d" * 64, training_inputs_verified=True, code_version="test",
+    ), at=at, actor="fixture-owner").record_evaluation(version, ChronologicalEvidence(
+        evaluation_digest="e" * 64, registration_digest="f" * 64, kind="holdout_run",
+        test_start=datetime(2025, 1, 1, tzinfo=UTC), test_end=datetime(2025, 12, 1, tzinfo=UTC),
+        matches=100, log_loss=0.6, brier=0.2, baseline="elo", baseline_log_loss=0.6,
+        thresholds_passed=True, holdout_contaminated=False,
+    ), at=at, actor="fixture-owner").promote(version, at=at, approved_by="fixture-owner",
+                                             reason="Invented.")
+    path.write_text(json.dumps({**document, "registry": registry.to_dict()}))
+    return version
+
+
+def invented_event(**changes) -> Event:
+    values = dict(
+        event_id=EventId("enwiki-draw:2"), name="Invented Open", tour=Tour.ATP,
+        start_date=date(2026, 1, 5), end_date=date(2026, 1, 11), surface=Surface.HARD, best_of=3,
+        round_count=2, level="ATP 250",
+        provenance=provenance(datetime(2026, 1, 3, tzinfo=UTC), "event"))
+    return Event(**{**values, **changes})
+
+
+def write_events(root: Path, event: Event) -> None:
+    (root / "events.json").write_text(json.dumps(
+        {"schema_version": 1, "events": {"invented_open": event.to_dict()}}))
+
+
+@pytest.fixture
+def pool(tmp_path):
+    root = tmp_path / "pool"
+    root.mkdir(mode=0o700)
+    (root / "registry.json").write_text(json.dumps(
+        {"schema_version": 1, "revision": "synthetic-review-1", "players": [], "aliases": []}))
+    write_events(root, invented_event())
+    (root / "monitoring.json").write_text(json.dumps(
+        {"schema_version": 1, "policy": {"schema_version": 1, "window": 77},
+         "thresholds": {"min_cohort_matches": 2}}))
+    return root
+
+
+def item(first=10, second=11, round_number=1, starts_at="2026-01-05T10:00:00+00:00", **changes):
+    return {"player1_id": f"enwiki:{first}", "player2_id": f"enwiki:{second}",
+            "round_number": round_number, "starts_at": starts_at, **changes}
+
+
+FIRST_ROUND = (item(), item(13, 12))
+FINAL = item(10, 13, 2, "2026-01-11T13:00:00+00:00")
+
+
+@pytest.fixture
+def matches(tmp_path):
+    def write(*items, **changes) -> Path:
+        path = tmp_path / "matches.json"
+        path.write_text(json.dumps(
+            {"schema_version": 1, "event": "invented_open", "matches": list(items), **changes}))
+        return path
+    return write
+
+
+@pytest.fixture
+def raw(tmp_path):
+    folder = tmp_path / "raw"
+    folder.mkdir()
+    return _raw(folder, PAGES)
+
+
+@pytest.fixture
+def dataset(raw):
+    root, manifest = raw
+    return build(manifest, root).dataset
+
+
+def at(moment: datetime):
+    return lambda: moment
+
+
+def files(root: Path) -> dict[str, bytes]:
+    return {str(path.relative_to(root)): path.read_bytes() for path in sorted(root.rglob("*"))
+            if path.is_file() and path.name != LOCK}
+
+
+def keys(value) -> set[str]:
+    if isinstance(value, dict):
+        return set(value) | {key for inner in value.values() for key in keys(inner)}
+    return {key for inner in value for key in keys(inner)} if isinstance(value, list) else set()
+
+
+def imported(pool, dataset, out: Path, **overrides):
+    digest = check_results(pool, dataset, POLICY, out, at(IMPORTED))["results_digest"]
+    return import_results(pool, dataset, POLICY, clock=at(IMPORTED), **{
+        "results_digest": digest, "verified_by": "fixture-reviewer", **overrides})
+
+
+# --- log -------------------------------------------------------------------------------
+
+
+def test_the_whole_procedure_keeps_the_rest_of_monitoring_json(pool, matches, dataset, tmp_path):
+    version = promote(pool)
+    before = json.loads((pool / "monitoring.json").read_text())
+    summary = log_predictions(pool, matches(*FIRST_ROUND), at(BEFORE))
+    assert (summary["logged"], summary["model_version"]) == (2, version)
+    final = log_predictions(pool, matches(*FIRST_ROUND, FINAL),
+                            at(datetime(2026, 1, 10, 20, tzinfo=UTC)))
+    assert (final["logged"], final["already_logged"], final["predictions"]) == (1, 2, 3)
+
+    checked = check_results(pool, dataset, POLICY, tmp_path / "check.json", at(IMPORTED))
+    assert (checked["new_results"], checked["differences"], checked["conflicts"]) == (3, 0, 0)
+    rows = json.loads((tmp_path / "check.json").read_text())["results"]
+    assert {row["article"] for row in rows} == {
+        "https://en.wikipedia.org/w/index.php?curid=2&oldid=20"}
+    assert (tmp_path / "check.json").stat().st_mode & 0o077 == 0
+    assert not load_monitoring(pool).log.outcomes  # check imports nothing
+    done = import_results(pool, dataset, POLICY, results_digest=checked["results_digest"],
+                          verified_by=" fixture-reviewer ", clock=at(IMPORTED))
+    assert (done["imported"], done["quarantined"], done["predicted_without_result"]) == (3, {}, 0)
+    log = load_monitoring(pool).log
+    assert {outcome.verified_by for outcome in log.outcomes} == {"fixture-reviewer"}
+    assert len(log.scored(version)) == 3
+
+    reported = write_report(pool, tmp_path / "report.json", at(IMPORTED))
+    document = json.loads((tmp_path / "report.json").read_text())
+    report = document["report"]
+    assert report["reference_log_loss"] == 0.6 and report["coverage"]["rate"] == 1.0
+    assert report["cohorts"][0]["summary"]["matches"] == 3
+    assert {(c["cohort"]["key"], c["cohort"]["value"]) for c in report["cohorts"]} >= {
+        ("surface", "hard"), ("format", "best_of_3"), ("level", "ATP 250"), ("round", "final")}
+    for printed in (summary, final, checked, done, reported):
+        assert not keys(printed) & METRICS
+    after = json.loads((pool / "monitoring.json").read_text())
+    assert {k: v for k, v in after.items() if k != "predictions"} == before
+
+
+def test_an_event_is_predicted_at_its_start_as_in_the_evaluation(pool, matches):
+    promote(pool)
+    log_predictions(pool, matches(item()), at(BEFORE))
+    log_predictions(pool, matches(FINAL), at(datetime(2026, 1, 10, tzinfo=UTC)))
+    first, final = load_monitoring(pool).log.predictions
+    assert first.prediction.cutoff == first.recorded_at == BEFORE
+    assert final.prediction.cutoff == datetime(2026, 1, 5, tzinfo=UTC) < final.recorded_at
+
+
+@pytest.mark.parametrize("items, reason", [
+    ([item(starts_at="2026-01-04T12:00:00+00:00")], "already started"),
+    ([item(), item(13, 12, starts_at="2026-01-04T11:00:00+00:00")], "already started"),
+    ([item(starts_at="2026-02-20T11:00:00+00:00")], "outside its event's dates"),
+    ([item(starts_at="2026-01-05T11:00:00")], "time zone"),
+    ([item(round_number=3)], "cannot be predicted"),
+    ([item(second=10)], "two different"),
+    ([item(player1_id="atp:x1")], "two different"),
+    ([item(), item(11, 10)], "each pair of players once"),
+    ([item(extra=1)], "needs player1_id"),
+    ([], "at least one match"),
+])
+def test_unusable_matches_are_refused_and_nothing_is_written(pool, matches, items, reason):
+    promote(pool)
+    before = files(pool)
+    with pytest.raises(MonitoringRefused, match=reason):
+        log_predictions(pool, matches(*items), at(BEFORE))
+    assert files(pool) == before
+
+
+def test_a_match_that_starts_while_the_model_loads_is_refused(pool, matches):
+    promote(pool)
+    before = files(pool)
+    times = iter([BEFORE, datetime(2026, 1, 5, 10, tzinfo=UTC)])
+    with pytest.raises(MonitoringRefused, match="already started"):
+        log_predictions(pool, matches(item()), lambda: next(times))
+    assert files(pool) == before
+
+
+def test_an_event_the_results_could_not_name_is_refused(pool, matches):
+    promote(pool)
+    write_events(pool, invented_event(event_id=EventId("pool:invented")))
+    with pytest.raises(MonitoringRefused, match="enwiki-draw"):
+        log_predictions(pool, matches(item()), at(BEFORE))
+    with pytest.raises(MonitoringRefused, match="no event named"):
+        log_predictions(pool, matches(item(), event="another"), at(BEFORE))
+
+
+def test_only_the_promoted_model_may_predict(pool, matches):
+    with pytest.raises(MonitoringRefused, match="no model is promoted"):
+        log_predictions(pool, matches(item()), at(BEFORE))
+    promote(pool)
+    (path,) = (pool / "artifacts").glob("elo-*.json")
+    original = path.read_bytes()
+    path.write_bytes(original.replace(b'"test"', b'"tesT"'))
+    with pytest.raises(MonitoringRefused, match="missing or changed"):
+        log_predictions(pool, matches(item()), at(BEFORE))
+    path.write_bytes(original)
+    # A newer promotion: the new model predicts, and the old one's record stays valid.
+    log_predictions(pool, matches(item()), at(BEFORE))
+    newer = promote(pool, k=24.0, at=BEFORE + timedelta(hours=1))
+    summary = log_predictions(pool, matches(item()), at(BEFORE + timedelta(hours=2)))
+    assert (summary["model_version"], summary["logged"], summary["predictions"]) == (newer, 1, 2)
+
+
+# --- the journal -----------------------------------------------------------------------------
+
+
+def test_a_changed_or_foreign_prediction_is_refused_by_every_stage(pool, matches, dataset, tmp_path):
+    promote(pool)
+    log_predictions(pool, matches(item()), at(BEFORE))
+    path = pool / "monitoring.json"
+    document = json.loads(path.read_text())
+    record = document["predictions"]["predictions"][0]
+    record["prediction"]["player1_win_probability"] = 0.99
+    path.write_text(json.dumps(document))
+    stages = (
+        lambda: log_predictions(pool, matches(item(13, 12)), at(BEFORE)),
+        lambda: check_results(pool, dataset, POLICY, tmp_path / "check.json", at(IMPORTED)),
+        lambda: import_results(pool, dataset, POLICY, results_digest="x", verified_by="x",
+                               clock=at(IMPORTED)),
+        lambda: write_report(pool, tmp_path / "report.json", at(IMPORTED)),
+    )
+    for stage in stages:
+        with pytest.raises(MonitoringRefused, match="changed after it was recorded"):
+            stage()
+    record["match_id"] = "enwiki-draw:2.10.99"
+    path.write_text(json.dumps(document))
+    with pytest.raises(MonitoringRefused, match="did not record"):
+        write_report(pool, tmp_path / "report.json", at(IMPORTED))
+    assert not (tmp_path / "check.json").exists() and not (tmp_path / "report.json").exists()
+
+
+def test_a_changed_journal_is_refused(pool, matches, tmp_path):
+    promote(pool)
+    log_predictions(pool, matches(item()), at(BEFORE))
+    log_predictions(pool, matches(item(13, 12)), at(BEFORE))
+    path = pool / command.JOURNAL
+    original = path.read_bytes()
+    lines = original.splitlines(keepends=True)
+    for changed in (original.replace(b"2026-01-05T10", b"2026-01-05T11"), original[:-1],
+                    lines[1], lines[1] + lines[0], b"{}\n"):
+        path.write_bytes(changed)
+        with pytest.raises(MonitoringRefused, match="changed or damaged"):
+            write_report(pool, tmp_path / "report.json", at(IMPORTED))
+
+
+def test_a_lost_prediction_is_restored_as_it_was(pool, matches, monkeypatch):
+    promote(pool)
+    path = pool / "monitoring.json"
+    older = path.read_bytes()
+    real = command._replace
+
+    def stop(target, data, limit):
+        if target == path:
+            raise KeyboardInterrupt
+        real(target, data, limit)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(command, "_replace", stop)
+        with pytest.raises(KeyboardInterrupt):
+            log_predictions(pool, matches(item()), at(BEFORE))
+    assert path.read_bytes() == older
+    # Long after the match: the prediction made in time is restored, not made again.
+    summary = log_predictions(pool, matches(item()), at(IMPORTED))
+    assert (summary["logged"], summary["restored"]) == (0, 1)
+    (record,) = load_monitoring(pool).log.predictions
+    assert record.recorded_at == BEFORE
+
+
+def test_a_model_not_active_at_the_time_is_refused(pool, matches, tmp_path):
+    path = pool / "monitoring.json"
+    empty = path.read_bytes()
+    promote(pool)
+    log_predictions(pool, matches(item()), at(BEFORE))
+    path.write_bytes(empty)
+    promote(pool, k=24.0)
+    with pytest.raises(MonitoringRefused, match="does not show as active"):
+        write_report(pool, tmp_path / "report.json", at(IMPORTED))
+
+
+def test_every_write_holds_the_release_lock(pool, matches, dataset, tmp_path, monkeypatch):
+    promote(pool)
+    real, written = command._replace, []
+
+    def checked(target, data, limit):
+        if target.parent == pool:
+            with (pool / LOCK).open() as handle, pytest.raises(BlockingIOError):
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            written.append(target.name)
+        real(target, data, limit)
+
+    monkeypatch.setattr(command, "_replace", checked)
+    log_predictions(pool, matches(item()), at(BEFORE))
+    imported(pool, dataset, tmp_path / "check.json")
+    assert written == [command.JOURNAL, "monitoring.json", "monitoring.json"]
+    with _locked(pool):  # released again
+        pass
+
+
+# --- check and import -------------------------------------------------------------------------
+
+
+def test_only_the_checked_results_are_imported_and_by_a_named_person(
+    pool, matches, dataset, tmp_path
+):
+    promote(pool)
+    log_predictions(pool, matches(item()), at(BEFORE))
+    before = files(pool)
+    with pytest.raises(MonitoringRefused, match="not the results that were checked"):
+        imported(pool, dataset, tmp_path / "a.json", results_digest="0" * 64)
+    with pytest.raises(MonitoringRefused, match="--verified-by"):
+        imported(pool, dataset, tmp_path / "b.json", verified_by=" ")
+    assert files(pool) == before
+    done = imported(pool, dataset, tmp_path / "c.json")
+    # The whole event is imported, so matches nobody predicted lower the coverage.
+    assert (done["imported"], done["results_without_prediction"]) == (3, 2)
+    write_report(pool, tmp_path / "report.json", at(IMPORTED))
+    report = json.loads((tmp_path / "report.json").read_text())["report"]
+    assert report["coverage"]["rate"] == pytest.approx(1 / 3)
+    stored = files(pool)
+    assert imported(pool, dataset, tmp_path / "d.json")["imported"] == 0
+    assert files(pool) == stored
+
+
+def test_a_later_dump_repeats_a_result_but_may_not_change_it(pool, matches, dataset, tmp_path):
+    promote(pool)
+    log_predictions(pool, matches(item()), at(BEFORE))
+    imported(pool, dataset, tmp_path / "a.json")
+    stored = files(pool)
+
+    def later(**changes):
+        found = dataset.matches[0]
+        moved = dataclasses.replace(found, provenance=dataclasses.replace(
+            found.provenance, source_record_id="2-21"), **changes)
+        return dataclasses.replace(dataset, matches=(moved, *dataset.matches[1:]))
+
+    repeated = imported(pool, later(), tmp_path / "b.json")
+    assert (repeated["imported"], repeated["conflicts"]) == (0, 0)
+    found = dataset.matches[0]
+    other = found.player2_id if found.winner_id == found.player1_id else found.player1_id
+    with pytest.raises(MonitoringRefused, match="differ from those already recorded"):
+        imported(pool, later(winner_id=other, score=None, status=MatchStatus.RETIRED),
+                 tmp_path / "c.json")
+    assert len(json.loads((tmp_path / "c.json").read_text())["conflicts"]) == 1
+    assert files(pool) == stored
+
+
+def test_an_unverified_result_written_by_hand_is_a_conflict(pool, matches, dataset, tmp_path):
+    promote(pool)
+    log_predictions(pool, matches(item()), at(BEFORE))
+    imported(pool, dataset, tmp_path / "a.json")
+    path = pool / "monitoring.json"
+    document = json.loads(path.read_text())
+    document["predictions"]["outcomes"][0]["verified_by"] = None
+    path.write_text(json.dumps(document))
+    with pytest.raises(MonitoringRefused, match="without verification"):
+        imported(pool, dataset, tmp_path / "b.json")
+
+
+def test_only_an_allowed_dump_and_finished_events_give_results(pool, matches, dataset, tmp_path):
+    promote(pool)
+    with pytest.raises(MonitoringRefused, match="no prediction has been logged"):
+        check_results(pool, dataset, POLICY, tmp_path / "a.json", at(IMPORTED))
+    log_predictions(pool, matches(item()), at(BEFORE))
+
+    def dump(version: str):
+        def moved(record):
+            return dataclasses.replace(record, provenance=dataclasses.replace(
+                record.provenance, source_version=version))
+        return dataclasses.replace(dataset, source_version=version,
+                                   events=tuple(map(moved, dataset.events)),
+                                   matches=tuple(map(moved, dataset.matches)))
+
+    with pytest.raises(DataGateBlocked, match="dataset_revision_not_pinned_in_policy"):
+        check_results(pool, dump("enwiki-20261101"), POLICY, tmp_path / "a.json", at(IMPORTED))
+    with pytest.raises(MonitoringRefused, match="dated enwiki dump"):
+        check_results(pool, dump("latest"), POLICY, tmp_path / "a.json", at(IMPORTED))
+    # An event that ended on the dump's own day may still be half filled in.
+    running = dataclasses.replace(dataset, events=(dataclasses.replace(
+        dataset.events[0], end_date=date(2026, 12, 1)),))
+    summary = check_results(pool, running, POLICY, tmp_path / "a.json", at(IMPORTED))
+    assert (summary["events_not_finished"], summary["results"]) == (1, 0)
+    absent = dataclasses.replace(dataset, events=(), matches=())
+    summary = check_results(pool, absent, POLICY, tmp_path / "b.json", at(IMPORTED))
+    assert (summary["events_not_in_dataset"], summary["results"]) == (1, 0)
+
+
+def test_wrong_event_facts_and_rounds_are_listed(pool, matches, dataset, tmp_path):
+    promote(pool)
+    write_events(pool, invented_event(surface=Surface.CLAY))
+    log_predictions(pool, matches(item(round_number=2)), at(BEFORE))
+    check_results(pool, dataset, POLICY, tmp_path / "check.json", at(IMPORTED))
+    assert json.loads((tmp_path / "check.json").read_text())["differences"] == [
+        "enwiki-draw:2.surface", "enwiki-draw:2.10.11.round"]
+
+
+# --- private files and the command ---------------------------------------------------------------
+
+
+def test_private_files_are_new_and_outside_the_repository(pool, matches, dataset, tmp_path):
+    promote(pool)
+    log_predictions(pool, matches(item()), at(BEFORE))
+    (tmp_path / "old.json").write_text("{}")
+    for path, error in ((REPOSITORY / "docs/report.json", PrivateOutputRefused),
+                        (tmp_path / "old.json", MonitoringRefused),
+                        (tmp_path / "missing/report.json", MonitoringRefused)):
+        with pytest.raises(error):
+            write_report(pool, path, at(IMPORTED))
+        with pytest.raises(error):
+            check_results(pool, dataset, POLICY, path, at(IMPORTED))
+
+
+def test_the_command(pool, matches, raw, tmp_path, monkeypatch, capsys):
+    promote(pool)
+    log_predictions(pool, matches(item()), at(BEFORE))
+    root, manifest = raw
+    write_manifest(manifest, tmp_path / "manifest.json")
+    source = ["--raw-root", str(root), "--manifest", str(tmp_path / "manifest.json")]
+
+    def run(stage: str, *argv: str):
+        code = main([stage, "--pool-root", str(pool), *argv])
+        captured = capsys.readouterr()
+        return code, json.loads(captured.out) if code == 0 else captured.err
+
+    code, error = run("log", "--matches", str(matches(item(13, 12))))
+    assert code == 1 and "already started" in error  # by today's clock
+    code, checked = run("check", *source, "--out", str(tmp_path / "check.json"))
+    assert code == 0 and checked["results"] == 3
+    code, done = run("import", *source, "--results-digest", checked["results_digest"],
+                     "--verified-by", "fixture-reviewer")
+    assert code == 0 and done["imported"] == 3
+    code, reported = run("report", "--out", str(tmp_path / "report.json"))
+    assert code == 0 and reported["outcomes"] == 3
+    for argv in (["log"], ["import", *source], ["report", "--out", "x", "--verified-by", "y"]):
+        with pytest.raises(SystemExit):
+            main([argv[0], "--pool-root", str(pool), *argv[1:]])
+    capsys.readouterr()

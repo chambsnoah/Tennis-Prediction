@@ -1484,7 +1484,8 @@ by itself; an operator-run scheduler may post the scheduled request.
 The optional, operator-maintained `monitoring.json` in the pool directory is
 read for scheduled refreshes and the history view. A refresh the user asked for
 reads it only to check that a released model is the promoted one, and is then
-refused if any part of the file is invalid. The app never writes it:
+refused if any part of the file is invalid. The app never writes it; the
+release and monitoring commands do:
 
 ```json
 {"schema_version": 1, "predictions": <PredictionLog>, "registry": <ModelRegistry>,
@@ -1504,6 +1505,41 @@ loaded after each refresh or with "History and monitoring"; if that reload
 fails, the panel is hidden and the status says why, so an older history is
 never shown beside a new recommendation.
 
-Calibrated artifacts and real historical data are still blocked by the data
-gates, so the monitor has nothing real to score yet: tests generate synthetic
-predictions, outcomes, sources, registries and snapshots at runtime.
+**Logging and importing for the released model.** `python -m
+web_interface.monitoring_run STAGE --pool-root P` has four stages. The owner's
+steps are in [local operation](pool/operations.md#monitor-the-model).
+
+- *`log`* predicts the matches in a private `--matches` file with the
+  registry's active model, read from the file whose SHA-256 was promoted. The
+  cutoff is the event's UTC start, as in the evaluation, or now when that is
+  earlier. The clock is read again just before writing, and a match whose stated
+  start has passed is refused. The start time is the operator's statement: no
+  approved source gives one. Cohorts are the evaluation's surface, format, level
+  and round.
+- *Match names.* The dataset numbers matches by their place in the finished
+  draw. Two players meet at most once in a knockout draw, so a logged match is
+  named `enwiki-draw:<page id>.<player page id>.<player page id>`, and a result
+  gets the same name on import. Events and players without enwiki IDs are
+  refused, because their results could never be matched.
+- *Journal.* `predictions.jsonl` keeps every logged prediction, the event as
+  predicted and the stated start, one hash-chained line per run. It is written
+  before `monitoring.json`. Every stage refuses a prediction that differs from
+  the journal or is missing from it, and one whose model was not active when it
+  was recorded. A prediction missing from `monitoring.json` is restored
+  unchanged. Someone who rewrites both files is not detected, unless the printed
+  `journal_tip` was kept elsewhere.
+- *`check` and `import`* read a dataset built by
+  `tennis_api.ingestion.enwiki_dataset` and pass `require_data_permission`, so
+  only the dump pinned in the source policy is accepted. They take every result
+  of each logged event that ended before the dump's date, so a match nobody
+  predicted counts against coverage. An event with no logged prediction at all
+  is not seen. `check` writes the results to a private file for a person to
+  compare. `import` needs that file's `results_digest` and `--verified-by`. A
+  later dump may repeat a recorded result, but one that contradicts it stops the
+  import.
+- *`report`* runs `monitor` for the active model with the thresholds, window and
+  baseline in `monitoring.json`, and writes a private file with the lineage.
+
+Every stage holds the release command's lock, writes use its atomic
+replacement, and the rest of `monitoring.json` is kept. Standard output carries
+digests, counts and names only. Tests use invented data only.
