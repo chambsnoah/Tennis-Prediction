@@ -377,6 +377,7 @@ class LocalServices:
         return {
             "limits": self.config.limits(),
             "enforced_limits": self.runner.enforced,
+            "pool_configured": self.pool is not None,
             "pool_events": sorted(self.pool.events) if self.pool else [],
             "artifacts": list(self.artifacts.names()),
             "provider_kinds": sorted(k for k, _ in self.config.provider_loaders),

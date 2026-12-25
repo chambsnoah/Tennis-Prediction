@@ -7,10 +7,13 @@ import json
 import logging
 import multiprocessing
 import os
+import random
+import re
 import struct
 import sys
 import threading
 import time
+from itertools import combinations
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -26,11 +29,12 @@ from tennis_api.models.identity import IdentityRegistry, ReviewedAlias
 from tennis_pool.workbooks import WorkbookLimits
 from web_interface import server
 from web_interface.artifacts import ArtifactStore, VerifiedArtifact, load_provider
-from web_interface.config import LocalAppConfig
+from web_interface.config import REPOSITORY_ROOT, LocalAppConfig
 from web_interface.errors import ServiceError
 from web_interface.jobs import JobLimits, JobRunner
 from web_interface.legacy_data import Gender, LegacyCatalog
 from web_interface.services import TARGETS, LocalServices, MatchSimulationJob
+from web_interface.team_optimizer import best_team
 
 START = datetime(2026, 1, 1, tzinfo=timezone.utc)
 CUTOFF = START + timedelta(hours=1)
@@ -267,6 +271,30 @@ def test_legacy_routes_list_players_and_bracket(client):
     assert client.get("/api/bracket/2024/wimby2024/male").get_json()["matches"] == [
         {"round": "R1", "status": "Upcoming", "player1": "Synthetic Alpha",
          "player2": "Synthetic Beta"}]
+
+
+def test_brackets_come_from_the_first_round_file_when_there_is_one(client, legacy_root):
+    tournament = legacy_root / "2024" / "wimby2024"
+    (tournament / "bracket_male.json").write_text(json.dumps([["A. One", "B. Two"], ["C. Three", ""]]))
+    assert client.get("/api/bracket/2024/wimby2024/male").get_json() == {
+        "bracket_text": "", "matches": [
+            {"round": "R1", "status": "", "player1": "A. One", "player2": "B. Two"},
+            {"round": "R1", "status": "", "player1": "C. Three", "player2": ""}]}
+    for bad in ("{", '{"a": 1}', '[["A"]]', '[["A", 2]]', '[["A", "B\\n"]]',
+                json.dumps([["A", "B"]] * 513)):
+        (tournament / "bracket_male.json").write_text(bad)
+        response = client.get("/api/bracket/2024/wimby2024/male")
+        assert (response.status_code, response.get_json()) == (422, {"error": "invalid_bracket_data"})
+
+
+def test_every_served_tournament_has_a_readable_bracket_and_a_correct_name():
+    catalog = LegacyCatalog(REPOSITORY_ROOT)
+    tournaments = catalog.tournaments()
+    assert {t["name"] for t in tournaments} >= {"US Open 2023", "US Open 2024", "Roland Garros 2023"}
+    for tournament in tournaments:
+        for division in Gender:
+            if tournament[f"has_{division.value}"]:
+                assert len(catalog.bracket(tournament["id"], division)["matches"]) == 64
 
 
 @pytest.mark.parametrize("url,code", [
@@ -842,6 +870,60 @@ def test_legacy_team_search_keeps_size_budget_and_scored_players(legacy_root, cl
     (tournament / "player_points_male.json").write_text(json.dumps({"A": 5, "Stale": 9}))
     stale = client.post("/api/optimize-team", json={**request, "team_size": 2, "budget": 100})
     assert stale.get_json() == {"error": "insufficient_scored_players"}
+
+
+def test_team_search_finds_the_best_affordable_team():
+    for seed in range(200):
+        rng = random.Random(seed)
+        names = [f"p{i}" for i in range(rng.randint(2, 9))]
+        size, budget = rng.randint(1, min(4, len(names))), rng.randint(1, 20)
+        points = {n: rng.randint(0, 30) for n in names}
+        costs = {n: rng.choice([0, 1, 2, 3.5, 7]) for n in names}
+        affordable = [sum(points[n] for n in team) for team in combinations(names, size)
+                      if sum(costs[n] for n in team) <= budget]
+        if not affordable:
+            with pytest.raises(ServiceError, match="budget_too_small"):
+                best_team(points, costs, budget, size)
+            continue
+        team = best_team(points, costs, budget, size)
+        assert len(set(team)) == size and sum(costs[n] for n in team) <= budget
+        assert sum(points[n] for n in team) == max(affordable)
+
+
+def test_team_totals_are_rounded_for_display(legacy_root, client):
+    tournament = legacy_root / "2024" / "wimby2024"
+    (tournament / "player_points_male.json").write_text(json.dumps(
+        {"Synthetic Alpha": 0.1, "Synthetic Beta": 0.2}))
+    body = client.post("/api/optimize-team", json={
+        "tournament_path": "2024/wimby2024", "gender": "male", "team_size": 2}).get_json()
+    assert body["total_score"] == 0.3
+
+
+def test_status_tells_an_empty_pool_folder_from_a_missing_one(legacy_root, pool_root):
+    missing = LocalServices(make_config(legacy_root)).status()
+    assert (missing["pool_configured"], missing["pool_events"]) == (False, [])
+    (pool_root / "registry.json").write_text(json.dumps(
+        IdentityRegistry(revision="empty-1", players=()).to_dict()))
+    (pool_root / "events.json").write_text('{"schema_version": 1, "events": {}}')
+    empty = LocalServices(make_config(legacy_root, pool_root)).status()
+    assert (empty["pool_configured"], empty["pool_events"]) == (True, [])
+
+
+def test_page_scripts_match_the_page_and_explain_refusals(client):
+    page = client.get("/").get_data(as_text=True)
+    app = client.get("/app.js").get_data(as_text=True)
+    dashboard = client.get("/dashboard.js").get_data(as_text=True)
+    ids = set(re.findall(r'\bid="([^"]+)"', page))
+    assert set(re.findall(r"getElementById\('([^']+)'\)", app)) <= ids
+    assert set(re.findall(r"\$\('([^']+)'\)", dashboard)) <= ids
+    icon = client.get("/favicon.ico")
+    assert (icon.status_code, icon.mimetype) == (200, "image/svg+xml")
+    for code in ("players_file_not_found", "bracket_file_not_found", "unknown_player",
+                 "budget_too_small", "insufficient_scored_players", "invalid_bracket_data"):
+        assert f"    {code}: '" in app
+    for code in ("no_pool_events", "unknown_event", "invalid_simulations", "invalid_seed",
+                 "identity_requires_review", "draw_slot_or_entrant_count_mismatch"):
+        assert f"        {code}: '" in dashboard
 
 
 def test_method_errors_keep_allow_header(client):

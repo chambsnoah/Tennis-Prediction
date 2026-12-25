@@ -1,86 +1,86 @@
-"""Legacy budget-format team annealing for the web interface (not 2026 decision support).
+"""Legacy budget-format team search for the web interface (not 2026 decision support).
 
-Adapted from the 2023/2024 ``predictor_annealing.py`` scripts. The web app calls
-``optimize_team`` directly as a bounded job with already-validated records; this
-module reads no files. A seeded ``random.Random`` makes results reproducible.
+The 2023/2024 scripts used simulated annealing, which often stopped well short of
+the best team. This search is exact. The web app calls ``optimize_team`` directly
+as a bounded job with already-validated records; this module reads no files.
 """
 
 from __future__ import annotations
 
-import math
-import random
+from collections import defaultdict
 from collections.abc import Mapping, Sequence
 
 from web_interface.errors import ServiceError
 from web_interface.legacy_data import PlayerRecord
 
-
-def evaluate_combination(combination: Sequence[str], points: Mapping[str, float],
-                         costs: Mapping[str, float]) -> tuple[float, float]:
-    return (sum(points[p] for p in combination), sum(costs[p] for p in combination))
-
-
-def perturb_solution(rng: random.Random, current: list[str], players: list[str],
-                     team_size: int) -> list[str]:
-    """Swap a random number (at least one) of members for outsiders; the size never changes."""
-    outsiders = [p for p in players if p not in current]
-    most = min(team_size, len(outsiders))
-    if most <= 0:
-        return current
-    # Single swaps must be possible: they are the only moves for one-player teams
-    # and often the only affordable ones under a tight budget.
-    count = rng.randint(1, most)
-    return rng.sample(current, team_size - count) + rng.sample(outsiders, count)
+# One partial team: cost, score and the chosen names as a linked list.
+_Chosen = tuple[str, "_Chosen"] | None
+_Team = tuple[float, float, _Chosen]
 
 
-def simulated_annealing(
-    rng: random.Random, players: list[str], points: Mapping[str, float],
-    costs: Mapping[str, float], budget: float, team_size: int, cutoff: float = 1300,
-) -> tuple[list[str], float]:
-    # Start from the cheapest full team, which fits whenever any team does.
-    current = sorted(players, key=lambda p: (costs[p], p))[:team_size]
-    if len(current) < team_size or evaluate_combination(current, points, costs)[1] > budget:
+def _undominated(teams: list[_Team]) -> list[_Team]:
+    """Drop every team that another one matches or beats for no more money."""
+    kept: list[_Team] = []
+    for team in sorted(teams, key=lambda t: (t[0], -t[1])):
+        if not kept or team[1] > kept[-1][1]:
+            kept.append(team)
+    return kept
+
+
+def best_team(points: Mapping[str, float], costs: Mapping[str, float], budget: float,
+              team_size: int) -> list[str]:
+    """The highest-scoring ``team_size`` players that fit ``budget``."""
+    by_cost: defaultdict[float, list[str]] = defaultdict(list)
+    for name in sorted(points, key=lambda name: (-points[name], name)):
+        # Of equally priced players only the best team_size can ever be needed.
+        if len(by_cost[costs[name]]) < team_size:
+            by_cost[costs[name]].append(name)
+    # The cheapest way to add n more players, to drop teams that cannot be completed.
+    cheapest = sorted(costs[name] for names in by_cost.values() for name in names)
+    rest = [sum(cheapest[:n]) for n in range(team_size + 1)]
+    teams: list[list[_Team]] = [[] for _ in range(team_size + 1)]
+    teams[0].append((0, 0, None))
+    for cost, names in sorted(by_cost.items()):
+        for name in names:
+            # Largest size first, so each player joins a team at most once.
+            for size in range(team_size, 0, -1):
+                limit = budget - rest[team_size - size]
+                added: list[_Team] = [
+                    (spent + cost, score + points[name], (name, chosen))
+                    for spent, score, chosen in teams[size - 1] if spent + cost <= limit]
+                if added:
+                    teams[size] = _undominated(teams[size] + added)
+    if not teams[team_size]:
         raise ServiceError("budget_too_small", 422)
-    best = current[:]
-    current_score, _ = evaluate_combination(current, points, costs)
-    best_score = current_score
-    temperature = 100.0
-    for _ in range(1000):
-        if temperature <= 0.1 and best_score >= cutoff:
-            break
-        candidate = perturb_solution(rng, current, players, team_size)
-        score, cost = evaluate_combination(candidate, points, costs)
-        if cost <= budget:
-            if score > current_score:
-                current, current_score = candidate[:], score
-                if score > best_score:
-                    best, best_score = candidate[:], score
-            # Metropolis acceptance: worse teams are accepted with probability
-            # exp(delta / T). The legacy scripts subtracted 1, which never accepted any.
-            elif rng.random() < math.exp((score - current_score) / temperature):
-                current, current_score = candidate[:], score
-        temperature *= 0.95
-    return best, best_score
+    best: list[str] = []
+    chosen = teams[team_size][-1][2]
+    while chosen is not None:
+        name, chosen = chosen
+        best.append(name)
+    return best
 
 
 def optimize_team(
     players: Sequence[PlayerRecord], points: Mapping[str, float] | None, *,
     budget: int, team_size: int, seed: int,
 ) -> dict[str, object]:
-    """Choose ``team_size`` players under ``budget``; seed-derived points without a points file."""
+    """Choose ``team_size`` players under ``budget``; rank-derived points without a points file.
+
+    The search is exact, so ``seed`` no longer affects the team. It is still accepted
+    and returned because the request format is unchanged.
+    """
     records = {p.name: p for p in players}
     if points:
         scores = {name: points[name] for name in records if name in points}
     else:
-        # Higher seeds (lower numbers) get higher scores; unseeded counts as 128.
+        # Higher ranks (lower numbers) get higher scores; unranked counts as 128.
         scores = {name: float(max(1, 129 - (p.seed or 128)) * 10) for name, p in records.items()}
     if len(scores) < team_size:
         # A stale points file can leave too few players to fill the team.
         raise ServiceError("insufficient_scored_players", 422)
     costs = {name: records[name].cost for name in scores}
-    best, best_score = simulated_annealing(
-        random.Random(seed), sorted(scores), scores, costs, budget, team_size)
-    best.sort(key=lambda name: scores[name], reverse=True)
+    best = best_team(scores, costs, budget, team_size)
+    best.sort(key=lambda name: (-scores[name], name))
     total_cost = sum(costs[name] for name in best)
     return {
         "team_roster": [{
@@ -88,7 +88,7 @@ def optimize_team(
             "points": scores[name], "p_factor": records[name].p_factor,
             "n_factor": records[name].n_factor,
         } for name in best],
-        "total_score": best_score,
+        "total_score": round(sum(scores[name] for name in best), 2),
         "total_cost": total_cost,
         "budget_used": round(total_cost / budget * 100, 1),
         "seed": seed,

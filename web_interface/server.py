@@ -104,6 +104,11 @@ def create_app(config: LocalAppConfig, services: LocalServices | None = None) ->
     def index() -> Response:
         return send_from_directory(WEB_ROOT, "index.html")
 
+    @app.get("/favicon.ico")
+    def favicon() -> Response:
+        # Browsers ask for this path by themselves, whatever the page links to.
+        return send_from_directory(WEB_ROOT, "favicon.svg")
+
     @app.get("/<name>")
     def static_file(name: str) -> Response | tuple[Response, int]:
         if name not in STATIC_FILES:

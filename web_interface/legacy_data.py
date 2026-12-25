@@ -21,8 +21,7 @@ _SLUG = re.compile(r"[a-z0-9_]{1,64}")
 PLAYER_FILE_BYTES = 1024 * 1024
 BRACKET_FILE_BYTES = 256 * 1024
 MAX_PLAYERS = 1024
-_NAMES = (("wimby", "Wimbledon"), ("us", "US Open"), ("rg", "Roland Garros"),
-          ("au", "Australian Open"))
+_NAMES = {"wimby": "Wimbledon", "us": "US Open", "rg": "Roland Garros", "au": "Australian Open"}
 
 
 class Gender(str, Enum):
@@ -90,21 +89,22 @@ class LegacyCatalog:
                        for g in Gender}
                 if not any(has.values()):
                     continue
-                name = slug.replace(year, " " + year)
-                for short, full in _NAMES:
-                    name = name.replace(short, full)
-                found.append({"id": f"{year}/{slug}", "name": name.title(),
+                short = slug.removesuffix(year)
+                name = (f"{_NAMES[short]} {year}" if short in _NAMES
+                        else slug.replace(year, " " + year).strip().title())
+                found.append({"id": f"{year}/{slug}", "name": name,
                               "has_male": has[Gender.MALE], "has_female": has[Gender.FEMALE]})
         return found
 
-    def _json(self, tournament_id: object, file: str, missing: str) -> object:
+    def _json(self, tournament_id: object, file: str, missing: str,
+              invalid: str = "invalid_player_data") -> object:
         year, slug = self._parts(tournament_id)
         data = read_bounded(self.root, [year, slug, file], PLAYER_FILE_BYTES, trusted=False,
                             missing=missing, too_large="data_file_too_large")
         try:
             return json.loads(data)
         except ValueError:
-            raise ServiceError("invalid_player_data", 422) from None
+            raise ServiceError(invalid, 422) from None
 
     def players(self, tournament_id: object, sex: Gender) -> tuple[PlayerRecord, ...]:
         raw = self._json(tournament_id, f"players_{sex.value}.json", "players_file_not_found")
@@ -134,7 +134,31 @@ class LegacyCatalog:
             raise ServiceError("invalid_player_data", 422)
         return {_name(k): _number(v, 0, 0, 1e9) for k, v in raw.items()}
 
+    def _first_round(self, tournament_id: object, sex: Gender) -> list[dict[str, str]] | None:
+        """First-round pairs from ``bracket_<division>.json``, or None without that file."""
+        try:
+            raw = self._json(tournament_id, f"bracket_{sex.value}.json", "bracket_missing",
+                             "invalid_bracket_data")
+        except ServiceError as error:
+            if error.code == "bracket_missing":
+                return None
+            raise
+        if not isinstance(raw, list) or len(raw) > MAX_PLAYERS // 2:
+            raise ServiceError("invalid_bracket_data", 422)
+        matches = []
+        for pair in raw:
+            if not isinstance(pair, list) or len(pair) != 2 or any(
+                    not isinstance(name, str) or len(name) > 100 or not name.isprintable()
+                    for name in pair):
+                raise ServiceError("invalid_bracket_data", 422)
+            # The files hold the draw only, so no played or upcoming status is claimed.
+            matches.append({"round": "R1", "status": "", "player1": pair[0], "player2": pair[1]})
+        return matches
+
     def bracket(self, tournament_id: object, sex: Gender) -> dict[str, object]:
+        first_round = self._first_round(tournament_id, sex)
+        if first_round:
+            return {"bracket_text": "", "matches": first_round}
         year, slug = self._parts(tournament_id)
         data = read_bounded(self.root, [year, slug, f"bracket_{sex.value}.txt"],
                             BRACKET_FILE_BYTES, trusted=False,
