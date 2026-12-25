@@ -4,7 +4,7 @@ Usage::
 
     python -m tennis_api.ingestion.fetch_enwiki --raw-root RAW --index INDEX.bz2 \\
         (--titles FILE | --title-regex REGEX | --season-draws FIRST-LAST) \\
-        [--file-size BYTES] [--manifest-dir DIR]
+        [--file-size BYTES] [--manifest-dir DIR] [--monitoring-dump enwiki-YYYYMM01]
 
 ``INDEX.bz2`` is the dump's multistream index, downloaded beforehand. Before it
 is used, its SHA-1 is checked against the pinned dump's published
@@ -14,7 +14,9 @@ season articles already in ``RAW`` (fetch them first with
 singles draws their schedules link. Redirect pages are kept and their targets
 fetched too. ``--manifest-dir`` then writes a raw manifest of every stored page.
 The policy record decides the dump and whether retrieval is allowed today; see
-``dump_retrieval``.
+``dump_retrieval``. ``--monitoring-dump`` reads a newer monthly dump instead, if
+the policy admits it, for the results that monitor a released model
+(``source_policy.monitoring_policy``). Each dump needs its own ``RAW``.
 """
 
 from __future__ import annotations
@@ -34,6 +36,8 @@ from tennis_api.ingestion.dump_retrieval import (
     USER_AGENT,
     IndexEntry,
     RangeReader,
+    _locked,
+    _write_once,
     dump_urls,
     fetch_pages,
     http_range_reader,
@@ -44,9 +48,10 @@ from tennis_api.ingestion.dump_retrieval import (
 )
 from tennis_api.ingestion.manifest import build_manifest, write_manifest
 from tennis_api.ingestion.season_calendar import draw_titles
-from tennis_api.source_policy import load_policy
+from tennis_api.source_policy import MonitoringDumpRefused, load_policy, monitoring_policy
 
 POLICY = Path(__file__).resolve().parents[2] / "docs" / "data" / "historical_source_policy.json"
+DUMP_FILE = "dump.txt"
 _SEASON_TITLE = re.compile(r"(\d{4}) ATP (?:World )?Tour")
 _MAX_REDIRECT_ROUNDS = 3
 
@@ -118,6 +123,23 @@ def fetch_with_redirects(
     return tuple(sorted(set(unresolved)))
 
 
+def one_dump(raw_root: Path, dump: str, monitoring: bool) -> bool:
+    """Whether ``raw_root`` may hold pages of ``dump``, which it then names in ``DUMP_FILE``.
+
+    A manifest calls every stored page the chosen dump's, so a folder keeps to
+    one. A folder from before this file existed holds the pinned dump's pages.
+    The folder's lock is held, so of two first fetches only one names its dump.
+    """
+    marker = raw_root / DUMP_FILE
+    with _locked(raw_root):
+        if marker.exists():
+            return marker.read_text(encoding="utf-8").strip() == dump
+        if monitoring and (raw_root / RECORDS_FILE).exists():
+            return False
+        _write_once(marker, (dump + "\n").encode())
+        return True
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--raw-root", type=Path, required=True)
@@ -128,11 +150,21 @@ def main(argv: list[str] | None = None) -> int:
     group.add_argument("--season-draws", help="season range FIRST-LAST, e.g. 2000-2026")
     parser.add_argument("--file-size", type=int, help="multistream file size in bytes")
     parser.add_argument("--manifest-dir", type=Path, help="write a raw manifest here")
+    parser.add_argument("--monitoring-dump", help="newer monthly dump, for monitoring only")
     args = parser.parse_args(argv)
 
     now = datetime.now(timezone.utc)
     policy = load_policy(POLICY)
+    if args.monitoring_dump is not None:
+        try:
+            policy = monitoring_policy(policy, args.monitoring_dump, now.date())
+        except MonitoringDumpRefused as error:
+            print(error, file=sys.stderr)
+            return 1
     data_url, index_url = dump_urls(policy, now.date())
+    if not one_dump(args.raw_root, policy["source"]["revision"], args.monitoring_dump is not None):
+        print(f"{args.raw_root} holds pages of another dump; use a new folder", file=sys.stderr)
+        return 1
     directory, index_name = index_url.rsplit("/", 1)
     dump_id = index_name.split("-pages-")[0]
     verify_index(args.index, _remote_text(f"{directory}/{dump_id}-sha1sums.txt"), index_url)

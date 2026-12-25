@@ -28,7 +28,7 @@ carries digests, counts and names, never a metric.
 from __future__ import annotations
 
 import argparse
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import fcntl
@@ -84,7 +84,12 @@ from web_interface.artifacts import (
 from web_interface.config import LocalAppConfig
 from web_interface.errors import ServiceError
 from web_interface.files import read_bounded
-from web_interface.history import MONITORING_BYTES, MONITORING_FILE, parse_monitoring
+from web_interface.history import (
+    MONITORING_BYTES,
+    MONITORING_FILE,
+    MonitoringInputs,
+    parse_monitoring,
+)
 
 LOCK = ".release.lock"
 
@@ -149,13 +154,19 @@ def _document(root: Path, parts: list[str], limit: int) -> dict[str, Any]:
     return value
 
 
-def read_registry(root: Path) -> tuple[dict[str, Any], ModelRegistry]:
-    """``monitoring.json`` as the app validates it, and its model registry."""
+def read_monitoring(root: Path) -> tuple[dict[str, Any], MonitoringInputs]:
+    """``monitoring.json`` as stored, and as the app validates it."""
     document = _document(root, [MONITORING_FILE], MONITORING_BYTES)
     try:
-        return document, parse_monitoring(document).registry
+        return document, parse_monitoring(document)
     except ServiceError as error:
         raise ReleaseRefused(f"{MONITORING_FILE} in the pool directory: {error.code}") from None
+
+
+def read_registry(root: Path) -> tuple[dict[str, Any], ModelRegistry]:
+    """``monitoring.json`` and its model registry."""
+    document, inputs = read_monitoring(root)
+    return document, inputs.registry
 
 
 def read_artifacts(root: Path) -> list[dict[str, Any]]:
@@ -172,7 +183,8 @@ def read_artifacts(root: Path) -> list[dict[str, Any]]:
 
 @contextmanager
 def _locked(root: Path) -> Iterator[None]:
-    """One release or rollback at a time, from reading the registry to writing it."""
+    """One writer of the pool directory at a time, from reading ``monitoring.json``
+    to writing it; ``web_interface.monitoring_run`` holds the same lock."""
     handle = os.open(root / LOCK, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     try:
         fcntl.flock(handle, fcntl.LOCK_EX)
@@ -210,9 +222,9 @@ def _pretty(document: dict[str, Any]) -> bytes:
     return (json.dumps(document, indent=1, sort_keys=True) + "\n").encode()
 
 
-def _registry_file(document: dict[str, Any], registry: ModelRegistry) -> bytes:
-    """``monitoring.json`` with ``registry`` in it, checked as the app will read it."""
-    document = {**document, "registry": registry.to_dict()}
+def monitoring_file(document: dict[str, Any], **changes: Any) -> bytes:
+    """``monitoring.json`` with ``changes`` in it, checked as the app will read it."""
+    document = {**document, **changes}
     parse_monitoring(document)
     data = _pretty(document)
     _require_size(MONITORING_FILE, data, MONITORING_BYTES)
@@ -256,8 +268,13 @@ def plan(stage: HoldoutStage, ledger: EvaluationLedger, holdout: Path, developme
 
 def release(stage: HoldoutStage, ledger: EvaluationLedger, holdout: Path, development: Path,
             root: Path, provider: str, *, approved_by: str | None, reason: str | None,
-            code_version: str, now: datetime) -> dict[str, Any]:
-    """Write, register and promote ``provider``; every refusal comes before any write."""
+            code_version: str, now: datetime,
+            clock: Callable[[], datetime] | None = None) -> dict[str, Any]:
+    """Write, register and promote ``provider``; every refusal comes before any write.
+
+    ``clock`` is read again under the lock, for the time of the promotion: a
+    prediction logged during the refit was made by the model active until then.
+    """
     approver, why = _approval(approved_by, reason)
     if ledger.lock_path.resolve() == (root / LOCK).resolve():
         raise ReleaseRefused("the ledger and the pool directory would share one lock file; "
@@ -282,6 +299,7 @@ def release(stage: HoldoutStage, ledger: EvaluationLedger, holdout: Path, develo
         # Read again under the locks: the refit took minutes.
         if verify_holdout(stage, ledger, holdout) != evidence:
             raise ReleaseRefused("the holdout evidence changed during the release")
+        at = now if clock is None else clock()
         document, registry = read_registry(root)
         entries = read_artifacts(root)
         if any(item.model_version == version for item in registry.entries):
@@ -289,15 +307,15 @@ def release(stage: HoldoutStage, ledger: EvaluationLedger, holdout: Path, develo
                 f"{version} was released before; a model is released once, and newer results "
                 "do not refresh it (use rollback to make it active again)")
         registry = registry.register(
-            model.candidate(digest, stage.dataset.digest, code_version), at=now, actor=approver
-        ).record_evaluation(version, model.evidence, at=now, actor=approver).promote(
-            version, at=now, approved_by=approver, reason=why)
+            model.candidate(digest, stage.dataset.digest, code_version), at=at, actor=approver
+        ).record_evaluation(version, model.evidence, at=at, actor=approver).promote(
+            version, at=at, approved_by=approver, reason=why)
         entry = {"name": name, "file": f"{name}.json", "kind": RELEASED_KIND, "sha256": digest,
                  "bytes": len(data)}
         manifest = _pretty({"schema_version": 1, "artifacts": [
             *(item for item in entries if item["name"] != name), entry]})
         _require_size(MANIFEST, manifest, MANIFEST_BYTES)
-        monitoring = _registry_file(document, registry)
+        monitoring = monitoring_file(document, registry=registry.to_dict())
         folder = root / DIRECTORY
         folder.mkdir(mode=0o700, exist_ok=True)
         _replace(folder / f"{name}.json", data, limit)
@@ -321,10 +339,11 @@ def release(stage: HoldoutStage, ledger: EvaluationLedger, holdout: Path, develo
 
 
 def rollback(root: Path, to: str, *, approved_by: str | None, reason: str | None,
-             now: datetime) -> dict[str, Any]:
-    """Re-activate the earlier promoted artifact named ``to``."""
+             now: datetime, clock: Callable[[], datetime] | None = None) -> dict[str, Any]:
+    """Re-activate the earlier promoted artifact named ``to``; ``clock`` as in ``release``."""
     approver, why = _approval(approved_by, reason)
     with _locked(root):
+        at = now if clock is None else clock()
         document, registry = read_registry(root)
         entry = next((item for item in read_artifacts(root) if item["name"] == to), None)
         if entry is None:
@@ -337,8 +356,8 @@ def rollback(root: Path, to: str, *, approved_by: str | None, reason: str | None
         data = _read(root, [DIRECTORY, entry["file"]], entry["bytes"])
         if data is None or sha256(data) != entry["sha256"]:
             raise ReleaseRefused(f"the file of artifact {to} is missing or changed")
-        registry = registry.rollback(version, at=now, approved_by=approver, reason=why)
-        _write_registry(root, _registry_file(document, registry))
+        registry = registry.rollback(version, at=at, approved_by=approver, reason=why)
+        _write_registry(root, monitoring_file(document, registry=registry.to_dict()))
     return {
         "stage": "rollback",
         "artifact": to,
@@ -347,6 +366,10 @@ def rollback(root: Path, to: str, *, approved_by: str | None, reason: str | None
         "registry_digest": registry.digest,
         "registry_entries": len(registry.entries),
     }
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
 
 
 REFUSALS = (
@@ -395,7 +418,7 @@ def main(argv: list[str] | None = None) -> int:
             _approval(args.approved_by, args.reason)  # before the dataset is built
         if args.stage == "rollback":
             summary = rollback(root, args.to, approved_by=args.approved_by, reason=args.reason,
-                               now=now)
+                               now=now, clock=_now)
         else:
             ledger_path = args.ledger.resolve()
             for path in (args.registration, ledger_path, args.holdout, args.development):
@@ -411,7 +434,7 @@ def main(argv: list[str] | None = None) -> int:
                 summary = release(
                     stage, ledger, args.holdout, args.development, root, args.provider,
                     approved_by=args.approved_by, reason=args.reason,
-                    code_version=args.code_version, now=now)
+                    code_version=args.code_version, now=now, clock=_now)
     except (*REFUSALS, DatasetRefused) as error:
         print(error, file=sys.stderr)
         return 1

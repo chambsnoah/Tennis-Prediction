@@ -24,6 +24,7 @@ import re
 from typing import Any, Mapping
 from urllib.parse import SplitResult, urlsplit
 
+MONITORING_PURPOSE = "results_for_monitoring_released_model_only"
 RESTRICTED_ACTIONS = ("automated_ingestion", "publication", "paid_prize_pool_use")
 _FULL_SHA = re.compile(r"[0-9a-f]{40}")
 _RIGHTS_HOLDER = "rights_holder"
@@ -375,6 +376,67 @@ def license_grant_reference(
         if _valid_license_grant(grant, action, source, source_id, revision, as_of):
             return _text(grant.get("review_reference"))
     return None
+
+
+class MonitoringDumpRefused(PermissionError):
+    """The policy does not admit this dump as a source of results for monitoring."""
+
+
+def monitoring_policy(
+    policy: Mapping[str, Any], revision: str, as_of: date
+) -> dict[str, Any]:
+    """The policy as it applies to one newer dump used only for monitoring.
+
+    ``policy["monitoring_results"]`` records the owner's decision to take the
+    results that monitor a released model from newer monthly dumps of the
+    selected source. This copies the policy with that one dump, its directory
+    and the grant that decision stands for in place of the pinned ones, so
+    every gate still judges it, and never grants ``publication``. The committed
+    policy itself keeps its pinned dump: training, evaluation and release read
+    that one and refuse any other.
+    """
+    source = policy.get("source")
+    record = policy.get("monitoring_results")
+    permissions = policy.get("permissions")
+    if not all(isinstance(item, Mapping) for item in (source, record, permissions)):
+        raise MonitoringDumpRefused("the source policy admits no dumps for monitoring")
+    assert isinstance(source, Mapping) and isinstance(record, Mapping)
+    assert isinstance(permissions, Mapping)
+    dumped_on, pinned_on = _dump_date(revision), _dump_date(source.get("revision"))
+    actions = record.get("actions")
+    if (
+        source.get("kind") != _WIKIMEDIA_DUMP
+        or record.get("purpose") != MONITORING_PURPOSE
+        or not isinstance(actions, list)
+    ):
+        raise MonitoringDumpRefused("the source policy admits no dumps for monitoring")
+    if dumped_on is None or dumped_on.day != 1 or pinned_on is None or dumped_on <= pinned_on:
+        raise MonitoringDumpRefused(
+            f"{revision} is not a monthly dump (enwiki-YYYYMM01) newer than the pinned one"
+        )
+    stamp = dumped_on.strftime("%Y%m%d")
+    grant = {key: record.get(key) for key in (
+        "decided_by", "decided_on", "source_id", "license", "review_reference")}
+    derived = {
+        **policy,
+        "source": {
+            **source,
+            "revision": revision,
+            "dump_evidence": {
+                "url": f"https://{_DUMP_HOST}/enwiki/{stamp}/",
+                "retrieved_on": as_of.isoformat(),
+            },
+        },
+        "permissions": {**permissions, "license_grants": [{
+            **grant,
+            "source_revision": revision,
+            "actions": [action for action in actions if action != "publication"],
+        }]},
+    }
+    unmet = evaluate_gates(derived, as_of)["automated_ingestion"].unmet
+    if unmet:
+        raise MonitoringDumpRefused(f"{revision} is not admitted: " + ", ".join(unmet))
+    return derived
 
 
 def declared_actions_exceed_evidence(

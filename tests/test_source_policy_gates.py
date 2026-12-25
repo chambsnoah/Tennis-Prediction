@@ -15,9 +15,12 @@ import pytest
 
 from tennis_api.source_policy import (
     RESTRICTED_ACTIONS,
+    MonitoringDumpRefused,
     declared_actions_exceed_evidence,
     evaluate_gates,
+    license_grant_reference,
     load_policy,
+    monitoring_policy,
 )
 
 POLICY_PATH = (
@@ -555,3 +558,51 @@ def test_an_unknown_source_kind_is_blocked(committed, kind):
     policy["source"]["kind"] = kind
     for decision in evaluate_gates(policy, WIKI_AS_OF).values():
         assert decision.unmet == ("unsupported_source_kind",)
+
+
+# --- newer dumps, for monitoring only ----------------------------------------------------------
+
+SEEN = date(2027, 1, 10)
+
+
+def test_a_newer_monthly_dump_is_admitted_for_monitoring_without_moving_the_pin(committed):
+    before = copy.deepcopy(committed)
+    derived = monitoring_policy(committed, "enwiki-20270101", SEEN)
+    assert _allowed(derived, SEEN) == {"automated_ingestion", "paid_prize_pool_use"}
+    assert derived["source"]["revision"] == "enwiki-20270101"
+    assert license_grant_reference(derived, "automated_ingestion", SEEN).endswith(
+        "#monitoring-results-2026-12-25")
+    assert committed == before and committed["source"]["revision"] == "enwiki-20261201"
+
+
+@pytest.mark.parametrize("revision", [
+    "enwiki-20261201", "enwiki-20261101", "enwiki-20270115", "enwiki-20270201", "enwiki-latest",
+    "dewiki-20270101", "enwiki-20271301", ""])
+def test_other_dumps_are_not_admitted_for_monitoring(committed, revision):
+    with pytest.raises(MonitoringDumpRefused):  # pinned, older, not monthly, not made yet, not one
+        monitoring_policy(committed, revision, SEEN)
+
+
+@pytest.mark.parametrize("field, value", [
+    ("purpose", "training"), ("decided_by", "maintainer"), ("decided_on", "2027-02-01"),
+    ("source_id", "another"), ("license", "CC-BY-NC-SA-4.0"), ("actions", []), ("actions", None),
+    ("review_reference", ""),
+])
+def test_the_monitoring_decision_must_be_complete(committed, field, value):
+    committed = copy.deepcopy(committed)
+    committed["monitoring_results"][field] = value
+    with pytest.raises(MonitoringDumpRefused):
+        monitoring_policy(committed, "enwiki-20270101", SEEN)
+
+
+def test_monitoring_never_unlocks_publication_or_an_unverified_source(committed):
+    wider = copy.deepcopy(committed)
+    wider["monitoring_results"]["actions"].append("publication")
+    assert "publication" not in _allowed(
+        monitoring_policy(wider, "enwiki-20270101", SEEN), SEEN)
+    wider["source"]["terms_verified"] = False
+    with pytest.raises(MonitoringDumpRefused, match="terms_not_verified"):
+        monitoring_policy(wider, "enwiki-20270101", SEEN)
+    del wider["monitoring_results"]
+    with pytest.raises(MonitoringDumpRefused, match="admits no dumps"):
+        monitoring_policy(wider, "enwiki-20270101", SEEN)

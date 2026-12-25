@@ -9,8 +9,9 @@ rewrites or deletes a line, and a file whose chain does not verify is refused
 ``monitoring.json`` (optional, operator-maintained like ``season.json``) holds
 the pre-match prediction log with imported outcomes, the model registry, the
 named baseline, source statuses, ownership observations, refresh schedules,
-and monitoring settings. The app reads it and never writes to it. This module
-has no NumPy dependency.
+and monitoring settings. The app reads it and never writes to it; only the
+operator's ``release`` and ``monitoring_run`` commands do, under one lock. This
+module has no NumPy dependency.
 """
 
 from __future__ import annotations
@@ -349,7 +350,8 @@ def history_job(job: HistoryJob) -> dict[str, object]:
     report = monitor(job.monitoring.log, now=job.now, model_version=model,
                      thresholds=job.monitoring.thresholds, policy=job.monitoring.policy,
                      reference_log_loss=reference, baseline=job.monitoring.baseline,
-                     sources=job.monitoring.sources, ownership=job.monitoring.ownership)
+                     sources=job.monitoring.sources, ownership=job.monitoring.ownership,
+                     active_since=job.monitoring.registry.active_since(job.now))
     tally = Counter(s.event_id for s in job.history.snapshots)
     return {
         "event_id": job.event_id,

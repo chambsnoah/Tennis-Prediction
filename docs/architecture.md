@@ -321,7 +321,8 @@ Tests use synthetic records only and never read the separate `/tennis` project.
 
 `tennis_api.ingestion` holds the #10 ingestion pieces. Only `dump_retrieval`
 and the `fetch_enwiki` command fetch data, and only from the dump the source
-policy pins, on a day `evaluate_gates` allows `automated_ingestion`.
+policy pins, on a day `evaluate_gates` allows `automated_ingestion`, or with
+`--monitoring-dump` from a newer monthly dump the policy admits for monitoring.
 
 **Dump retrieval.** The pinned dump's `pages-articles-multistream` file is a
 sequence of bzip2 streams of about 100 pages, with an index of
@@ -1484,7 +1485,8 @@ by itself; an operator-run scheduler may post the scheduled request.
 The optional, operator-maintained `monitoring.json` in the pool directory is
 read for scheduled refreshes and the history view. A refresh the user asked for
 reads it only to check that a released model is the promoted one, and is then
-refused if any part of the file is invalid. The app never writes it:
+refused if any part of the file is invalid. The app never writes it; the
+release and monitoring commands do:
 
 ```json
 {"schema_version": 1, "predictions": <PredictionLog>, "registry": <ModelRegistry>,
@@ -1504,6 +1506,49 @@ loaded after each refresh or with "History and monitoring"; if that reload
 fails, the panel is hidden and the status says why, so an older history is
 never shown beside a new recommendation.
 
-Calibrated artifacts and real historical data are still blocked by the data
-gates, so the monitor has nothing real to score yet: tests generate synthetic
-predictions, outcomes, sources, registries and snapshots at runtime.
+**Logging and importing for the released model.** `python -m
+web_interface.monitoring_run STAGE --pool-root P` has four stages. The owner's
+steps are in [local operation](pool/operations.md#monitor-the-model).
+
+- *`log`* predicts the matches in a private `--matches` file the operator writes
+  with the registry's active model, read from the file whose SHA-256 was
+  promoted. The cutoff is the event's UTC start, as in the evaluation, or now
+  when that is earlier. The clock is read again just before writing, and a match whose stated
+  start has passed is refused. The start time is the operator's statement: no
+  approved source gives one, and none gives a draw before it is played. The
+  event's end date, rounds and format are derived from its schedule facts by the
+  ingestion's rules, so the file replaces `events.json` here. Cohorts are the
+  evaluation's surface, format, level and round.
+- *Match names.* The dataset numbers matches by their place in the finished
+  draw. Two players meet at most once in a knockout draw, so a logged match is
+  named `enwiki-draw:<page id>.<player page id>.<player page id>`, and a result
+  gets the same name on import. That is why the file names events and players by
+  Wikipedia page ID.
+- *Journal.* `predictions.jsonl` keeps every logged prediction, the event as
+  predicted and the stated start, one hash-chained line per run. It is written
+  before `monitoring.json`. Every stage refuses a prediction that differs from
+  the journal or is missing from it, and one whose model was not active when it
+  was recorded. A prediction missing from `monitoring.json` is restored
+  unchanged. Someone who rewrites both files is not detected, unless the printed
+  `journal_tip` was kept elsewhere.
+- *`check` and `import`* read a dataset built by
+  `tennis_api.ingestion.enwiki_dataset` and pass `require_data_permission` for
+  the pinned dump or a newer monthly one (`source_policy.monitoring_policy`).
+  They take every main-draw result from the first logged event's start date on,
+  of events that ended before the dump's date, so a match nobody predicted counts
+  against coverage, also in an event nobody logged. `check` writes the new
+  results, and what the ingestion left out of the draws in scope, to a private
+  file for a person to compare. `import` needs that file's `results_digest` and
+  `--verified-by`; the digest also binds which results were new, so an import
+  cannot add one the file did not list. A later dump may repeat a recorded
+  result, but one that contradicts it stops the import.
+- *`report`* runs `monitor` for the active model with the thresholds, window and
+  baseline in `monitoring.json`, and writes a private file with the lineage.
+  Coverage leaves out results known before the model became active, unless it
+  predicted them.
+
+A season of about 2,700 invented matches takes about 3 MB of the 16 MiB that
+`monitoring.json` may hold; `log` and `import` leave 1 MiB of it free for the
+registry. Every stage holds the release command's lock, writes use its atomic
+replacement, and the rest of `monitoring.json` is kept. Standard output carries
+digests, counts and names only. Tests use invented data only.

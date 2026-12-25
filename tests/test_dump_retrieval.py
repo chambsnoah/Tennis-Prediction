@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import bz2
 import copy
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -27,9 +28,10 @@ from tennis_api.ingestion.dump_retrieval import (
     stream_ranges,
     verify_index,
 )
+from tennis_api.ingestion import dump_retrieval, fetch_enwiki
 from tennis_api.ingestion.fetch_enwiki import fetch_with_redirects
 from tennis_api.ingestion.manifest import ManifestBlocked
-from tennis_api.source_policy import load_policy
+from tennis_api.source_policy import load_policy, monitoring_policy
 
 POLICY_PATH = Path(__file__).resolve().parents[1] / "docs/data/historical_source_policy.json"
 GRANTED_ON = date(2026, 12, 14)
@@ -161,6 +163,54 @@ def test_a_non_dump_source_is_blocked():
     with pytest.raises(ManifestBlocked) as blocked:
         dump_urls(policy, GRANTED_ON)
     assert blocked.value.unmet[0] == "source_is_not_a_wikimedia_dump"
+
+
+def test_a_newer_dump_is_read_only_with_the_monitoring_option(tmp_path, monkeypatch, capsys):
+    policy = load_policy(POLICY_PATH)
+    newer = monitoring_policy(policy, "enwiki-20270101", date(2027, 1, 10))
+    assert dump_urls(newer, date(2027, 1, 10))[0].startswith(
+        "https://dumps.wikimedia.org/enwiki/20270101/enwiki-20270101-")
+    asked: list[dict[str, Any]] = []
+
+    def stop(given: dict[str, Any], as_of: date) -> tuple[str, str]:
+        asked.append(given)
+        raise ManifestBlocked(("synthetic_stop",))
+
+    monkeypatch.setattr(fetch_enwiki, "dump_urls", stop)
+    arguments = ["--raw-root", str(tmp_path), "--index", "x", "--titles", "x"]
+    with pytest.raises(ManifestBlocked):
+        fetch_enwiki.main(arguments)
+    assert asked[0]["source"]["revision"] == "enwiki-20261201"
+    assert fetch_enwiki.main([*arguments, "--monitoring-dump", "enwiki-20261101"]) == 1
+    assert "newer than the pinned one" in capsys.readouterr().err and len(asked) == 1
+
+
+def test_two_first_fetches_cannot_both_claim_a_folder(tmp_path):
+    root = tmp_path / "raw"
+    with ThreadPoolExecutor(1) as pool:
+        with dump_retrieval._locked(root):
+            other = pool.submit(fetch_enwiki.one_dump, root, "enwiki-20270201", True)
+            with pytest.raises(TimeoutError):
+                other.result(timeout=0.2)
+            (root / "dump.txt").write_text("enwiki-20270101\n")
+        assert other.result(timeout=10) is False
+    assert (root / "dump.txt").read_text() == "enwiki-20270101\n"
+
+
+def test_a_raw_folder_keeps_to_one_dump(tmp_path, monkeypatch, capsys):
+    pinned, newer = "enwiki-20261201", "enwiki-20270101"
+    old = tmp_path / "old"
+    old.mkdir()
+    (old / "pages.json").write_text("{}")  # stored before the folder named its dump
+    assert not fetch_enwiki.one_dump(old, newer, True)
+    assert fetch_enwiki.one_dump(old, pinned, False)
+    fresh = tmp_path / "fresh"
+    assert fetch_enwiki.one_dump(fresh, newer, True) and fetch_enwiki.one_dump(fresh, newer, True)
+    assert not fetch_enwiki.one_dump(fresh, pinned, False)
+    assert not fetch_enwiki.one_dump(fresh, "enwiki-20270201", True)
+    monkeypatch.setattr(fetch_enwiki, "dump_urls", lambda policy, day: ("https://x/a", "https://x/b"))
+    assert fetch_enwiki.main(["--raw-root", str(fresh), "--index", "x", "--titles", "x"]) == 1
+    assert "another dump" in capsys.readouterr().err
 
 
 INDEX_URL = (

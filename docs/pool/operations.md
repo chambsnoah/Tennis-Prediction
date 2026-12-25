@@ -66,12 +66,15 @@ Files the app reads from it:
   refresh schedules for the history view.
 - `history/` turns on snapshot storage. The app appends one hash-chained line
   per refresh to `history/snapshots.jsonl` and never rewrites or deletes one.
+- `predictions.jsonl` is the monitoring command's own record of every logged
+  prediction. The app does not read it. Never edit it, and back it up.
 - `artifacts/manifest.json` (optional) pins provider artifacts by size and
   SHA-256.
 
 The app reads `season.json` and `monitoring.json` and never writes them. Edit
-them by hand or from Python, then reload the page. Only the release command
-below writes the model registry in `monitoring.json`. The formats are in the
+them by hand or from Python, then reload the page. The
+[release](#release-the-model) and [monitoring](#monitor-the-model) commands also
+write `monitoring.json`: never edit it while one of them runs. The formats are in the
 [local app section](../architecture.md#local-app-and-services).
 
 ## Use
@@ -167,7 +170,8 @@ because the model knows players by those IDs only. The app refuses other
 namespaces. An ID in that namespace that the model has no result for is rated
 as a newcomer and reported as missing history. An information cutoff earlier
 than the model's latest results is refused too. The model does not learn new
-results by itself (#97), and releasing the same model again to pick them up is refused.
+results by itself; [monitoring](#monitor-the-model) only measures
+it. Releasing the same model again to pick up new results is refused.
 
 **Go back to an earlier model.** Once a second model has been released, this
 makes an earlier one active again:
@@ -188,6 +192,138 @@ The first release has nothing earlier to go back to. To stop using it, start
 the app without `--released-model`. The app then makes no recommendations, as
 before. Keep the files: the registry is the record of what was approved.
 
+## Monitor the Model
+
+This checks whether the released model still predicts well on new matches. You
+save its predictions before the matches, add the results later, and read a
+private report. It never changes the model.
+
+Before each command, save and close `monitoring.json` everywhere it is open.
+
+Every men's singles main-draw match on the tour counts, not only the pool's
+events. Missing matches are not an error, but they lower `coverage` in the report.
+
+### Before the matches
+
+1. Write a private file, for example `matches.json`, outside the repository. It
+   can hold several events:
+
+   ```json
+   {"schema_version": 1, "events": [
+     {"page_id": 123, "name": "<event>", "start_date": "2027-01-18",
+      "surface": "hard", "level": "Grand Slam", "places": 128,
+      "matches": [{"players": [456, 789], "round_number": 1,
+                   "starts_at": "2027-01-18T11:00:00+11:00"}]}]}
+   ```
+
+   - `page_id` is the number of the event's singles draw article, and `players`
+     are the numbers of the two players' own articles. On English Wikipedia,
+     open the article, choose "Page information" and copy the "Page ID". If the
+     draw has no article yet, wait: results can only be matched through it.
+   - `start_date`, `surface`, `level` and `places` (the size of the singles draw)
+     come from the event's row in the ATP season article. Copy the level as
+     written there, for example `ATP 250`.
+   - Round 1 is the first round of the main draw. For the season finals, `places`
+     is 8, the semifinals are round 2 and the final is round 3. Their group
+     matches are refused, because no result can be matched to them.
+   - `starts_at` is the scheduled start with its time zone. The command trusts
+     it, so copy it carefully.
+
+   You write this file by hand from the published draw. No command looks up
+   draws: a monthly dump comes too late, and no live source is approved.
+2. Save the predictions:
+
+   ```bash
+   uv run --locked --all-extras python -m web_interface.monitoring_run log --pool-root ~/tennis-pool --matches <matches.json>
+   ```
+
+   If any new match has already started, nothing is saved: remove it and run
+   again. Do this again for each round, once its pairs are known. You may keep
+   adding to the same file, because a match already saved is left as it was.
+   Check that `with_missing_inputs` is what you expect. A wrong player number
+   looks like a player with no history.
+
+### After the event
+
+The results come from the monthly English Wikipedia dump, the same kind of
+source as the training data. The dump of the 1st is ready about one to two weeks
+later, so an event waits roughly one to six weeks. That is fine for a monthly
+check, but it is no early warning.
+
+1. Put the new dump's pages in a new, empty private folder and make its manifest,
+   as for the training data, adding `--monitoring-dump enwiki-<YYYYMM>01` to each
+   `fetch_enwiki` command. It needs the season article, its draws and the players'
+   articles. Fetch again anything it prints as `unresolved`, or those matches are
+   missing. The [source policy](../data/HISTORICAL_SOURCE_POLICY.md#monitoring-results-2026-12-25)
+   allows newer dumps for this only. If Wikimedia no longer offers the dump at the
+   old address, stop: the downloader must be changed first.
+2. Write the results to a private file for you to check. This imports nothing:
+
+   ```bash
+   uv run --locked --all-extras python -m web_interface.monitoring_run check --pool-root ~/tennis-pool --raw-root <raw folder> --manifest <raw manifest> --out <new check file>
+   ```
+
+3. Open the check file. It lists the results not imported yet. Each one links the
+   exact article version and both players. Compare them with the article. Look at
+   `differences` too: it names event facts or rounds that you entered differently
+   from the article. A saved prediction cannot be redone, so correct your file for
+   next time. `omitted_by_ingestion` lists results of these events that could not
+   be read, often because a player's article is missing from the folder.
+   `events_not_in_dataset` lists predicted events that could not be built. Fetch
+   the missing articles, make a new manifest and check again. If an event is still
+   listed, its row in the ATP season article could not be read, and fetching again
+   does not help: leave that event for a later dump. `omitted_without_dates` lists
+   draws of the dump's year that could not be read at all, so nobody can tell
+   whether they were finished. Look again with the next dump. What stays omitted
+   is not in the report's `coverage`, so a long list makes coverage look too good.
+4. If the results are right, import them with the printed `results_digest`:
+
+   ```bash
+   uv run --locked --all-extras python -m web_interface.monitoring_run import --pool-root ~/tennis-pool --raw-root <raw folder> --manifest <raw manifest> --results-digest <results_digest> --verified-by "<your name>"
+   ```
+
+   Run `check` again first if anything was imported or restored in between. Events
+   that were still being played when the dump was made are left for the next
+   dump. If Wikipedia changed a result you had already imported, the import
+   stops. The check file marks it as `conflict`. Find out which one is right.
+   If yours was wrong, remove it from `predictions.outcomes` in `monitoring.json`
+   and run `check` and `import` again.
+
+### Read the report
+
+```bash
+uv run --locked --all-extras python -m web_interface.monitoring_run report --pool-root ~/tennis-pool --out <new report file>
+```
+
+`report.warnings` are problems worth acting on. `report.cautions` mostly mean
+"too few matches to judge": a group needs 30 results from at least two events by
+default. `report.coverage` leaves out results known before the active model was
+promoted, unless that model predicted the match. After a rollback, it counts from
+the rollback, not from the model's first promotion. `matches_without_result` counts predicted matches that still wait for
+a result. `report.cohorts` gives the number of matches in each group, which is
+what to compare with the limits. To change the limits, edit `thresholds` or
+`policy` in `monitoring.json` and write down why. Start with the thresholds
+registered for the holdout. Without a `thresholds` entry the report uses the
+code's defaults.
+
+Keep the matches, check and report files private, like the model, and outside the
+pool folder.
+
+If a command says a prediction was changed or is not known, an edit or an older
+copy of a file is the likely cause. Restore `monitoring.json` or
+`predictions.jsonl` from a backup. Choose a `monitoring.json` copy made after the
+last `release` or `rollback`. An older copy does not know which model was active,
+and every command keeps refusing it. If predictions are only missing from
+`monitoring.json`, the next `log` or `import` puts them back by itself. Imported
+results are not put back: after restoring an older `monitoring.json`, run `check`
+and `import` again for each dump imported since that copy was made.
+
+If `monitoring.json` already holds predictions that these commands did not make,
+every command refuses. Keep a copy of the file, then empty only the inner list,
+`predictions.predictions`, before the first `log`. Keep `predictions.outcomes`:
+a later import does not bring back results from before the first logged event.
+The app no longer shows the removed predictions.
+
 ## Import
 
 | What | How | Writes |
@@ -195,7 +331,8 @@ before. Keep the files: the registry is the record of what was approved.
 | Event workbook (draw, rankings) | Dashboard upload, or `tennis_pool.workbooks.preview_workbook` | Nothing; the preview is read-only |
 | Season workbook (picks, banks, standings) | `preview_workbook(..., season_path=...)` from Python | Nothing; the dashboard cannot import it yet |
 | Ledger evidence (submitted and accepted sheets, activations, points) | Add `LedgerRecord`s to `season.json` | `season.json`, edited by you |
-| Results and match outcomes | `import_results`, which refuses evidence that would change what a stored snapshot saw | Nothing; it returns the updated ledger and prediction log for you to save in `season.json` and `monitoring.json` |
+| Results of matches the model predicted | The [monitoring command](#monitor-the-model) | `monitoring.json` |
+| Season records and other outcomes | `tennis_pool.history.import_results`, which refuses evidence that would change what a stored snapshot saw | Nothing; it returns the updated ledger and prediction log for you to save in `season.json` and `monitoring.json` |
 | News, withdrawals, injuries | Legacy writers only (`pool.merge_research`, `pool.calibrate`) | `pool_optimizer/data/information.json` |
 
 The new dashboard does not read news or injury observations yet (#27), and it
