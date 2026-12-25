@@ -13,7 +13,8 @@ const APP_MESSAGES = {
     invalid_team_size: 'This tournament has too few players for that team size. Choose a smaller team.',
     insufficient_scored_players: 'Too few players in this tournament have points for that team size. Choose a smaller team.',
     busy: 'The app is still working on something else. Try again in a moment.',
-    job_timeout: 'This took too long and was stopped. Try again with fewer simulations.',
+    job_timeout: 'This took too long and was stopped. Try a smaller team or fewer simulations.',
+    job_resource_limit: 'This needed too much memory or time and was stopped. Try a smaller team or fewer simulations.',
     app_not_answering: 'The app is not answering. Check that it is still running in its terminal window, then reload this page.',
 };
 

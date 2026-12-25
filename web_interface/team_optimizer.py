@@ -38,13 +38,15 @@ def best_team(points: Mapping[str, float], costs: Mapping[str, float], budget: f
     # The cheapest way to add n more players, to drop teams that cannot be completed.
     cheapest = sorted(costs[name] for names in by_cost.values() for name in names)
     rest = [sum(cheapest[:n]) for n in range(team_size + 1)]
+    # Rounding must not drop a partial team that would fit; full teams get the exact budget.
+    slack = 1e-9 * max(1, budget)
     teams: list[list[_Team]] = [[] for _ in range(team_size + 1)]
     teams[0].append((0, 0, None))
     for cost, names in sorted(by_cost.items()):
         for name in names:
             # Largest size first, so each player joins a team at most once.
             for size in range(team_size, 0, -1):
-                limit = budget - rest[team_size - size]
+                limit = budget if size == team_size else budget - rest[team_size - size] + slack
                 added: list[_Team] = [
                     (spent + cost, score + points[name], (name, chosen))
                     for spent, score, chosen in teams[size - 1] if spent + cost <= limit]

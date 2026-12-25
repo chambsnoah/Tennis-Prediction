@@ -157,7 +157,7 @@ class LegacyCatalog:
 
     def bracket(self, tournament_id: object, sex: Gender) -> dict[str, object]:
         first_round = self._first_round(tournament_id, sex)
-        if first_round:
+        if first_round is not None:
             return {"bracket_text": "", "matches": first_round}
         year, slug = self._parts(tournament_id)
         data = read_bounded(self.root, [year, slug, f"bracket_{sex.value}.txt"],

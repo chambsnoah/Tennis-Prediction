@@ -175,9 +175,10 @@
 
     function refusal(code) { return Object.assign(new Error(code), { code }); }
 
-    // Some explanations quote player IDs; show the names the page knows instead.
+    // Some explanations quote player IDs; show the names the page knows instead. IDs may
+    // hold dots, but a dot at the end belongs to the sentence.
     function withNames(text) {
-        return text.replace(/[A-Za-z0-9_-]+:[A-Za-z0-9_-]+/g, name);
+        return text.replace(/[A-Za-z0-9._-]+:[A-Za-z0-9._:-]*[A-Za-z0-9_-]/g, id => name(id));
     }
 
     // The words of a dropdown option for a value the server sent back.

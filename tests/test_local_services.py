@@ -280,6 +280,8 @@ def test_brackets_come_from_the_first_round_file_when_there_is_one(client, legac
         "bracket_text": "", "matches": [
             {"round": "R1", "status": "", "player1": "A. One", "player2": "B. Two"},
             {"round": "R1", "status": "", "player1": "C. Three", "player2": ""}]}
+    (tournament / "bracket_male.json").write_text("[]")  # an empty draw is not a missing one
+    assert client.get("/api/bracket/2024/wimby2024/male").get_json()["matches"] == []
     for bad in ("{", '{"a": 1}', '[["A"]]', '[["A", 2]]', '[["A", "B\\n"]]',
                 json.dumps([["A", "B"]] * 513)):
         (tournament / "bracket_male.json").write_text(bad)
@@ -888,6 +890,11 @@ def test_team_search_finds_the_best_affordable_team():
         team = best_team(points, costs, budget, size)
         assert len(set(team)) == size and sum(costs[n] for n in team) <= budget
         assert sum(points[n] for n in team) == max(affordable)
+
+
+def test_fractional_costs_that_fill_the_budget_exactly_still_fit():
+    names = list("ABCDE")
+    assert sorted(best_team(dict.fromkeys(names, 1), dict.fromkeys(names, 0.2), 1, 5)) == names
 
 
 def test_team_totals_are_rounded_for_display(legacy_root, client):
