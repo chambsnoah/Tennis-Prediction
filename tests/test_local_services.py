@@ -892,9 +892,13 @@ def test_team_search_finds_the_best_affordable_team():
         assert sum(points[n] for n in team) == max(affordable)
 
 
-def test_fractional_costs_that_fill_the_budget_exactly_still_fit():
-    names = list("ABCDE")
-    assert sorted(best_team(dict.fromkeys(names, 1), dict.fromkeys(names, 0.2), 1, 5)) == names
+@pytest.mark.parametrize("cost, team_size, budget", [(0.2, 5, 1), (0.1, 30, 3)])
+def test_fractional_costs_that_fill_the_budget_exactly_still_fit(cost, team_size, budget):
+    names = [f"P{n:02}" for n in range(team_size)]
+    points, costs = dict.fromkeys(names, 1), dict.fromkeys(names, cost)
+    assert sorted(best_team(points, costs, budget, team_size)) == names
+    with pytest.raises(ServiceError, match="budget_too_small"):
+        best_team(points, costs | {"P00": cost + 1e-9}, budget, team_size)
 
 
 def test_team_totals_are_rounded_for_display(legacy_root, client):

@@ -178,7 +178,12 @@
     // Some explanations quote player IDs; show the names the page knows instead. IDs may
     // hold dots, but a dot at the end belongs to the sentence.
     function withNames(text) {
-        return text.replace(/[A-Za-z0-9._-]+:[A-Za-z0-9._:-]*[A-Za-z0-9_-]/g, id => name(id));
+        return text.replace(/[A-Za-z0-9._:-]+/g, word => {
+            let end = word.length;
+            while (end && '.:'.includes(word[end - 1])) end -= 1;
+            const id = word.slice(0, end);
+            return id.includes(':') ? name(id) + word.slice(end) : word;
+        });
     }
 
     // The words of a dropdown option for a value the server sent back.

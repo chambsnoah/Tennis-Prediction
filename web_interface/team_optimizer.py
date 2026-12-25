@@ -9,13 +9,15 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
+from fractions import Fraction
+from math import floor, lcm
 
 from web_interface.errors import ServiceError
 from web_interface.legacy_data import PlayerRecord
 
 # One partial team: cost, score and the chosen names as a linked list.
 _Chosen = tuple[str, "_Chosen"] | None
-_Team = tuple[float, float, _Chosen]
+_Team = tuple[int, float, _Chosen]
 
 
 def _undominated(teams: list[_Team]) -> list[_Team]:
@@ -30,23 +32,26 @@ def _undominated(teams: list[_Team]) -> list[_Team]:
 def best_team(points: Mapping[str, float], costs: Mapping[str, float], budget: float,
               team_size: int) -> list[str]:
     """The highest-scoring ``team_size`` players that fit ``budget``."""
-    by_cost: defaultdict[float, list[str]] = defaultdict(list)
+    # Whole-number prices, exact as written: adding 0.1 thirty times must cost 3, not more.
+    exact = {name: Fraction(str(costs[name])) for name in points}
+    scale = lcm(*(price.denominator for price in exact.values()))
+    prices = {name: int(price * scale) for name, price in exact.items()}
+    available = floor(Fraction(str(budget)) * scale)
+    by_cost: defaultdict[int, list[str]] = defaultdict(list)
     for name in sorted(points, key=lambda name: (-points[name], name)):
         # Of equally priced players only the best team_size can ever be needed.
-        if len(by_cost[costs[name]]) < team_size:
-            by_cost[costs[name]].append(name)
+        if len(by_cost[prices[name]]) < team_size:
+            by_cost[prices[name]].append(name)
     # The cheapest way to add n more players, to drop teams that cannot be completed.
-    cheapest = sorted(costs[name] for names in by_cost.values() for name in names)
+    cheapest = sorted(prices[name] for names in by_cost.values() for name in names)
     rest = [sum(cheapest[:n]) for n in range(team_size + 1)]
-    # Rounding must not drop a partial team that would fit; full teams get the exact budget.
-    slack = 1e-9 * max(1, budget)
     teams: list[list[_Team]] = [[] for _ in range(team_size + 1)]
     teams[0].append((0, 0, None))
     for cost, names in sorted(by_cost.items()):
         for name in names:
             # Largest size first, so each player joins a team at most once.
             for size in range(team_size, 0, -1):
-                limit = budget if size == team_size else budget - rest[team_size - size] + slack
+                limit = available - rest[team_size - size]
                 added: list[_Team] = [
                     (spent + cost, score + points[name], (name, chosen))
                     for spent, score, chosen in teams[size - 1] if spent + cost <= limit]
