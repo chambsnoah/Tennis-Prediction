@@ -28,7 +28,7 @@ carries digests, counts and names, never a metric.
 from __future__ import annotations
 
 import argparse
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import fcntl
@@ -268,8 +268,13 @@ def plan(stage: HoldoutStage, ledger: EvaluationLedger, holdout: Path, developme
 
 def release(stage: HoldoutStage, ledger: EvaluationLedger, holdout: Path, development: Path,
             root: Path, provider: str, *, approved_by: str | None, reason: str | None,
-            code_version: str, now: datetime) -> dict[str, Any]:
-    """Write, register and promote ``provider``; every refusal comes before any write."""
+            code_version: str, now: datetime,
+            clock: Callable[[], datetime] | None = None) -> dict[str, Any]:
+    """Write, register and promote ``provider``; every refusal comes before any write.
+
+    ``clock`` is read again under the lock, for the time of the promotion: a
+    prediction logged during the refit was made by the model active until then.
+    """
     approver, why = _approval(approved_by, reason)
     if ledger.lock_path.resolve() == (root / LOCK).resolve():
         raise ReleaseRefused("the ledger and the pool directory would share one lock file; "
@@ -294,6 +299,7 @@ def release(stage: HoldoutStage, ledger: EvaluationLedger, holdout: Path, develo
         # Read again under the locks: the refit took minutes.
         if verify_holdout(stage, ledger, holdout) != evidence:
             raise ReleaseRefused("the holdout evidence changed during the release")
+        at = now if clock is None else clock()
         document, registry = read_registry(root)
         entries = read_artifacts(root)
         if any(item.model_version == version for item in registry.entries):
@@ -301,9 +307,9 @@ def release(stage: HoldoutStage, ledger: EvaluationLedger, holdout: Path, develo
                 f"{version} was released before; a model is released once, and newer results "
                 "do not refresh it (use rollback to make it active again)")
         registry = registry.register(
-            model.candidate(digest, stage.dataset.digest, code_version), at=now, actor=approver
-        ).record_evaluation(version, model.evidence, at=now, actor=approver).promote(
-            version, at=now, approved_by=approver, reason=why)
+            model.candidate(digest, stage.dataset.digest, code_version), at=at, actor=approver
+        ).record_evaluation(version, model.evidence, at=at, actor=approver).promote(
+            version, at=at, approved_by=approver, reason=why)
         entry = {"name": name, "file": f"{name}.json", "kind": RELEASED_KIND, "sha256": digest,
                  "bytes": len(data)}
         manifest = _pretty({"schema_version": 1, "artifacts": [
@@ -333,10 +339,11 @@ def release(stage: HoldoutStage, ledger: EvaluationLedger, holdout: Path, develo
 
 
 def rollback(root: Path, to: str, *, approved_by: str | None, reason: str | None,
-             now: datetime) -> dict[str, Any]:
-    """Re-activate the earlier promoted artifact named ``to``."""
+             now: datetime, clock: Callable[[], datetime] | None = None) -> dict[str, Any]:
+    """Re-activate the earlier promoted artifact named ``to``; ``clock`` as in ``release``."""
     approver, why = _approval(approved_by, reason)
     with _locked(root):
+        at = now if clock is None else clock()
         document, registry = read_registry(root)
         entry = next((item for item in read_artifacts(root) if item["name"] == to), None)
         if entry is None:
@@ -349,7 +356,7 @@ def rollback(root: Path, to: str, *, approved_by: str | None, reason: str | None
         data = _read(root, [DIRECTORY, entry["file"]], entry["bytes"])
         if data is None or sha256(data) != entry["sha256"]:
             raise ReleaseRefused(f"the file of artifact {to} is missing or changed")
-        registry = registry.rollback(version, at=now, approved_by=approver, reason=why)
+        registry = registry.rollback(version, at=at, approved_by=approver, reason=why)
         _write_registry(root, monitoring_file(document, registry=registry.to_dict()))
     return {
         "stage": "rollback",
@@ -359,6 +366,10 @@ def rollback(root: Path, to: str, *, approved_by: str | None, reason: str | None
         "registry_digest": registry.digest,
         "registry_entries": len(registry.entries),
     }
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
 
 
 REFUSALS = (
@@ -407,7 +418,7 @@ def main(argv: list[str] | None = None) -> int:
             _approval(args.approved_by, args.reason)  # before the dataset is built
         if args.stage == "rollback":
             summary = rollback(root, args.to, approved_by=args.approved_by, reason=args.reason,
-                               now=now)
+                               now=now, clock=_now)
         else:
             ledger_path = args.ledger.resolve()
             for path in (args.registration, ledger_path, args.holdout, args.development):
@@ -423,7 +434,7 @@ def main(argv: list[str] | None = None) -> int:
                 summary = release(
                     stage, ledger, args.holdout, args.development, root, args.provider,
                     approved_by=args.approved_by, reason=args.reason,
-                    code_version=args.code_version, now=now)
+                    code_version=args.code_version, now=now, clock=_now)
     except (*REFUSALS, DatasetRefused) as error:
         print(error, file=sys.stderr)
         return 1

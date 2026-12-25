@@ -31,7 +31,7 @@ from web_interface.history import load_monitoring
 from web_interface.monitoring_run import (
     MonitoringRefused, check_results, import_results, log_predictions, main, write_report,
 )
-from web_interface.release import LOCK, _locked
+from web_interface.release import LOCK, _locked, rollback
 
 from test_enwiki_dataset import PAGES, POLICY, _raw
 
@@ -311,6 +311,18 @@ def test_only_the_promoted_model_may_predict(pool, matches):
     assert (summary["model_version"], summary["logged"], summary["predictions"]) == (newer, 1, 2)
 
 
+def test_a_prediction_logged_while_a_rollback_waits_stays_valid(pool, matches, tmp_path):
+    first = promote(pool)
+    (name,) = (path.stem for path in (pool / "artifacts").glob("elo-*.json"))
+    promote(pool, k=24.0, at=PROMOTED + timedelta(hours=1))
+    log_predictions(pool, matches(item()), at(BEFORE))
+    # The command started before that prediction and got the lock after it.
+    rollback(pool, name, approved_by="fixture-owner", reason="Invented.",
+             now=BEFORE - timedelta(minutes=1), clock=at(BEFORE + timedelta(minutes=1)))
+    summary = log_predictions(pool, matches(item()), at(BEFORE + timedelta(hours=1)))
+    assert (summary["model_version"], summary["predictions"]) == (first, 2)
+
+
 # --- the journal -----------------------------------------------------------------------------
 
 
@@ -457,12 +469,21 @@ def test_results_the_ingestion_left_out_are_shown_and_approved(pool, matches, tm
     root, manifest = _raw(folder, [page for page in PAGES if page[0] not in (11, 12)])
     built = build(manifest, root)
     old = AdapterProblem("2025 Invented Open – Singles", None, None, None, "no_schedule_row")
-    problems = (*built.problems, old)
+    # Without dates, a draw of the dump's year may still be running.
+    running = AdapterProblem("2026 Other Open – Singles", None, None, None, "no_schedule_row")
+    problems = (*built.problems, old, running)
     checked = check_results(pool, built.dataset, POLICY, tmp_path / "check.json", at(IMPORTED),
                             problems)
     assert (checked["results"], checked["omitted_by_ingestion"]) == (1, 2)
-    listed = json.loads((tmp_path / "check.json").read_text())["omitted_by_ingestion"]
-    assert {row["draw_title"] for row in listed} == {"2026 Invented Open – Singles"}
+    file = json.loads((tmp_path / "check.json").read_text())
+    assert {row["draw_title"] for row in file["omitted_by_ingestion"]} == {
+        "2026 Invented Open – Singles"}
+    assert [row["draw_title"] for row in file["omitted_without_dates"]] == [running.draw_title]
+    # A dump of a later year has the finished draw, so what is still missing is left out.
+    newer = dataclasses.replace(built.dataset, source_version="enwiki-20270101")
+    later = check_results(pool, newer, POLICY, tmp_path / "later.json",
+                          at(datetime(2027, 1, 15, tzinfo=UTC)), problems)
+    assert (later["omitted_by_ingestion"], later["omitted_without_dates"]) == (3, 0)
     with pytest.raises(MonitoringRefused, match="not the results that were checked"):
         import_results(pool, built.dataset, POLICY, results_digest=checked["results_digest"],
                        verified_by="x", clock=at(IMPORTED))
@@ -596,6 +617,23 @@ def test_wrong_event_facts_and_rounds_are_listed(pool, matches, dataset, tmp_pat
     log_predictions(pool, matches(item(13, 12)), at(BEFORE))
     assert check_results(pool, dataset, POLICY, tmp_path / "again.json",
                          at(IMPORTED))["differences"] == 2
+    # Nor does the right round entered later for another model.
+    promote(pool, k=24.0, at=BEFORE + timedelta(minutes=1))
+    log_predictions(pool, matches(item()), at(BEFORE + timedelta(minutes=2)))
+    assert check_results(pool, dataset, POLICY, tmp_path / "model.json",
+                         at(IMPORTED))["differences"] == 2
+
+
+def test_the_first_start_date_entered_decides_where_monitoring_begins(
+        pool, matches, dataset, tmp_path):
+    promote(pool)
+    log_predictions(pool, matches(item()), at(BEFORE))
+    log_predictions(pool, matches(item(13, 12, starts_at="2026-01-06T10:00:00+00:00"),
+                                  start_date="2026-01-06"), at(BEFORE))
+    event = dataclasses.replace(dataset.events[0], event_id=EventId("enwiki-draw:6"))
+    wider = dataclasses.replace(dataset, events=(*dataset.events, event))
+    summary = check_results(pool, wider, POLICY, tmp_path / "check.json", at(IMPORTED))
+    assert summary["events_without_prediction"] == 1
 
 
 # --- private files and the command ---------------------------------------------------------------

@@ -36,6 +36,8 @@ from tennis_api.ingestion.dump_retrieval import (
     USER_AGENT,
     IndexEntry,
     RangeReader,
+    _locked,
+    _write_once,
     dump_urls,
     fetch_pages,
     http_range_reader,
@@ -126,15 +128,16 @@ def one_dump(raw_root: Path, dump: str, monitoring: bool) -> bool:
 
     A manifest calls every stored page the chosen dump's, so a folder keeps to
     one. A folder from before this file existed holds the pinned dump's pages.
+    The folder's lock is held, so of two first fetches only one names its dump.
     """
     marker = raw_root / DUMP_FILE
-    if marker.exists():
-        return marker.read_text(encoding="utf-8").strip() == dump
-    if monitoring and (raw_root / RECORDS_FILE).exists():
-        return False
-    raw_root.mkdir(parents=True, exist_ok=True)
-    marker.write_text(dump + "\n", encoding="utf-8")
-    return True
+    with _locked(raw_root):
+        if marker.exists():
+            return marker.read_text(encoding="utf-8").strip() == dump
+        if monitoring and (raw_root / RECORDS_FILE).exists():
+            return False
+        _write_once(marker, (dump + "\n").encode())
+        return True
 
 
 def main(argv: list[str] | None = None) -> int:
