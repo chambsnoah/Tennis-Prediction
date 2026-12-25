@@ -4,6 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Tennis Prediction System</title>
+    <link rel="icon" type="image/svg+xml" href="favicon.ico">
     <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css" rel="stylesheet">
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="styles.css">
@@ -14,7 +15,7 @@
         <header class="header">
             <div class="header-content">
                 <div class="logo">
-                    <i class="fas fa-tennis-ball"></i>
+                    <i class="fas fa-baseball"></i>
                     <h1>Tennis Prediction System</h1>
                 </div>
                 <nav class="nav-tabs">
@@ -31,7 +32,7 @@
                         Tournament Bracket
                     </button>
                     <button class="nav-tab" data-tab="player-analysis">
-                        <i class="fas fa-user-chart"></i>
+                        <i class="fas fa-user"></i>
                         Player Analysis
                     </button>
                     <button class="nav-tab" data-tab="optimization">
@@ -171,7 +172,8 @@
             <div class="tab-content" id="match-prediction">
                 <div class="section-header">
                     <h2><i class="fas fa-chart-line"></i> Match Prediction</h2>
-                    <p>Simulate matches between players with detailed statistics</p>
+                    <p>Simulate matches between two players</p>
+                    <p class="selection-note"></p>
                 </div>
 
                 <div class="prediction-container">
@@ -203,7 +205,7 @@
 
                     <div class="simulation-controls">
                         <div class="control-group">
-                            <label for="sets-to-win">Sets to Win:</label>
+                            <label for="sets-to-win">Match Length:</label>
                             <select id="sets-to-win">
                                 <option value="2">Best of 3</option>
                                 <option value="3" selected>Best of 5</option>
@@ -234,11 +236,12 @@
                             <div class="win-probability">
                                 <div class="prob-bar">
                                     <div class="prob-fill" id="prob-fill"></div>
-                                    <div class="prob-labels">
-                                        <span id="player1-prob">50%</span>
-                                        <span id="player2-prob">50%</span>
-                                    </div>
                                 </div>
+                                <div class="prob-labels">
+                                    <span id="player1-prob">50%</span>
+                                    <span id="player2-prob">50%</span>
+                                </div>
+                                <p class="dash-note" id="match-note" hidden></p>
                             </div>
                         </div>
                         
@@ -259,26 +262,12 @@
 
                             <div class="stat-card">
                                 <h4>Average Points Won</h4>
-                                <div class="stat-comparison">
-                                    <div class="stat-item">
-                                        <span class="stat-value" id="p1-avg-points">0%</span>
-                                    </div>
-                                    <div class="stat-item">
-                                        <span class="stat-value" id="p2-avg-points">0%</span>
-                                    </div>
-                                </div>
+                                <p class="stat-unavailable">Unavailable</p>
                             </div>
 
                             <div class="stat-card">
                                 <h4>Average Sets Won</h4>
-                                <div class="stat-comparison">
-                                    <div class="stat-item">
-                                        <span class="stat-value" id="p1-avg-sets">0</span>
-                                    </div>
-                                    <div class="stat-item">
-                                        <span class="stat-value" id="p2-avg-sets">0</span>
-                                    </div>
-                                </div>
+                                <p class="stat-unavailable">Unavailable</p>
                             </div>
                         </div>
 
@@ -307,18 +296,13 @@
             <div class="tab-content" id="bracket-view">
                 <div class="section-header">
                     <h2><i class="fas fa-sitemap"></i> Tournament Bracket</h2>
-                    <p>View and analyze tournament brackets</p>
+                    <p>First-round matches of each tournament</p>
                 </div>
 
                 <div class="tournament-controls">
                     <div class="control-group">
                         <label for="tournament-select">Tournament:</label>
-                        <select id="tournament-select">
-                            <option value="wimby2024">Wimbledon 2024</option>
-                            <option value="us2024">US Open 2024</option>
-                            <option value="rg2024">Roland Garros 2024</option>
-                            <option value="au2024">Australian Open 2024</option>
-                        </select>
+                        <select id="tournament-select"></select>
                     </div>
                     <div class="control-group">
                         <label for="gender-select">Division:</label>
@@ -341,8 +325,9 @@
             <!-- Player Analysis Tab -->
             <div class="tab-content" id="player-analysis">
                 <div class="section-header">
-                    <h2><i class="fas fa-user-chart"></i> Player Analysis</h2>
-                    <p>Analyze individual player statistics and performance</p>
+                    <h2><i class="fas fa-user"></i> Player Analysis</h2>
+                    <p>Look up one player in the tournament's player list</p>
+                    <p class="selection-note"></p>
                 </div>
 
                 <div class="analysis-container">
@@ -355,7 +340,7 @@
                         <div class="profile-header">
                             <h3 id="profile-name">Player Name</h3>
                             <div class="profile-badges">
-                                <span class="seed-badge" id="profile-seed">Seed #1</span>
+                                <span class="seed-badge" id="profile-seed">Rank #1</span>
                                 <span class="cost-badge" id="profile-cost">$25,000</span>
                             </div>
                         </div>
@@ -383,9 +368,7 @@
 
                             <div class="stat-group">
                                 <h4>Tournament History</h4>
-                                <div class="history-grid" id="tournament-history">
-                                    <!-- Tournament history will be populated here -->
-                                </div>
+                                <p class="dash-note">Not available: this app has no past results to show.</p>
                             </div>
                         </div>
                     </div>
@@ -396,19 +379,14 @@
             <div class="tab-content" id="optimization">
                 <div class="section-header">
                     <h2><i class="fas fa-cogs"></i> Team Optimization</h2>
-                    <p>Find optimal player combinations using simulated annealing</p>
+                    <p>Find the highest-scoring team that fits the budget</p>
                 </div>
 
                 <div class="optimization-container">
                     <div class="optimization-controls">
                         <div class="control-group">
                             <label for="opt-tournament">Tournament:</label>
-                            <select id="opt-tournament">
-                                <option value="wimby2024">Wimbledon 2024</option>
-                                <option value="us2024">US Open 2024</option>
-                                <option value="rg2024">Roland Garros 2024</option>
-                                <option value="au2024">Australian Open 2024</option>
-                            </select>
+                            <select id="opt-tournament"></select>
                         </div>
                         <div class="control-group">
                             <label for="opt-gender">Division:</label>
@@ -469,7 +447,7 @@
         <!-- Loading Overlay -->
         <div class="loading-overlay" id="loading-overlay">
             <div class="loading-spinner">
-                <i class="fas fa-tennis-ball fa-spin"></i>
+                <i class="fas fa-baseball fa-spin"></i>
                 <p>Processing...</p>
             </div>
         </div>

@@ -673,7 +673,8 @@ def _use_costs(context: _Context, slam: tuple[int, ...], masters: tuple[int, ...
             advice = "tie"
         else:
             advice = "preserve" if value > edge else "spend"
-        where_text = ", ".join("{} ({:.0%})".format(e, s) for e, s in shares[:3]) or "nowhere"
+        where_text = ", ".join("{} ({:.0%})".format(e, s) for e, s in shares[:3])
+        later_text = ", mostly at " + where_text if where_text else ""
         role = ("As a substitute he is charged in {:.0%} of worlds and his cover adds {:.1f} "
                 "expected points now".format(float(charge.worlds.mean()), charge.cover_now)
                 if charge.substitute else
@@ -684,8 +685,8 @@ def _use_costs(context: _Context, slam: tuple[int, ...], masters: tuple[int, ...
             player_id=player, uses_left=left, in_plan=True, edge_now=edge, value_later=value,
             value_later_se=se, later_events=tuple(shares[:3]), advice=advice,
             explanation=(
-                "{} has {} use(s) left. {}; keeping the use is worth {:.1f} ± {:.1f} later, "
-                "mostly at {}. {}.".format(player, left, role, value, se, where_text, {
+                "{} has {} use(s) left. {}; keeping the use is worth {:.1f} ± {:.1f} later"
+                "{}. {}.".format(player, left, role, value, se, later_text, {
                     "tie": "Within noise: spend it now (never hoard a fragile asset)",
                     "preserve": "Preserve the use", "spend": "Spend the use now"}[advice])),
         ))
