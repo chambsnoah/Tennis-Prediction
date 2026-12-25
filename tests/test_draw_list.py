@@ -66,11 +66,14 @@ class Wikipedia:
         self.queries.append(params)
         if self.before:
             return self.before.pop(0)
-        asked = params["titles"].split("|")
+        asked = params["titles"].split("|") if "titles" in params else [REDIRECTS[TITLE]]
         ends = [REDIRECTS.get(title, title) for title in asked]
         found = {"redirects": [{"from": title, "to": REDIRECTS[title]}
                                for title in asked if title in REDIRECTS]}
-        if params["prop"] == "revisions":
+        if params["prop"] == "info":
+            found["pages"] = [{"pageid": 2, "ns": 0, "title": ends[0], "lastrevid": 77}]
+        elif params["prop"] == "revisions":
+            assert params["pageids"] == "2" and "titles" not in params
             found["pages"] = [{"pageid": 2, "ns": 0, "title": ends[0], "revisions": [{
                 "revid": 77, "timestamp": "2026-01-04T10:00:00Z",
                 "slots": {"main": {"contentmodel": "wikitext", "content": self.text}}}]}]
@@ -120,12 +123,13 @@ def test_a_round_is_written_as_the_log_stage_reads_it(out):
     assert [fixture.players for fixture in fixtures] == [
         ("enwiki:10", "enwiki:11"), ("enwiki:12", "enwiki:13")]
     assert {fixture.starts_at.isoformat() for fixture in fixtures} == {REQUEST.starts_at}
-    assert (summary["listed"], summary["left_out"], summary["requests"]) == (2, [], 2)
+    assert (summary["listed"], summary["left_out"], summary["requests"]) == (2, [], 3)
     source = json.loads((out.parent / "round.source.json").read_text())
     assert (source["revision_id"], source["read_at"]) == (77, NOW.isoformat())
     assert source["article"].endswith("curid=2&oldid=77")
     assert source["policy_version"] == POLICY["policy_version"]
-    assert source["matches"][1]["players"][1] == {"name": "D Invented", "page_id": 13}
+    assert source["matches"][1]["players"][1] == {
+        "shown_as": "D Invented", "article": "Delta Invented", "page_id": 13}
     assert {page["revision_id"] for page in source["player_pages"]} == {900}
     assert [page["page_id"] for page in source["player_pages"]] == [10, 11, 13, 12]
     for path in (out, out.parent / "round.source.json"):
@@ -174,6 +178,20 @@ def test_a_file_that_appears_meanwhile_is_kept(out, monkeypatch):
     assert out.read_text() == "mine" and [path.name for path in out.parent.iterdir()] == [out.name]
 
 
+def test_an_interruption_after_the_list_keeps_its_record(out, monkeypatch):
+    publish = command._publish
+
+    def interrupted(path, data):
+        publish(path, data)
+        if path.name == out.name:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(command, "_publish", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        run(Wikipedia(UPCOMING), out)
+    assert out.exists() and out.with_name("round.source.json").exists()
+
+
 def test_the_list_cannot_be_written_where_it_could_be_committed():
     wiki = Wikipedia(UPCOMING)
     with pytest.raises(PrivateOutputRefused):
@@ -217,6 +235,9 @@ def test_a_bye_is_not_a_match(out):
     bracket(A, B, G, D, extra="| RD2-team01=[[Alpha Invented]]"),
     # The next round names the player by another link that ends at the same article.
     bracket(D, B, G, A, extra="| RD2-team01=[[Delta Invented]]"),
+    # It may also name them without a link, or in a way that matches nobody.
+    bracket(A, B, G, D, extra="| RD2-team01=Alpha Invented"),
+    bracket(A, B, G, D, extra="| RD2-team01=A. I."),
 ])
 def test_a_match_with_a_result_or_score_is_reported(out, text):
     summary = run(Wikipedia(text), out)
@@ -224,11 +245,30 @@ def test_a_match_with_a_result_or_score_is_reported(out, text):
     assert summary["left_out_by_reason"] == {"already_has_result_or_score": 1}
 
 
-def test_a_finished_round_writes_nothing(out):
+def test_a_finished_round_leaves_only_the_source_record(out):
     summary = run(Wikipedia(DRAW), out)
     assert (summary["listed"], summary["file"]) == (0, None)
     assert summary["left_out_by_reason"] == {"already_has_result_or_score": 2}
-    assert not list(out.parent.iterdir())
+    (path,) = out.parent.iterdir()
+    record = json.loads(path.read_text())
+    assert (path.name, record["revision_id"], record["matches"], record["matches_sha256"]) == (
+        summary["source_file"], 77, [], None)
+
+
+def test_places_the_page_does_not_mention_are_reported(out):
+    summary = run(Wikipedia(bracket(A, B)), out)
+    assert summary["listed"] == 1 and reasons(summary) == [("place_empty", [None, None])]
+    places, _ = read_places(bracket(A, B).replace("-Tennis3", "-Tennis3-Byes"), 2)
+    assert [place.bye for place in places if place.round_number == 1] == [False, True]
+
+
+def test_a_plain_name_in_the_finals_bracket_counts_as_advanced(out):
+    text = ("==Finals==\n" + bracket("Alpha Invented", "", names=("Final",), size=2)
+            + "==Section 1==\n" + bracket(A, B, names=("Semifinals",), size=2)
+            + "==Section 2==\n" + bracket(G, D, names=("Semifinals",), size=2))
+    summary = run(Wikipedia(text), out)
+    assert summary["listed"] == 1
+    assert reasons(summary) == [("already_has_result_or_score", ["A Invented", "B Invented"])]
 
 
 def test_a_player_shown_in_two_matches_is_left_out(out):
@@ -339,13 +379,14 @@ def test_the_policy_is_asked_first(out):
 def test_requests_are_few_polite_and_spaced(out):
     wiki = Wikipedia(UPCOMING)
     run(wiki, out)
-    first, second = wiki.queries
-    assert first["maxlag"] == second["maxlag"] == "5"
-    assert first["titles"] == TITLE and "content" in first["rvprop"]
-    assert second["titles"].split("|") == [
+    where, text, players = wiki.queries
+    assert {query["maxlag"] for query in wiki.queries} == {"5"}
+    assert where["titles"] == TITLE and "rvprop" not in where
+    assert "content" in text["rvprop"]
+    assert players["titles"].split("|") == [
         "Alpha Invented", "Beta Invented", "Delta Alias", "Gamma Invented"]
-    assert "rvprop" not in second  # no player article's text is read
-    assert wiki.waits == [command.PAUSE_SECONDS]
+    assert "rvprop" not in players  # no player article's text is read
+    assert wiki.waits == [command.PAUSE_SECONDS] * 2
 
 
 @pytest.mark.parametrize("answers, waits", [
@@ -380,10 +421,12 @@ def test_any_other_answer_stops_cleanly(out, answers, message, requests):
     assert len(wiki.queries) == requests and not list(out.parent.iterdir())
 
 
-def test_a_redirect_to_another_kind_of_page_is_refused(monkeypatch):
+def test_a_redirect_to_another_kind_of_page_is_refused_before_its_text_is_read(monkeypatch):
     monkeypatch.setitem(REDIRECTS, TITLE, "2026 Invented Open")
+    wiki = Wikipedia(UPCOMING)
     with pytest.raises(DrawListRefused, match="not a men's singles"):
-        read_draw_page(Api(Wikipedia(UPCOMING), lambda _: None, lambda: NOW), TITLE)
+        read_draw_page(Api(wiki, lambda _: None, lambda: NOW), TITLE)
+    assert [query["prop"] for query in wiki.queries] == ["info"]
 
 
 class Opened(io.BytesIO):
@@ -458,7 +501,7 @@ def test_the_command_prints_what_it_did(out, monkeypatch, capsys):
         printed = capsys.readouterr()
         assert json.loads(printed.out)["listed"] == (2 if code == 0 else 0)
         assert target.exists() == (code == 0)
-    assert "nothing was written" in printed.err
+    assert "only the source record" in printed.err
     assert main(arguments(out, soon)) == 1
     assert "new file" in capsys.readouterr().err
 

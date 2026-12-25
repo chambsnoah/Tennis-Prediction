@@ -260,14 +260,18 @@ uv run --locked --all-extras python -m web_interface.draw_list --draw "<name of 
   **first match of that round** starts, with its time zone. It is used for every
   match of the round. The page does not show start times, and the command never
   makes one up.
-- `left_out` in the answer names every place it did not list, and why. Common
+- `left_out` in the answer names every place it did not list, and why. Byes are
+  not matches, so they are only counted, in `byes`. Common
   reasons are a player not known yet, a qualifier not filled in, a player without
-  an article, or a match that already has a score. Wait and run it again with a
-  new `--out` name if a place is filled in later, but before the round starts.
+  an article, or a match that already has a score. If a place is filled in later,
+  but before the round starts, run it again with another file name. Change more
+  than the ending: `round1b.json` after `round1.json`, not `round1.txt`.
   You can log both files: a match already saved is left alone.
 - A second file, `<name>.source.json`, keeps the version of the page that was
-  read, when, and the players' names. Compare a few names with the published
-  draw before you run `log`: anyone can edit Wikipedia.
+  read, when, and what was left out. It is written even if no match could be
+  listed. Before you run `log`, compare the pairs in its `matches` with the
+  published draw. Look at `article`, the player the prediction will be for, not
+  only `shown_as`: anyone can edit Wikipedia, and a link can lead to someone else.
 - If it says Wikipedia is busy, wait and try again later. Do not run several
   copies at once. Keep both files private and outside the pool folder.
 

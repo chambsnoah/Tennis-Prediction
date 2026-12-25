@@ -27,8 +27,8 @@ contact. A busy answer is retried a few times after the wait it asks for;
 anything else stops the command, and nothing is written.
 
 Beside FILE, ``<name>.source.json`` records the revisions and read times, the
-players' names and what was left out. Neither file ever replaces another. Both
-are private: publication is withheld.
+players' articles and what was left out, also when no match could be listed.
+Neither file ever replaces another. Both are private: publication is withheld.
 """
 
 from __future__ import annotations
@@ -180,7 +180,7 @@ class Api:
     def query(self, **params: str) -> tuple[dict[str, Any], datetime]:
         """The ``query`` part of the answer, and when it was read."""
         url = LIVE_DRAWS_ENDPOINT + "?" + urllib.parse.urlencode({
-            "action": "query", "format": "json", "formatversion": "2", "redirects": "1",
+            "action": "query", "format": "json", "formatversion": "2",
             "maxlag": str(MAXLAG_SECONDS), **params})
         for attempt in range(MAX_ATTEMPTS):
             if self.requests:
@@ -244,15 +244,24 @@ class PlayerPage:
 
 def read_draw_page(api: Api, title: str) -> DrawPage:
     """The current revision of one men's singles main-draw article."""
-    found, read_at = api.query(titles=title, prop="revisions", rvslots="main",
-                               rvprop="ids|timestamp|content")
-    try:
+    def only(found: dict[str, Any]) -> dict[str, Any]:
         (page,) = found["pages"]
         if page.get("missing") or page.get("invalid"):
             raise DrawListRefused(f"Wikipedia has no article named {title!r}")
+        if page["ns"] != 0:
+            raise DrawListRefused(f"{title!r} is not an article")
+        _require_draw_title(str(page["title"]))
+        return dict(page)
+
+    try:
+        # A redirect may end at another kind of article, whose text may not be read.
+        target = only(api.query(titles=title, prop="info", redirects="1")[0])
+        found, read_at = api.query(pageids=str(int(target["pageid"])), prop="revisions",
+                                   rvslots="main", rvprop="ids|timestamp|content")
+        page = only(found)
         (revision,) = page["revisions"]
         content = revision["slots"]["main"]
-        if page["ns"] != 0 or content["contentmodel"] != "wikitext":
+        if content["contentmodel"] != "wikitext":
             raise DrawListRefused(f"{title!r} is not an article")
         draw = DrawPage(int(page["pageid"]), str(page["title"]), int(revision["revid"]),
                         str(revision["timestamp"]), read_at, str(content["content"]))
@@ -262,7 +271,6 @@ def read_draw_page(api: Api, title: str) -> DrawPage:
         if isinstance(error, DrawListRefused):
             raise
         raise DrawListRefused("Wikipedia's answer does not hold exactly one page") from None
-    _require_draw_title(draw.title)  # a redirect may end elsewhere
     return draw
 
 
@@ -273,7 +281,7 @@ def read_players(api: Api, links: Iterable[str]) -> dict[str, PlayerPage]:
     players: dict[str, PlayerPage] = {}
     for first in range(0, len(titles), TITLES_PER_REQUEST):
         batch = titles[first:first + TITLES_PER_REQUEST]
-        found, read_at = api.query(titles="|".join(batch), prop="info|templates",
+        found, read_at = api.query(titles="|".join(batch), prop="info|templates", redirects="1",
                                    tltemplates=_BIOGRAPHY_TEMPLATE, tllimit="max")
         try:
             normalized = {item["from"]: item["to"] for item in found.get("normalized", ())}
@@ -311,7 +319,7 @@ class Place:
     bye: bool
     unreadable: bool
     marked: bool
-    """A winner is bold or a score is filled in."""
+    """A winner is bold, a score is filled in or the next place in the bracket is taken."""
 
 
 @dataclass(frozen=True)
@@ -326,10 +334,17 @@ class LeftOut:
                 "players": list(self.players), "reason": self.reason}
 
 
-def _bracket_size(body: str) -> int:
-    """The players a ``16TeamBracket...`` template has room for, a power of two."""
-    found = re.match(r"\s*(\d{1,4})", body)
-    return 2 ** math.ceil(math.log2(max(int(found.group(1)), 2))) if found else 0
+def _placeholder(entrant: DrawEntrant) -> bool:
+    return bool(_PLACEHOLDER.fullmatch(_clean(_TAG.sub(" ", entrant.name))))
+
+
+def _bracket_size(body: str) -> tuple[int, bool]:
+    """The players a ``16TeamBracket...`` template has room for, a power of two, and
+    whether it is a ``-Byes`` form, which leaves out the places of first-round byes."""
+    name = body.split("|", 1)[0].strip().lower()
+    found = re.match(r"\d{1,3}(?!\d)", name)
+    size = 2 ** math.ceil(math.log2(max(int(found.group()), 2))) if found else 2
+    return size, "-byes" in name
 
 
 def read_places(text: str, rounds: int) -> tuple[list[Place], list[LeftOut]]:
@@ -339,19 +354,18 @@ def read_places(text: str, rounds: int) -> tuple[list[Place], list[LeftOut]]:
     brackets = []
     for number, (offset, body) in enumerate(_brackets(text)):
         if not any(start <= offset < end for start, end in qualifying):
-            brackets.append((number, _bracket_size(body), _bracket_params(body)))
+            brackets.append((number, *_bracket_size(body), _bracket_params(body)))
     places: list[Place] = []
     left_out: list[LeftOut] = []
     opening = 0
-    for number, size, (names, slots, unreadable, _) in brackets:
+    for number, size, byes_left_out, (names, slots, unreadable, _) in brackets:
         if unreadable:
             left_out.append(LeftOut(number, None, (), "bracket_unreadable"))
             continue
-        if not slots:
-            continue
-        depth = max(round_number for round_number, _ in slots)
+        depth = max((round_number for round_number, _ in slots), default=1)
+        levels = max(depth, int(math.log2(size)))
         implied = set()
-        for own in range(1, depth + 1):
+        for own in range(1, levels + 1):
             label = round_label(names.get(own))
             if label is not None:
                 implied.add((label[1] if label[0] == "start" else rounds - label[1]) - own)
@@ -363,18 +377,25 @@ def read_places(text: str, rounds: int) -> tuple[list[Place], list[LeftOut]]:
             continue
         if shift == 0:
             opening += size
-        for own, match in sorted({(own, (slot + 1) // 2) for own, slot in slots}):
+        # Also the pairs the page has no parameters for: they are empty, not absent.
+        pairs = {(own, match) for own in range(1, min(levels, rounds - shift) + 1)
+                 for match in range(1, size // 2 ** own + 1)}
+        for own, match in sorted(pairs | {(own, (slot + 1) // 2) for own, slot in slots}):
             cells = [slots.get((own, 2 * match - back), {}) for back in (1, 0)]
             teams = [cell.get("team", "") for cell in cells]
             sides = (_entrant(teams[0], None), _entrant(teams[1], None))
             byes = [_is_bye(team) for team in teams]
+            if byes_left_out and own == 1 and not any(cells):
+                byes = [True, True]
+            following = _entrant(slots.get((own + 1, match), {}).get("team", ""), None)
             places.append(Place(
                 number, own + shift, match, sides, any(byes),
                 any(side is None and not bye and _present(_FLAG.sub(" ", team))
                     for side, bye, team in zip(sides, byes, teams)),
                 any(_bold(team) for team in teams) or any(
                     _present(value) for cell in cells for name, value in cell.items()
-                    if name.startswith("score"))))
+                    if name.startswith("score"))
+                or (following is not None and not _placeholder(following))))
     if not places:
         raise DrawListRefused("the page has no draw that can be read yet")
     # Whole brackets that open the draw must hold exactly the typed draw size.
@@ -382,10 +403,6 @@ def read_places(text: str, rounds: int) -> tuple[list[Place], list[LeftOut]]:
         raise DrawListRefused(f"the page's draw has room for {opening} players, which does "
                               "not fit --places")
     return places, left_out
-
-
-def _placeholder(entrant: DrawEntrant) -> bool:
-    return bool(_PLACEHOLDER.fullmatch(_clean(_TAG.sub(" ", entrant.name))))
 
 
 def linked(places: Iterable[Place], round_number: int) -> set[str]:
@@ -398,7 +415,12 @@ def linked(places: Iterable[Place], round_number: int) -> set[str]:
 @dataclass(frozen=True)
 class Listed:
     names: tuple[str, str]
-    page_ids: tuple[int, int]
+    """As the draw shows them; the link decides who it is."""
+    pages: tuple[PlayerPage, PlayerPage]
+
+    @property
+    def page_ids(self) -> tuple[int, int]:
+        return self.pages[0].page_id, self.pages[1].page_id
 
 
 def list_round(places: list[Place], round_number: int, players: Mapping[str, PlayerPage]
@@ -425,8 +447,19 @@ def list_round(places: list[Place], round_number: int, players: Mapping[str, Pla
     def known(place: Place) -> list[str]:
         return [key(side) for side in place.sides if side is not None and not _placeholder(side)]
 
-    advanced = {name for place in places if place.round_number > round_number
-                for name in known(place)}
+    later = {name for place in places if place.round_number > round_number
+             for name in known(place)}
+
+    def advanced(place: Place) -> bool:
+        """Whether a player of this pair is shown in a later round, also by plain name."""
+        shown = set(known(place))
+        for side in place.sides:
+            if side is not None and not _placeholder(side):
+                found = page(side)
+                shown |= {f"name:{name.casefold()}"
+                          for name in (side.name, found.title if found else side.name)}
+        return bool(later & shown)
+
     current = [place for place in places if place.round_number == round_number]
     opponents: dict[str, set[str]] = defaultdict(set)
     played: set[frozenset[str]] = set()
@@ -435,7 +468,7 @@ def list_round(places: list[Place], round_number: int, players: Mapping[str, Pla
         if len(names) == 2:
             opponents[names[0]].add(names[1])
             opponents[names[1]].add(names[0])
-            if place.marked or advanced & set(names):
+            if place.marked or advanced(place):
                 played.add(frozenset(names))
     listed: dict[frozenset[str], Listed] = {}
     left_out = []
@@ -451,7 +484,7 @@ def list_round(places: list[Place], round_number: int, players: Mapping[str, Pla
             continue
         elif first is None or second is None:
             reason = "place_empty"
-        elif frozenset(names) in played or place.marked or advanced & set(names):
+        elif frozenset(names) in played or place.marked or advanced(place):
             reason = "already_has_result_or_score"
         else:
             reason = problem(first) or problem(second)
@@ -468,7 +501,7 @@ def list_round(places: list[Place], round_number: int, players: Mapping[str, Pla
         assert one is not None and two is not None
         # A "Finals" bracket may show a section's last round again.
         listed.setdefault(frozenset(names), Listed((first.name, second.name),
-                                                   (one.page_id, two.page_id)))
+                                                   (one, two)))
     return list(listed.values()), left_out, byes
 
 
@@ -554,31 +587,35 @@ def write_round(request: Request, out: Path, policy: Mapping[str, Any], *, send:
             item.reason for item in left_out).items())),
         "left_out": [item.to_dict() for item in left_out],
     }
-    if not listed:
-        return {**summary, "file": None, "source_file": None}
-    data = _pretty(request.document(draw.page_id, draw.title, [item.page_ids for item in listed]))
-    _require_loggable(data, clock())
+    data = None
+    if listed:
+        data = _pretty(request.document(
+            draw.page_id, draw.title, [item.page_ids for item in listed]))
+        _require_loggable(data, clock())
     record = _pretty({
-        "schema_version": 1, **summary, "matches_sha256": sha256(data),
+        "schema_version": 1, **summary, "matches_sha256": None if data is None else sha256(data),
         "policy_version": policy["policy_version"], "permission_reference": reference,
         "article": f"https://en.wikipedia.org/w/index.php?curid={draw.page_id}"
                    f"&oldid={draw.revision_id}",
         "creator": "Wikipedia contributors", "license": policy["source"]["license"],
         "license_url": policy["source"]["license_url"],
-        "matches": [{"players": [{"name": name, "page_id": page_id}
-                                 for name, page_id in zip(item.names, item.page_ids)]}
+        "matches": [{"players": [{"shown_as": name, "article": page.title, "page_id": page.page_id}
+                                 for name, page in zip(item.names, item.pages)]}
                     for item in listed],
         "player_pages": [{"link": link, "title": page.title, "page_id": page.page_id,
                           "revision_id": page.revision_id, "read_at": page.read_at.isoformat()}
                          for link, page in sorted(players.items())],
     })
     _publish(source_out, record)
-    try:
-        _publish(out, data)
-    except BaseException:
-        source_out.unlink()  # written above; it describes a file that does not exist
-        raise
-    return {**summary, "file": out.name, "source_file": source_out.name}
+    if data is not None:
+        try:
+            _publish(out, data)
+        except BaseException:
+            # Interrupted after the list was in place, the record still describes it.
+            if not (out.exists() and out.read_bytes() == data):
+                source_out.unlink()
+            raise
+    return {**summary, "file": out.name if listed else None, "source_file": source_out.name}
 
 
 REFUSALS = (DrawListRefused, LiveDrawsRefused, MonitoringRefused, PrivateOutputRefused,
@@ -607,7 +644,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     print(json.dumps(summary, indent=1, sort_keys=True, ensure_ascii=False))
     if summary["file"] is None:
-        print("no match of this round can be listed yet; nothing was written", file=sys.stderr)
+        print("no match of this round can be listed; only the source record was written", file=sys.stderr)
         return 1
     return 0
 
