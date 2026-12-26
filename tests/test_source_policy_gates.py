@@ -15,12 +15,14 @@ import pytest
 
 from tennis_api.source_policy import (
     RESTRICTED_ACTIONS,
+    LiveDrawsRefused,
     MonitoringDumpRefused,
     declared_actions_exceed_evidence,
     evaluate_gates,
     license_grant_reference,
     load_policy,
     monitoring_policy,
+    require_live_draws,
 )
 
 POLICY_PATH = (
@@ -606,3 +608,33 @@ def test_monitoring_never_unlocks_publication_or_an_unverified_source(committed)
     del wider["monitoring_results"]
     with pytest.raises(MonitoringDumpRefused, match="admits no dumps"):
         monitoring_policy(wider, "enwiki-20270101", SEEN)
+
+
+# --- live draw pages, for listing matches only ---------------------------------------------------
+
+
+def test_live_draw_pages_are_admitted_without_changing_any_gate(committed):
+    assert require_live_draws(committed, SEEN).endswith("#live-draw-pages-2026-12-25")
+    without = {key: value for key, value in committed.items() if key != "monitoring_draws"}
+    assert evaluate_gates(without, SEEN) == evaluate_gates(committed, SEEN)
+    with pytest.raises(LiveDrawsRefused):
+        require_live_draws(without, SEEN)
+
+
+@pytest.mark.parametrize("field, value", [
+    ("purpose", "results"), ("endpoint", "https://en.wikipedia.org/wiki/"),
+    ("decided_by", "maintainer"), ("decided_on", "2027-02-01"), ("source_id", "another"),
+    ("license", "CC-BY-NC-SA-4.0"), ("actions", []), ("actions", None), ("review_reference", ""),
+])
+def test_the_live_draws_decision_must_be_complete(committed, field, value):
+    committed = copy.deepcopy(committed)
+    committed["monitoring_draws"][field] = value
+    with pytest.raises(LiveDrawsRefused):
+        require_live_draws(committed, SEEN)
+
+
+def test_live_draws_need_verified_terms(committed):
+    committed = copy.deepcopy(committed)
+    committed["source"]["terms_verified"] = False
+    with pytest.raises(LiveDrawsRefused, match="terms_not_verified"):
+        require_live_draws(committed, SEEN)

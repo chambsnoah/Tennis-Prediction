@@ -26,7 +26,7 @@ def deferred(policy):
 
 def test_owner_decision_selects_wikipedia_and_defers_sackmann(policy):
     assert policy["schema_version"] == 3
-    assert policy["policy_version"] == "2026-12-25.1"
+    assert policy["policy_version"] == "2026-12-25.2"
     assert policy["reviewed_on"] == "2026-12-10"
     decision = policy["decision"]
     assert decision["decided_by"] == "project_owner"
@@ -238,13 +238,15 @@ def test_policy_versions_are_recorded_in_order(policy):
     assert versions == [
         "2026-10-07.1", "2026-10-20.1", "2026-11-27.1", "2026-12-10.1", "2026-12-10.2",
         "2026-12-11.1", "2026-12-14.1", "2026-12-15.1", "2026-12-25.1",
+        "2026-12-25.2",
     ]
     assert versions == sorted(versions) and len(set(versions)) == len(versions)
     assert versions[-1] == policy["policy_version"]
-    assert history[-1]["issue"] == 97
-    assert history[-1]["change"] == "newer_monthly_dumps_admitted_for_monitoring_results_only"
+    assert history[-1]["issue"] == 115
+    assert history[-1]["change"] == (
+        "live_draw_pages_admitted_for_listing_matches_before_play_only")
     assert policy["issues"] == sorted({entry["issue"] for entry in history}) == [
-        9, 10, 49, 62, 77, 97]
+        9, 10, 49, 62, 77, 97, 115]
 
 
 def test_newer_dumps_are_for_monitoring_only_and_unpublished(policy):
@@ -260,6 +262,23 @@ def test_newer_dumps_are_for_monitoring_only_and_unpublished(policy):
     anchor = record["review_reference"].rpartition("#")[2]
     assert anchor == "monitoring-results-2026-12-25"
     assert "## Monitoring Results 2026-12-25" in MARKDOWN_PATH.read_text(encoding="utf-8")
+
+
+def test_live_draw_pages_only_list_matches_and_stay_unpublished(policy):
+    record = policy["monitoring_draws"]
+    assert record["decided_by"] == "project_owner"
+    assert record["source_id"] == policy["source"]["id"]
+    assert record["license"] == policy["source"]["license"]
+    assert record["page_text_read"] == "mens_singles_main_draw_articles_only"
+    assert record["actions"] == ["automated_ingestion", "paid_prize_pool_use"]
+    assert record["withheld_actions"] == ["publication"]
+    assert set(record["excluded_uses"]) == {
+        "match_results", "model_training", "model_tuning", "model_selection",
+        "holdout_evaluation"}
+    assert record["client_rules"]["email_address_sent"] is False
+    anchor = record["review_reference"].rpartition("#")[2]
+    assert anchor == "live-draw-pages-2026-12-25"
+    assert "## Live Draw Pages 2026-12-25" in MARKDOWN_PATH.read_text(encoding="utf-8")
 
 
 def test_event_records_are_available_the_day_before_and_results_after(policy):
