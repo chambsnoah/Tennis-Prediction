@@ -292,13 +292,21 @@ def test_an_empty_overview_beside_the_sections_is_ignored_and_a_filled_one_refus
     assert (summary["listed"], summary["left_out"]) == (2, [])
 
 
-def test_more_matches_than_the_round_has_are_refused(out):
-    players = {f"Player {number}": 100 + number for number in range(6)}
-    teams = [f"[[{name}]]" for name in players]
-    # Three different pairs in round 1 of a two-match round: the extra slots are numbered 5 and 6.
-    text = bracket(*teams)
-    with pytest.raises(DrawListRefused, match="more matches"):
-        run(Wikipedia(text, players), out)
+def test_players_outside_the_places_of_their_bracket_are_refused(out):
+    # One readable pair, in places 5 and 6 of a bracket for four.
+    text = bracket("", "", "", "", A, B)
+    with pytest.raises(DrawListRefused, match="outside its own places"):
+        run(Wikipedia(text), out)
+    assert not list(out.parent.iterdir())
+
+
+@pytest.mark.parametrize("finals", [
+    bracket(A, B, G, D, names=("Final",)),
+    bracket(A, B, names=("Final",), size=2) + bracket(G, D, names=("Final",), size=2),
+])
+def test_more_players_than_a_later_round_has_are_refused(out, finals):
+    with pytest.raises(DrawListRefused, match="room for 4 players in round 2"):
+        run(Wikipedia(finals), out, changed(round_number=2))
     assert not list(out.parent.iterdir())
 
 
@@ -356,6 +364,20 @@ def test_a_wrong_draw_size_is_refused(out, places):
     with pytest.raises(DrawListRefused):
         run(Wikipedia(text), out, changed(places=places))
     assert not out.exists()
+
+
+def test_a_draw_named_from_its_end_does_not_fit_a_larger_size(out):
+    # "Semifinals" and "Final" can be placed in a draw of any size.
+    with pytest.raises(DrawListRefused, match="room for 0 players in round 1"):
+        run(Wikipedia(UPCOMING), out, changed(places=8, round_number=2))
+    assert not out.exists()
+
+
+def test_the_season_finals_open_with_their_semifinals(out):
+    finals = changed(level="ATP Finals", places=8, round_number=2)
+    assert run(Wikipedia(UPCOMING), out, finals)["listed"] == 2
+    with pytest.raises(DrawListRefused, match="room for 0 players in round 2"):
+        run(Wikipedia(bracket(A, B, names=("Final",), size=2)), out.with_name("other.json"), finals)
 
 
 def test_a_page_without_a_draw_is_refused(out):

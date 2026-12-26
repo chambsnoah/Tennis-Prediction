@@ -351,8 +351,11 @@ def _bracket_size(body: str) -> tuple[int, bool]:
     return size, "-byes" in name
 
 
-def read_places(text: str, rounds: int) -> tuple[list[Place], list[LeftOut]]:
-    """Every pair of places of the main draw, and the brackets left out whole."""
+def read_places(text: str, rounds: int, opens_in: int = 1
+                ) -> tuple[list[Place], list[LeftOut]]:
+    """Every pair of places of the main draw, and the brackets left out whole.
+
+    ``opens_in`` is the round the brackets start in: later than 1 after a group stage."""
     text = _COMMENT.sub("", text)
     qualifying = _qualifying_ranges(text)
     brackets = []
@@ -362,6 +365,8 @@ def read_places(text: str, rounds: int) -> tuple[list[Place], list[LeftOut]]:
     places: list[Place] = []
     left_out: list[LeftOut] = []
     opening: dict[int, int] = {}
+    room: Counter[int] = Counter()
+    """Players the brackets that start in each round have room for, by rounds before it."""
     for number, size, byes_left_out, (names, slots, unreadable, _) in brackets:
         if unreadable:
             left_out.append(LeftOut(number, None, (), "bracket_unreadable"))
@@ -379,6 +384,9 @@ def read_places(text: str, rounds: int) -> tuple[list[Place], list[LeftOut]]:
         if shift < 0 or depth + shift > rounds:
             left_out.append(LeftOut(number, None, (), "bracket_round_names_unclear"))
             continue
+        if any(slot > size // 2 ** (own - 1) for own, slot in slots):
+            raise DrawListRefused("a bracket of the page shows players outside its own places")
+        room[shift] += size
         if shift == 0:
             opening[number] = size
         # Also the pairs the page has no parameters for: they are empty, not absent.
@@ -403,19 +411,27 @@ def read_places(text: str, rounds: int) -> tuple[list[Place], list[LeftOut]]:
                 own == 1, own == levels))
     if not places:
         raise DrawListRefused("the page has no draw that can be read yet")
-    # Whole brackets that open the draw must hold exactly the typed draw size.
     full = 2 ** rounds
     # An empty overview of the whole draw beside its sections says nothing: ignore it.
     # A filled one is refused below, since the two could disagree.
-    used = {place.bracket for place in places if any(place.sides) or place.marked or place.unreadable}
-    for number, size in list(opening.items()):
-        if size == full and number not in used and sum(opening.values()) == 2 * full:
-            del opening[number]
-            places = [place for place in places if place.bracket != number]
-    room = sum(opening.values())
-    if room > full or (opening and not left_out and room != full):
-        raise DrawListRefused(f"the page's draw has room for {room} players, which does "
-                              "not fit --places")
+    if room[0] == 2 * full:
+        used = {place.bracket for place in places
+                if any(place.sides) or place.marked or place.unreadable}
+        empty = next((number for number, size in opening.items()
+                      if size == full and number not in used), None)
+        if empty is not None:
+            room[0] -= full
+            places = [place for place in places if place.bracket != empty]
+    # Brackets that start in a round cannot hold more players than are left in it.
+    for shift, players in sorted(room.items()):
+        if players > full // 2 ** shift:
+            raise DrawListRefused(f"the page's draw has room for {players} players in round "
+                                  f"{shift + 1}, which does not fit --places")
+    # Unless a bracket was left out, those that open the draw hold exactly the typed size.
+    opening_room = room[opens_in - 1]
+    if not left_out and opening_room != full // 2 ** (opens_in - 1):
+        raise DrawListRefused(f"the page's draw has room for {opening_room} players in round "
+                              f"{opens_in}, which does not fit --places")
     return places, left_out
 
 
@@ -602,7 +618,9 @@ def write_round(request: Request, out: Path, policy: Mapping[str, Any], *, send:
     api = Api(send, sleep, clock)
     draw = read_draw_page(api, title)
     rounds = math.ceil(math.log2(request.places))
-    places, unplaced = read_places(draw.text, rounds)
+    # The season finals have groups before their semifinals, as `monitoring_run` also knows.
+    opens_in = max(rounds - 1, 1) if "finals" in request.level.lower() else 1
+    places, unplaced = read_places(draw.text, rounds, opens_in)
     players = read_players(api, linked(places, request.round_number))
     listed, left_out, byes = list_round(places, request.round_number, players)
     left_out = unplaced + left_out
