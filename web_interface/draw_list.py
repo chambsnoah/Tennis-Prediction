@@ -361,7 +361,7 @@ def read_places(text: str, rounds: int) -> tuple[list[Place], list[LeftOut]]:
             brackets.append((number, *_bracket_size(body), _bracket_params(body)))
     places: list[Place] = []
     left_out: list[LeftOut] = []
-    opening: list[int] = []
+    opening: dict[int, int] = {}
     for number, size, byes_left_out, (names, slots, unreadable, _) in brackets:
         if unreadable:
             left_out.append(LeftOut(number, None, (), "bracket_unreadable"))
@@ -380,7 +380,7 @@ def read_places(text: str, rounds: int) -> tuple[list[Place], list[LeftOut]]:
             left_out.append(LeftOut(number, None, (), "bracket_round_names_unclear"))
             continue
         if shift == 0:
-            opening.append(size)
+            opening[number] = size
         # Also the pairs the page has no parameters for: they are empty, not absent.
         pairs = {(own, match) for own in range(1, min(levels, rounds - shift) + 1)
                  for match in range(1, size // 2 ** own + 1)}
@@ -404,9 +404,15 @@ def read_places(text: str, rounds: int) -> tuple[list[Place], list[LeftOut]]:
     if not places:
         raise DrawListRefused("the page has no draw that can be read yet")
     # Whole brackets that open the draw must hold exactly the typed draw size.
-    full, room = 2 ** rounds, sum(opening)
-    if room == 2 * full and full in opening and len(opening) > 2:
-        room = full  # one bracket shows the whole draw and the sections show it again
+    full = 2 ** rounds
+    # An empty overview of the whole draw beside its sections says nothing: ignore it.
+    # A filled one is refused below, since the two could disagree.
+    used = {place.bracket for place in places if any(place.sides) or place.marked or place.unreadable}
+    for number, size in list(opening.items()):
+        if size == full and number not in used and sum(opening.values()) == 2 * full:
+            del opening[number]
+            places = [place for place in places if place.bracket != number]
+    room = sum(opening.values())
     if room > full or (opening and not left_out and room != full):
         raise DrawListRefused(f"the page's draw has room for {room} players, which does "
                               "not fit --places")
@@ -478,6 +484,8 @@ def list_round(places: list[Place], round_number: int, players: Mapping[str, Pla
     unclear = {place.bracket for place in places
                if place.opens and place.round_number == round_number + 1
                and any(name.startswith("name:") and name not in everyone for name in known(place))}
+    uncertain = {frozenset(known(place)) for place in current
+                 if place.closes and unclear - {place.bracket}}
     opponents: dict[str, set[str]] = defaultdict(set)
     played: set[frozenset[str]] = set()
     for place in current:
@@ -509,7 +517,7 @@ def list_round(places: list[Place], round_number: int, players: Mapping[str, Pla
                 reason = "same_player_twice"
             if reason is None and any(len(opponents[name]) > 1 for name in names):
                 reason = "player_in_two_matches"
-            if reason is None and place.closes and unclear - {place.bracket}:
+            if reason is None and frozenset(names) in uncertain:
                 reason = "next_round_name_unclear"
         if reason is not None:
             left_out.append(LeftOut(place.bracket, place.match_number, tuple(
@@ -598,6 +606,9 @@ def write_round(request: Request, out: Path, policy: Mapping[str, Any], *, send:
     players = read_players(api, linked(places, request.round_number))
     listed, left_out, byes = list_round(places, request.round_number, players)
     left_out = unplaced + left_out
+    # The final round may also hold a third-place match.
+    if len(listed) > max(2 ** (rounds - request.round_number), 2):
+        raise DrawListRefused("the page shows more matches in this round than the draw has")
     summary: dict[str, Any] = {
         "draw": draw.title, "page_id": draw.page_id, "revision_id": draw.revision_id,
         "revised_at": draw.revised_at, "read_at": draw.read_at.isoformat(),

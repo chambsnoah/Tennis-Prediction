@@ -283,11 +283,23 @@ def test_a_finals_name_that_fits_nobody_holds_back_every_possible_match(out, nam
         {} if listed else {"next_round_name_unclear": 2})
 
 
-@pytest.mark.parametrize("overview", [("", "", "", ""), (A, B, G, D)])
-def test_an_overview_that_repeats_the_sections_is_not_a_larger_draw(out, overview):
-    text = (bracket(*overview) + "==Section 1==\n" + bracket(A, B, names=("Semifinals",), size=2)
-            + "==Section 2==\n" + bracket(G, D, names=("Semifinals",), size=2))
-    assert run(Wikipedia(text), out)["listed"] == 2
+def test_an_empty_overview_beside_the_sections_is_ignored_and_a_filled_one_refused(out):
+    sections = ("==Section 1==\n" + bracket(A, B, names=("Semifinals",), size=2)
+                + "==Section 2==\n" + bracket(G, D, names=("Semifinals",), size=2))
+    with pytest.raises(DrawListRefused, match="room for 8 players"):
+        run(Wikipedia(bracket(A, B, G, D) + sections), out)
+    summary = run(Wikipedia(bracket("", "", "", "") + sections), out)
+    assert (summary["listed"], summary["left_out"]) == (2, [])
+
+
+def test_more_matches_than_the_round_has_are_refused(out):
+    players = {f"Player {number}": 100 + number for number in range(6)}
+    teams = [f"[[{name}]]" for name in players]
+    # Three different pairs in round 1 of a two-match round: the extra slots are numbered 5 and 6.
+    text = bracket(*teams)
+    with pytest.raises(DrawListRefused, match="more matches"):
+        run(Wikipedia(text, players), out)
+    assert not list(out.parent.iterdir())
 
 
 def test_a_player_shown_in_two_matches_is_left_out(out):
