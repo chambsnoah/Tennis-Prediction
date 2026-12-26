@@ -271,6 +271,25 @@ def test_a_plain_name_in_the_finals_bracket_counts_as_advanced(out):
     assert reasons(summary) == [("already_has_result_or_score", ["A Invented", "B Invented"])]
 
 
+@pytest.mark.parametrize("name, listed", [
+    ("A. I.", 0), ("[[Nobody Invented|N Invented]]", 0), ("Qualifier", 2), ("", 2)])
+def test_a_finals_name_that_fits_nobody_holds_back_every_possible_match(out, name, listed):
+    text = ("==Finals==\n" + bracket(name, "", names=("Final",), size=2)
+            + "==Section 1==\n" + bracket(A, B, names=("Semifinals",), size=2)
+            + "==Section 2==\n" + bracket(G, D, names=("Semifinals",), size=2))
+    summary = run(Wikipedia(text), out)
+    assert summary["listed"] == listed
+    assert summary["left_out_by_reason"] == (
+        {} if listed else {"next_round_name_unclear": 2})
+
+
+@pytest.mark.parametrize("overview", [("", "", "", ""), (A, B, G, D)])
+def test_an_overview_that_repeats_the_sections_is_not_a_larger_draw(out, overview):
+    text = (bracket(*overview) + "==Section 1==\n" + bracket(A, B, names=("Semifinals",), size=2)
+            + "==Section 2==\n" + bracket(G, D, names=("Semifinals",), size=2))
+    assert run(Wikipedia(text), out)["listed"] == 2
+
+
 def test_a_player_shown_in_two_matches_is_left_out(out):
     summary = run(Wikipedia(bracket(A, B, A, D)), out)
     assert summary["left_out_by_reason"] == {"player_in_two_matches": 2} and not out.exists()

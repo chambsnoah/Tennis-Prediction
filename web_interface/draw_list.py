@@ -320,6 +320,10 @@ class Place:
     unreadable: bool
     marked: bool
     """A winner is bold, a score is filled in or the next place in the bracket is taken."""
+    opens: bool
+    """In its bracket's first round: who comes here is decided in another bracket."""
+    closes: bool
+    """In its bracket's last round: the winner goes to another bracket."""
 
 
 @dataclass(frozen=True)
@@ -357,7 +361,7 @@ def read_places(text: str, rounds: int) -> tuple[list[Place], list[LeftOut]]:
             brackets.append((number, *_bracket_size(body), _bracket_params(body)))
     places: list[Place] = []
     left_out: list[LeftOut] = []
-    opening = 0
+    opening: list[int] = []
     for number, size, byes_left_out, (names, slots, unreadable, _) in brackets:
         if unreadable:
             left_out.append(LeftOut(number, None, (), "bracket_unreadable"))
@@ -376,7 +380,7 @@ def read_places(text: str, rounds: int) -> tuple[list[Place], list[LeftOut]]:
             left_out.append(LeftOut(number, None, (), "bracket_round_names_unclear"))
             continue
         if shift == 0:
-            opening += size
+            opening.append(size)
         # Also the pairs the page has no parameters for: they are empty, not absent.
         pairs = {(own, match) for own in range(1, min(levels, rounds - shift) + 1)
                  for match in range(1, size // 2 ** own + 1)}
@@ -395,12 +399,16 @@ def read_places(text: str, rounds: int) -> tuple[list[Place], list[LeftOut]]:
                 any(_bold(team) for team in teams) or any(
                     _present(value) for cell in cells for name, value in cell.items()
                     if name.startswith("score"))
-                or (following is not None and not _placeholder(following))))
+                or (following is not None and not _placeholder(following)),
+                own == 1, own == levels))
     if not places:
         raise DrawListRefused("the page has no draw that can be read yet")
     # Whole brackets that open the draw must hold exactly the typed draw size.
-    if opening > 2 ** rounds or (opening and not left_out and opening != 2 ** rounds):
-        raise DrawListRefused(f"the page's draw has room for {opening} players, which does "
+    full, room = 2 ** rounds, sum(opening)
+    if room == 2 * full and full in opening and len(opening) > 2:
+        room = full  # one bracket shows the whole draw and the sections show it again
+    if room > full or (opening and not left_out and room != full):
+        raise DrawListRefused(f"the page's draw has room for {room} players, which does "
                               "not fit --places")
     return places, left_out
 
@@ -450,17 +458,26 @@ def list_round(places: list[Place], round_number: int, players: Mapping[str, Pla
     later = {name for place in places if place.round_number > round_number
              for name in known(place)}
 
-    def advanced(place: Place) -> bool:
-        """Whether a player of this pair is shown in a later round, also by plain name."""
+    def shown_as(place: Place) -> set[str]:
+        """The pair's players by ID, by article and as shown."""
         shown = set(known(place))
         for side in place.sides:
             if side is not None and not _placeholder(side):
                 found = page(side)
                 shown |= {f"name:{name.casefold()}"
                           for name in (side.name, found.title if found else side.name)}
-        return bool(later & shown)
+        return shown
+
+    def advanced(place: Place) -> bool:
+        """Whether a player of this pair is shown in a later round, also by plain name."""
+        return bool(later & shown_as(place))
 
     current = [place for place in places if place.round_number == round_number]
+    everyone = {name for place in current for name in shown_as(place)}
+    # A next-round name that fits nobody: any bracket's last match may have been decided.
+    unclear = {place.bracket for place in places
+               if place.opens and place.round_number == round_number + 1
+               and any(name.startswith("name:") and name not in everyone for name in known(place))}
     opponents: dict[str, set[str]] = defaultdict(set)
     played: set[frozenset[str]] = set()
     for place in current:
@@ -492,6 +509,8 @@ def list_round(places: list[Place], round_number: int, players: Mapping[str, Pla
                 reason = "same_player_twice"
             if reason is None and any(len(opponents[name]) > 1 for name in names):
                 reason = "player_in_two_matches"
+            if reason is None and place.closes and unclear - {place.bracket}:
+                reason = "next_round_name_unclear"
         if reason is not None:
             left_out.append(LeftOut(place.bracket, place.match_number, tuple(
                 None if side is None else side.name for side in place.sides), reason))
