@@ -325,6 +325,7 @@ class Place:
     """In its bracket's first round: who comes here is decided in another bracket."""
     closes: bool
     """In its bracket's last round: the winner goes to another bracket."""
+    third_place: bool
 
 
 @dataclass(frozen=True)
@@ -386,10 +387,11 @@ def read_places(text: str, rounds: int, opens_in: int = 1
             left_out.append(LeftOut(number, None, (), "bracket_round_names_unclear"))
             continue
         # The parser puts a third-place match beside the final, in places 3 and 4.
-        beside = {(depth, 3), (depth, 4)} if third else set()
+        beside = {(depth, 3), (depth, 4)} if third and depth + shift == rounds else set()
         if any(slot > size // 2 ** (own - 1) for own, slot in slots.keys() - beside):
             raise DrawListRefused("a bracket of the page shows players outside its own places")
-        if not (size == 2 and shift == rounds - 1 and _THIRD_PLACE.search(names.get(1, ""))):
+        alone = size == 2 and shift == rounds - 1 and bool(_THIRD_PLACE.search(names.get(1, "")))
+        if not alone:
             room[shift] += size
         if shift == 0:
             opening[number] = size
@@ -412,7 +414,7 @@ def read_places(text: str, rounds: int, opens_in: int = 1
                     _present(value) for cell in cells for name, value in cell.items()
                     if name.startswith("score"))
                 or (following is not None and not _placeholder(following)),
-                own == 1, own == levels))
+                own == 1, own == levels, alone or (own, 2 * match) in beside))
     if not places:
         raise DrawListRefused("the page has no draw that can be read yet")
     full = 2 ** rounds
@@ -426,6 +428,8 @@ def read_places(text: str, rounds: int, opens_in: int = 1
         if empty is not None:
             room[0] -= full
             places = [place for place in places if place.bracket != empty]
+    if sum(place.third_place for place in places) > 1:
+        raise DrawListRefused("the page shows more than one third-place match")
     # Brackets that start in a round cannot hold more players than are left in it.
     for shift, players in sorted(room.items()):
         if players > full // 2 ** shift:
@@ -628,11 +632,15 @@ def write_round(request: Request, out: Path, policy: Mapping[str, Any], *, send:
     players = read_players(api, linked(places, request.round_number))
     listed, left_out, byes = list_round(places, request.round_number, players)
     left_out = unplaced + left_out
-    if request.round_number == 1 and rounds > 1:
-        most = request.places - 2 ** (rounds - 1)  # the others have a bye
-    else:
-        most = max(2 ** (rounds - request.round_number), 2)  # or a final and a third-place match
-    if len(listed) > most:
+    shown, most = len(listed), 2 ** (rounds - request.round_number)
+    if request.round_number == rounds:
+        most += any(place.third_place for place in places)
+    elif request.round_number == 1:
+        # Every pair counts, also one already played. The other players have a bye.
+        shown = sum(place.round_number == 1 and not place.bye and None not in place.sides
+                    for place in places)
+        most = request.places - 2 ** (rounds - 1)
+    if shown > most:
         raise DrawListRefused("the page shows more matches in this round than the draw has")
     summary: dict[str, Any] = {
         "draw": draw.title, "page_id": draw.page_id, "revision_id": draw.revision_id,

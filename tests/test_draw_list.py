@@ -333,9 +333,31 @@ def test_two_finals_are_refused_even_beside_a_third_place_match(out):
         run(Wikipedia(text), out, changed(round_number=2))
 
 
+INSIDE = f"| 3rd-team1={A}\n| 3rd-team2={G}\n"
+
+
+@pytest.mark.parametrize("text, message", [
+    (bracket("", "", "", "") + BRONZE + bracket(A, G, names=("Third place",), size=2),
+     "more than one third-place"),
+    (bracket("", "", "", "", extra="| RD2-team01=\n| RD2-team02=\n" + INSIDE) + BRONZE,
+     "more than one third-place"),
+    # A whole draw and a separate final that name different finalists.
+    (bracket("", "", "", "", extra=f"| RD2-team01={A}\n| RD2-team02={G}\n")
+     + bracket(B, D, names=("Final",), size=2), "more matches"),
+    # A third-place match belongs beside the final only.
+    (bracket(A, B, names=("Semifinals",), size=2, extra=INSIDE)
+     + bracket(G, D, names=("Semifinals",), size=2), "outside its own places"),
+])
+def test_a_final_stage_with_an_extra_match_is_refused(out, text, message):
+    with pytest.raises(DrawListRefused, match=message):
+        run(Wikipedia(text), out, changed(round_number=2))
+    assert not list(out.parent.iterdir())
+
+
 def test_the_first_round_leaves_room_for_the_byes_of_the_typed_size(out):
-    with pytest.raises(DrawListRefused, match="more matches"):
-        run(Wikipedia(UPCOMING), out, changed(places=3))
+    for first in (B, "Qualifier", f"{B}\n| RD1-score01-1=6"):  # also unknown or already played
+        with pytest.raises(DrawListRefused, match="more matches"):
+            run(Wikipedia(bracket(A, first, G, D)), out, changed(places=3))
     assert not list(out.parent.iterdir())
     summary = run(Wikipedia(bracket(A, "Bye", G, D)), out, changed(places=3))
     assert (summary["listed"], summary["byes"]) == (1, 1)
