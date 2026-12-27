@@ -97,6 +97,7 @@ TITLES_PER_REQUEST = 50
 _BIOGRAPHY_TEMPLATE = "Template:Infobox tennis biography"
 _BUSY_CODES = frozenset({"maxlag", "ratelimited"})
 _NOT_A_TITLE = re.compile(r"[<>\[\]{}|\x00-\x1f\x7f]")
+_THIRD_PLACE = re.compile(r"bronze|third.place", re.IGNORECASE)
 _FLAG = re.compile(r"\{\{\s*flag[^{}]*\}\}", re.IGNORECASE)  # an empty place often keeps one
 _PLACEHOLDER = re.compile(
     r"(?:qualifiers?|lucky losers?|alternates?|special exempts?|winner of|loser of|to be)\b.*"
@@ -367,7 +368,7 @@ def read_places(text: str, rounds: int, opens_in: int = 1
     opening: dict[int, int] = {}
     room: Counter[int] = Counter()
     """Players the brackets that start in each round have room for, by rounds before it."""
-    for number, size, byes_left_out, (names, slots, unreadable, _) in brackets:
+    for number, size, byes_left_out, (names, slots, unreadable, third) in brackets:
         if unreadable:
             left_out.append(LeftOut(number, None, (), "bracket_unreadable"))
             continue
@@ -384,9 +385,12 @@ def read_places(text: str, rounds: int, opens_in: int = 1
         if shift < 0 or depth + shift > rounds:
             left_out.append(LeftOut(number, None, (), "bracket_round_names_unclear"))
             continue
-        if any(slot > size // 2 ** (own - 1) for own, slot in slots):
+        # The parser puts a third-place match beside the final, in places 3 and 4.
+        beside = {(depth, 3), (depth, 4)} if third else set()
+        if any(slot > size // 2 ** (own - 1) for own, slot in slots.keys() - beside):
             raise DrawListRefused("a bracket of the page shows players outside its own places")
-        room[shift] += size
+        if not (size == 2 and shift == rounds - 1 and _THIRD_PLACE.search(names.get(1, ""))):
+            room[shift] += size
         if shift == 0:
             opening[number] = size
         # Also the pairs the page has no parameters for: they are empty, not absent.
@@ -624,8 +628,11 @@ def write_round(request: Request, out: Path, policy: Mapping[str, Any], *, send:
     players = read_players(api, linked(places, request.round_number))
     listed, left_out, byes = list_round(places, request.round_number, players)
     left_out = unplaced + left_out
-    # The final round may also hold a third-place match.
-    if len(listed) > max(2 ** (rounds - request.round_number), 2):
+    if request.round_number == 1 and rounds > 1:
+        most = request.places - 2 ** (rounds - 1)  # the others have a bye
+    else:
+        most = max(2 ** (rounds - request.round_number), 2)  # or a final and a third-place match
+    if len(listed) > most:
         raise DrawListRefused("the page shows more matches in this round than the draw has")
     summary: dict[str, Any] = {
         "draw": draw.title, "page_id": draw.page_id, "revision_id": draw.revision_id,

@@ -310,6 +310,37 @@ def test_more_players_than_a_later_round_has_are_refused(out, finals):
     assert not list(out.parent.iterdir())
 
 
+BRONZE = bracket(B, D, names=("Bronze medal match",), size=2)
+
+
+@pytest.mark.parametrize("text", [
+    bracket(A, B, G, D, extra=f"| RD2-team01={A}\n| RD2-team02={G}\n"
+                              f"| 3rd=Bronze medal match\n| 3rd-team1={B}\n| 3rd-team2={D}"),
+    bracket(A, B, G, D, names=("Semifinals",))
+    + bracket(A, G, names=("Final",), size=2) + BRONZE,
+])
+def test_a_third_place_match_is_listed_beside_the_final(out, text):
+    summary = run(Wikipedia(text), out, changed(round_number=2))
+    ((_, fixtures),) = read_matches(out, NOW)
+    assert {f.players for f in fixtures} == {("enwiki:10", "enwiki:12"), ("enwiki:11", "enwiki:13")}
+    assert summary["listed"] == 2
+
+
+def test_two_finals_are_refused_even_beside_a_third_place_match(out):
+    text = (bracket(A, B, G, D, names=("Semifinals",)) + BRONZE
+            + 2 * bracket(A, G, names=("Final",), size=2))
+    with pytest.raises(DrawListRefused, match="room for 4 players in round 2"):
+        run(Wikipedia(text), out, changed(round_number=2))
+
+
+def test_the_first_round_leaves_room_for_the_byes_of_the_typed_size(out):
+    with pytest.raises(DrawListRefused, match="more matches"):
+        run(Wikipedia(UPCOMING), out, changed(places=3))
+    assert not list(out.parent.iterdir())
+    summary = run(Wikipedia(bracket(A, "Bye", G, D)), out, changed(places=3))
+    assert (summary["listed"], summary["byes"]) == (1, 1)
+
+
 def test_a_player_shown_in_two_matches_is_left_out(out):
     summary = run(Wikipedia(bracket(A, B, A, D)), out)
     assert summary["left_out_by_reason"] == {"player_in_two_matches": 2} and not out.exists()
