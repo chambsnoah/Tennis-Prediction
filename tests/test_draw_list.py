@@ -344,6 +344,13 @@ INSIDE = f"| 3rd-team1={A}\n| 3rd-team2={G}\n"
     # A whole draw and a separate final that name different finalists.
     (bracket("", "", "", "", extra=f"| RD2-team01={A}\n| RD2-team02={G}\n")
      + bracket(B, D, names=("Final",), size=2), "more matches"),
+    # The same beside a third-place match that is empty or already played.
+    (bracket("", "", "", "", extra=f"| RD2-team01={A}\n| RD2-team02={G}\n")
+     + bracket(B, D, names=("Final",), size=2) + bracket("", "", names=("Third place",), size=2),
+     "more matches"),
+    (bracket("", "", "", "", extra=f"| RD2-team01={A}\n| RD2-team02={G}\n")
+     + bracket(B, D, names=("Final",), size=2)
+     + bracket(f"'''{A}'''", B, names=("Third place",), size=2), "more matches"),
     # A third-place match belongs beside the final only.
     (bracket(A, B, names=("Semifinals",), size=2, extra=INSIDE)
      + bracket(G, D, names=("Semifinals",), size=2), "outside its own places"),
@@ -361,6 +368,16 @@ def test_the_first_round_leaves_room_for_the_byes_of_the_typed_size(out):
     assert not list(out.parent.iterdir())
     summary = run(Wikipedia(bracket(A, "Bye", G, D)), out, changed(places=3))
     assert (summary["listed"], summary["byes"]) == (1, 1)
+
+
+@pytest.mark.parametrize("again, left_out", [
+    (D, {}), ("[[Delta Invented|D Invented]]", {}),
+    ("D Invented", {"player_in_two_matches": 1, "player_not_linked": 1})])
+def test_a_first_round_match_shown_again_counts_once(out, again, left_out):
+    # Two halves show the same match, also under the player's other title or without a link.
+    text = (bracket(G, D, names=("Semifinals",), size=2)
+            + bracket(again, G, names=("Semifinals",), size=2))
+    assert run(Wikipedia(text), out, changed(places=3))["left_out_by_reason"] == left_out
 
 
 def test_a_player_shown_in_two_matches_is_left_out(out):
@@ -399,7 +416,7 @@ def test_a_repeated_pair_is_listed_once(out):
     places, _ = read_places(text.replace("4TeamBracket", "2TeamBracket"), 2)
     players = command.read_players(
         Api(Wikipedia(text), lambda _: None, lambda: NOW), command.linked(places, 1))
-    listed, left_out, _ = command.list_round(places, 1, players)
+    listed, left_out, _ = command.list_round(places, 1, players, 2)
     assert [item.page_ids for item in listed] == [(12, 13)] and left_out == []
 
 
@@ -533,6 +550,17 @@ def test_a_redirect_to_another_kind_of_page_is_refused_before_its_text_is_read(m
     with pytest.raises(DrawListRefused, match="not a men's singles"):
         read_draw_page(Api(wiki, lambda _: None, lambda: NOW), TITLE)
     assert [query["prop"] for query in wiki.queries] == ["info"]
+
+
+@pytest.mark.parametrize("target", [
+    "2025 Invented Open – Men's singles", "2026 Other Open – Singles"])
+def test_a_redirect_to_another_event_is_refused_before_its_text_is_read(out, monkeypatch, target):
+    monkeypatch.setitem(REDIRECTS, TITLE, target)
+    wiki = Wikipedia(UPCOMING)
+    with pytest.raises(DrawListRefused, match="now leads to"):
+        run(wiki, out)
+    assert [query["prop"] for query in wiki.queries] == ["info"]
+    assert not list(out.parent.iterdir())
 
 
 class Opened(io.BytesIO):

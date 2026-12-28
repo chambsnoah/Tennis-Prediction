@@ -252,6 +252,9 @@ def read_draw_page(api: Api, title: str) -> DrawPage:
         if page["ns"] != 0:
             raise DrawListRefused(f"{title!r} is not an article")
         _require_draw_title(str(page["title"]))
+        if _event_name(str(page["title"])) != _event_name(title):
+            raise DrawListRefused(f"{title!r} now leads to {page['title']!r}; if that is the "
+                                  "same event, run again with that name")
         return dict(page)
 
     try:
@@ -461,9 +464,12 @@ class Listed:
         return self.pages[0].page_id, self.pages[1].page_id
 
 
-def list_round(places: list[Place], round_number: int, players: Mapping[str, PlayerPage]
-               ) -> tuple[list[Listed], list[LeftOut], int]:
-    """The round's matches still to be played, what was left out, and its byes."""
+def list_round(places: list[Place], round_number: int, players: Mapping[str, PlayerPage],
+               most: int) -> tuple[list[Listed], list[LeftOut], int]:
+    """The round's matches still to be played, what was left out, and its byes.
+
+    A page that shows more than ``most`` matches in the round is refused. A third-place
+    match does not count: ``read_places`` allows one."""
 
     def page(entrant: DrawEntrant) -> PlayerPage | None:
         return players.get(page_title(entrant.link)) if entrant.link else None
@@ -503,6 +509,17 @@ def list_round(places: list[Place], round_number: int, players: Mapping[str, Pla
         return bool(later & shown_as(place))
 
     current = [place for place in places if place.round_number == round_number]
+    # Every pair counts, also one already played or not known yet. Pairs that share a
+    # player are one match shown again, or are left out below.
+    shown: list[set[str]] = []
+    for place in current:
+        if place.third_place or place.bye or None in place.sides:
+            continue
+        pair = shown_as(place)
+        same = [other for other in shown if other & pair]
+        shown = [other for other in shown if not other & pair] + [pair.union(*same)]
+    if len(shown) > most:
+        raise DrawListRefused("the page shows more matches in this round than the draw has")
     everyone = {name for place in current for name in shown_as(place)}
     # A next-round name that fits nobody: any bracket's last match may have been decided.
     unclear = {place.bracket for place in places
@@ -580,6 +597,11 @@ class Request:
                          "starts_at": self.starts_at} for pair in pairs]}]}
 
 
+def _event_name(title: str) -> str:
+    """The title without its last part, such as "Singles"."""
+    return re.split(r"\s*[\u2013-]\s*(?=[^\u2013-]*$)", page_title(title))[0].casefold()
+
+
 def _require_draw_title(title: str) -> None:
     if not _DRAW.fullmatch(title):
         raise DrawListRefused(f"{title!r} is not a men's singles main draw: the article's name "
@@ -630,18 +652,11 @@ def write_round(request: Request, out: Path, policy: Mapping[str, Any], *, send:
     opens_in = max(rounds - 1, 1) if "finals" in request.level.lower() else 1
     places, unplaced = read_places(draw.text, rounds, opens_in)
     players = read_players(api, linked(places, request.round_number))
-    listed, left_out, byes = list_round(places, request.round_number, players)
+    # In the first round, the players without a match have a bye.
+    most = (request.places - 2 ** (rounds - 1) if request.round_number == 1
+            else 2 ** (rounds - request.round_number))
+    listed, left_out, byes = list_round(places, request.round_number, players, most)
     left_out = unplaced + left_out
-    shown, most = len(listed), 2 ** (rounds - request.round_number)
-    if request.round_number == rounds:
-        most += any(place.third_place for place in places)
-    elif request.round_number == 1:
-        # Every pair counts, also one already played. The other players have a bye.
-        shown = sum(place.round_number == 1 and not place.bye and None not in place.sides
-                    for place in places)
-        most = request.places - 2 ** (rounds - 1)
-    if shown > most:
-        raise DrawListRefused("the page shows more matches in this round than the draw has")
     summary: dict[str, Any] = {
         "draw": draw.title, "page_id": draw.page_id, "revision_id": draw.revision_id,
         "revised_at": draw.revised_at, "read_at": draw.read_at.isoformat(),
