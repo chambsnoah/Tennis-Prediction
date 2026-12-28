@@ -380,6 +380,18 @@ def test_a_first_round_match_shown_again_counts_once(out, again, left_out):
     assert run(Wikipedia(text), out, changed(places=3))["left_out_by_reason"] == left_out
 
 
+def test_different_players_shown_under_one_name_are_two_matches(out):
+    text = bracket(A, B, "[[Gamma Invented|A Invented]]", D)
+    with pytest.raises(DrawListRefused, match="more matches"):
+        run(Wikipedia(text), out, changed(places=3))
+    assert run(Wikipedia(text), out)["listed"] == 2
+
+
+def test_an_empty_place_that_may_be_a_bye_does_not_refuse_the_round(out):
+    summary = run(Wikipedia(bracket(A, "", G, D)), out, changed(places=3))
+    assert (summary["listed"], summary["left_out_by_reason"]) == (1, {"place_empty": 1})
+
+
 def test_a_player_shown_in_two_matches_is_left_out(out):
     summary = run(Wikipedia(bracket(A, B, A, D)), out)
     assert summary["left_out_by_reason"] == {"player_in_two_matches": 2} and not out.exists()

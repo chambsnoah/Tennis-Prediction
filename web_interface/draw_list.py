@@ -509,15 +509,21 @@ def list_round(places: list[Place], round_number: int, players: Mapping[str, Pla
         return bool(later & shown_as(place))
 
     current = [place for place in places if place.round_number == round_number]
-    # Every pair counts, also one already played or not known yet. Pairs that share a
-    # player are one match shown again, or are left out below.
-    shown: list[set[str]] = []
+    # Every pair counts, also one already played or with a qualifier. Not one with an empty
+    # place: that can be a bye. Pairs that share a player are one match shown again, or are
+    # left out below. A name tells who a player is only where a copy has no article.
+    shown: list[tuple[set[str], set[str]]] = []
     for place in current:
         if place.third_place or place.bye or None in place.sides:
             continue
-        pair = shown_as(place)
-        same = [other for other in shown if other & pair]
-        shown = [other for other in shown if not other & pair] + [pair.union(*same)]
+        keys, names_too = set(known(place)), shown_as(place)
+        apart = []
+        for other in shown:
+            if other[0] & names_too or keys & other[1]:
+                keys, names_too = keys | other[0], names_too | other[1]
+            else:
+                apart.append(other)
+        shown = [*apart, (keys, names_too)]
     if len(shown) > most:
         raise DrawListRefused("the page shows more matches in this round than the draw has")
     everyone = {name for place in current for name in shown_as(place)}
