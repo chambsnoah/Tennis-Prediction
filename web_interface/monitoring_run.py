@@ -6,7 +6,8 @@
     predicts the matches listed in ``--matches`` with the registry's active
     model and records each one before its match starts. The operator writes that
     file; nothing here fetches a draw. A match that has started and a model file
-    other than the promoted one are refused, and nothing is written.
+    other than the promoted one are refused, and nothing is written. Only a
+    started match that an earlier model predicted is skipped instead.
 ``check``
     reads results from an enwiki dataset and writes the new ones to the private
     file ``--out`` for a person to compare with the articles, with the results
@@ -15,7 +16,8 @@
     left out.
 ``import``
     reads the same results again and refuses unless they have that
-    ``--results-digest``; then stores them as verified by ``--verified-by``.
+    ``--results-digest``; then stores them as verified by ``--verified-by``,
+    with how many results of each draw could not be read.
 ``report``
     runs ``monitor`` for the active model and writes the private file ``--out``.
 
@@ -87,7 +89,7 @@ from tennis_api.models.canonical import (
 from tennis_api.monitoring import MatchOutcome, PredictionLog, PredictionRecord, monitor
 from tennis_api.source_policy import MonitoringDumpRefused, load_policy, monitoring_policy
 from web_interface.artifacts import DIRECTORY, sha256
-from web_interface.history import MONITORING_BYTES, MONITORING_FILE, MonitoringInputs
+from web_interface.history import MONITORING_BYTES, MONITORING_FILE, LeftOut, MonitoringInputs
 from web_interface.release import (
     _locked,
     _pretty,
@@ -317,11 +319,11 @@ def active_model(root: Path, registry: ModelRegistry, now: datetime) -> StoredMo
     return model
 
 
-def _late(new: list[tuple[Event, list[Fixture]]], now: datetime) -> None:
+def _late(new: list[tuple[Event, list[Fixture]]], now: datetime, advice: str) -> None:
     late = sum(fixture.starts_at <= now for _, fixtures in new for fixture in fixtures)
     if late:
-        raise MonitoringRefused(f"{late} listed match(es) have already started; remove them from "
-                                "the file. Nothing was recorded")
+        raise MonitoringRefused(f"{late} listed match(es) have already started; {advice}. "
+                                "Nothing was recorded")
 
 
 def _predict(model: StoredModel, event: Event, fixture: Fixture, now: datetime) -> PredictionRecord:
@@ -340,7 +342,8 @@ def _predict(model: StoredModel, event: Event, fixture: Fixture, now: datetime) 
 
 
 def log_predictions(root: Path, matches: Path, clock: Clock = _now) -> dict[str, Any]:
-    """Record the active model's predictions; a match already logged is left alone."""
+    """Record the active model's predictions; a match already logged is left alone,
+    and so is one that an earlier model predicted and that has started since."""
     with _locked(root):
         now = clock()
         listed = read_matches(matches, now)
@@ -350,11 +353,17 @@ def log_predictions(root: Path, matches: Path, clock: Clock = _now) -> dict[str,
         model = active_model(root, inputs.registry, now)
         version = model.provider.model_version
         logged = {record.key for record in log.predictions}
+        predicted = {record.match_id for record in log.predictions}
         new = [(event, [item for item in fixtures
                         if (match_id(event.event_id, item.players), version) not in logged])
                for event, fixtures in listed]
+        unlogged = sum(len(fixtures) for _, fixtures in new)
+        # After a model change, a match the earlier model predicted may have started.
+        new = [(event, [item for item in fixtures if item.starts_at > now
+                        or match_id(event.event_id, item.players) not in predicted])
+               for event, fixtures in new]
         new = [(event, fixtures) for event, fixtures in new if fixtures]
-        _late(new, now)
+        _late(new, now, "remove them from the file")
         tip, data, records = journal.tip, journal.data, []
         try:
             for event, fixtures in new:
@@ -373,7 +382,7 @@ def log_predictions(root: Path, matches: Path, clock: Clock = _now) -> dict[str,
         if records:
             _require_size(JOURNAL, data, JOURNAL_BYTES)
             _require_size(MONITORING_FILE, monitoring, STATE_BYTES)
-            _late(new, clock())  # loading the model and predicting took time
+            _late(new, clock(), "run the command again")  # predicting took time
             _replace(root / JOURNAL, data, JOURNAL_BYTES)
         if records or restored:
             _replace(root / MONITORING_FILE, monitoring, STATE_BYTES)
@@ -382,7 +391,8 @@ def log_predictions(root: Path, matches: Path, clock: Clock = _now) -> dict[str,
         "model_version": version,
         "events": len(listed),
         "logged": len(records),
-        "already_logged": sum(len(fixtures) for _, fixtures in listed) - len(records),
+        "already_logged": sum(len(fixtures) for _, fixtures in listed) - unlogged,
+        "started_with_earlier_model": unlogged - len(records),
         "restored": restored,
         "with_missing_inputs": sum(bool(r.prediction.coverage.missing) for r in records),
         "predictions": len(log.predictions),
@@ -408,6 +418,8 @@ class Results:
     """What the ingestion left out of the finished draws in scope, and why."""
     undated: tuple[AdapterProblem, ...]
     """Draws of the dump's own year left out whole: without dates, they may be unfinished."""
+    read: frozenset[str]
+    """Titles of the draws in the dataset that were over before the dump."""
     counts: Mapping[str, int]
 
     @property
@@ -515,6 +527,7 @@ def find_results(dataset: EvaluationDataset, policy: Mapping[str, Any], log: Pre
         outcomes=tuple(outcomes), matches=matches, new=frozenset(new),
         conflicts=tuple(conflicts), differences=tuple(differences), absent=absent, omitted=omitted,
         undated=undated,
+        read=frozenset(event.name for event in events.values() if event.end_date < dumped),
         counts={
             "events": len(finished),
             "events_not_in_dataset": len(absent),
@@ -530,6 +543,21 @@ def find_results(dataset: EvaluationDataset, policy: Mapping[str, Any], log: Pre
             "predicted_without_result": sum(name not in matches for name in predicted),
             "results_without_prediction": sum(name not in predicted for name in matches),
         })
+
+
+def _merge_left_out(saved: LeftOut | None, results: Results) -> LeftOut:
+    """What is left out after this import. A draw it covers replaces what was saved for
+    that draw, so nothing counts twice; a draw it does not have keeps its count."""
+    settled = results.read | {problem.draw_title
+                              for problem in (*results.omitted, *results.undated)}
+
+    def merged(before: Mapping[str, int], problems: tuple[AdapterProblem, ...]) -> dict[str, int]:
+        kept = {title: count for title, count in before.items() if title not in settled}
+        return {**kept, **Counter(problem.draw_title for problem in problems)}
+
+    return LeftOut(
+        merged({} if saved is None else saved.omitted_by_ingestion, results.omitted),
+        merged({} if saved is None else saved.omitted_without_dates, results.undated))
 
 
 def _new_private_file(path: Path, root: Path) -> Path:
@@ -607,7 +635,7 @@ def import_results(root: Path, dataset: EvaluationDataset, policy: Mapping[str, 
     if not verifier:
         raise MonitoringRefused("the person who checked the results (--verified-by) is required")
     with _locked(root):
-        document, _, journal, log, restored = _state(root)
+        document, inputs, journal, log, restored = _state(root)
         now = clock()
         results = find_results(dataset, policy, log, journal, now.date(), problems)
         if results.digest != results_digest:
@@ -623,9 +651,11 @@ def import_results(root: Path, dataset: EvaluationDataset, policy: Mapping[str, 
             done = log.import_outcomes(new, at=now)
         except ValueError as error:
             raise MonitoringRefused(str(error)) from None
-        if done.accepted or restored:
+        left_out = _merge_left_out(inputs.left_out, results)
+        if done.accepted or restored or left_out != inputs.left_out:
             _replace(root / MONITORING_FILE,
-                     monitoring_file(document, predictions=done.log.to_dict()), STATE_BYTES)
+                     monitoring_file(document, predictions=done.log.to_dict(),
+                                     left_out=asdict(left_out)), STATE_BYTES)
     return {
         "stage": "import",
         "results_digest": results.digest,
@@ -668,10 +698,20 @@ def write_report(root: Path, out: Path, clock: Clock = _now) -> dict[str, Any]:
                                       - {outcome.match_id for outcome in log.outcomes}),
         "missing_from_monitoring_file": restored,
     }
+    # Coverage cannot count these results; None means that no import has saved them yet.
+    saved = inputs.left_out
+    left_out = {
+        "omitted_by_ingestion":
+            None if saved is None else sum(saved.omitted_by_ingestion.values()),
+        "omitted_without_dates":
+            None if saved is None else sum(saved.omitted_without_dates.values())}
+    content = report.to_dict()
+    content["coverage"] = {**content["coverage"], **left_out}
     data = _pretty({"schema_version": 1, "lineage": lineage, "policy": inputs.policy.to_dict(),
-                    "report": report.to_dict()})
+                    "report": content})
     _publish(out, data)
-    return {"stage": "report", "file": out.name, "report_sha256": sha256(data), **lineage}
+    return {"stage": "report", "file": out.name, "report_sha256": sha256(data), **lineage,
+            **left_out}
 
 
 REFUSALS = (MonitoringRefused, MonitoringDumpRefused, ReleaseRefused, PrivateOutputRefused,

@@ -9,9 +9,10 @@ rewrites or deletes a line, and a file whose chain does not verify is refused
 ``monitoring.json`` (optional, operator-maintained like ``season.json``) holds
 the pre-match prediction log with imported outcomes, the model registry, the
 named baseline, source statuses, ownership observations, refresh schedules,
-and monitoring settings. The app reads it and never writes to it; only the
-operator's ``release`` and ``monitoring_run`` commands do, under one lock. This
-module has no NumPy dependency.
+monitoring settings and how many results the imports could not read. The app
+reads it and never writes to it; only the operator's ``release`` and
+``monitoring_run`` commands do, under one lock. This module has no NumPy
+dependency.
 """
 
 from __future__ import annotations
@@ -23,7 +24,7 @@ import stat
 from collections import Counter
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -205,6 +206,24 @@ class HistoryStore:
 
 
 @dataclass(frozen=True)
+class LeftOut:
+    """How many results of each draw the imports could not read, by the draw's title."""
+
+    omitted_by_ingestion: Mapping[str, int]
+    omitted_without_dates: Mapping[str, int]
+
+    @classmethod
+    def from_dict(cls, data: Any) -> LeftOut:
+        if not isinstance(data, dict) or set(data) != {f.name for f in fields(cls)}:
+            raise ValueError
+        for counts in data.values():
+            if not isinstance(counts, dict) or any(
+                    type(count) is not int or count < 1 for count in counts.values()):
+                raise ValueError
+        return cls(**data)
+
+
+@dataclass(frozen=True)
 class MonitoringInputs:
     log: PredictionLog = field(default_factory=PredictionLog, repr=False)
     registry: ModelRegistry = field(default_factory=ModelRegistry, repr=False)
@@ -214,6 +233,8 @@ class MonitoringInputs:
     schedules: tuple[RefreshSchedule, ...] = ()
     policy: MonitoringPolicy = field(default_factory=MonitoringPolicy)
     thresholds: EvaluationThresholds = field(default_factory=EvaluationThresholds)
+    left_out: LeftOut | None = field(default=None, repr=False)
+    """None until an import has saved it."""
     configured: bool = False
 
     def schedule(self, event_id: str) -> RefreshSchedule | None:
@@ -233,7 +254,7 @@ def _items(data: Mapping[str, Any], key: str) -> list[Any]:
 def parse_monitoring(data: object) -> MonitoringInputs:
     """Validate a ``monitoring.json`` document; every part is optional."""
     allowed = {"schema_version", "predictions", "registry", "baseline", "sources", "ownership",
-               "schedules", "policy", "thresholds"}
+               "schedules", "policy", "thresholds", "left_out"}
     if not isinstance(data, dict) or set(data) - allowed or data.get("schema_version") != 1:
         raise ServiceError("invalid_monitoring_input", 503)
     try:
@@ -244,6 +265,7 @@ def parse_monitoring(data: object) -> MonitoringInputs:
         if len({s.event_id for s in schedules}) != len(schedules):
             raise ValueError
         baseline = data.get("baseline")
+        left_out = data.get("left_out")
         return MonitoringInputs(
             log=PredictionLog.from_dict(data.get("predictions", {"schema_version": 1})),
             registry=ModelRegistry.from_dict(data.get("registry", {"schema_version": 1})),
@@ -253,7 +275,9 @@ def parse_monitoring(data: object) -> MonitoringInputs:
                             for o in _items(data, "ownership")),
             schedules=schedules,
             policy=MonitoringPolicy.from_dict(data.get("policy", {"schema_version": 1})),
-            thresholds=EvaluationThresholds(**thresholds), configured=True)
+            thresholds=EvaluationThresholds(**thresholds),
+            left_out=None if left_out is None else LeftOut.from_dict(left_out),
+            configured=True)
     except (ValueError, TypeError, KeyError, AttributeError):
         raise ServiceError("invalid_monitoring_input", 503) from None
 

@@ -200,6 +200,7 @@ def test_the_whole_procedure_keeps_the_rest_of_monitoring_json(pool, matches, da
     for printed in (summary, final, checked, done, reported):
         assert not keys(printed) & METRICS
     after = json.loads((pool / "monitoring.json").read_text())
+    assert after.pop("left_out") == {"omitted_by_ingestion": {}, "omitted_without_dates": {}}
     assert {k: v for k, v in after.items() if k != "predictions"} == before
 
 
@@ -309,6 +310,42 @@ def test_only_the_promoted_model_may_predict(pool, matches):
     newer = promote(pool, k=24.0, at=BEFORE + timedelta(hours=1))
     summary = log_predictions(pool, matches(item()), at(BEFORE + timedelta(hours=2)))
     assert (summary["model_version"], summary["logged"], summary["predictions"]) == (newer, 1, 2)
+
+
+def test_after_a_model_change_a_started_match_already_predicted_is_skipped(pool, matches):
+    promote(pool)
+    later = item(13, 12, starts_at="2026-01-05T15:00:00+00:00")
+    log_predictions(pool, matches(item()), at(BEFORE))
+    newer = promote(pool, k=24.0, at=BEFORE + timedelta(hours=1))
+    started = datetime(2026, 1, 5, 10, tzinfo=UTC)  # exactly when the first match starts
+    before = files(pool)
+    # Nobody predicted this other started match, so the whole file is still refused.
+    unpredicted = item(13, 12, starts_at="2026-01-05T09:00:00+00:00")
+    with pytest.raises(MonitoringRefused, match="1 listed match.*remove them"):
+        log_predictions(pool, matches(item(), unpredicted), at(started))
+    assert files(pool) == before
+    only = log_predictions(pool, matches(item()), at(started))
+    assert (only["logged"], only["already_logged"], only["started_with_earlier_model"]) == (0, 0, 1)
+    assert files(pool) == before
+    summary = log_predictions(pool, matches(item(), later), at(started))
+    assert (summary["logged"], summary["started_with_earlier_model"]) == (1, 1)
+    old, new = load_monitoring(pool).log.predictions
+    assert old.match_id != new.match_id and new.prediction.model_version == newer
+    again = log_predictions(pool, matches(item(), later), at(started))
+    assert (again["already_logged"], again["started_with_earlier_model"]) == (1, 1)
+
+
+def test_a_match_an_earlier_model_predicted_that_starts_meanwhile_is_not_recorded(pool, matches):
+    promote(pool)
+    log_predictions(pool, matches(item()), at(BEFORE))
+    promote(pool, k=24.0, at=BEFORE + timedelta(hours=1))
+    before = files(pool)
+    started = datetime(2026, 1, 5, 10, tzinfo=UTC)
+    times = iter([started - timedelta(seconds=1), started])
+    with pytest.raises(MonitoringRefused, match="already started; run the command again"):
+        log_predictions(pool, matches(item()), lambda: next(times))
+    assert files(pool) == before
+    assert log_predictions(pool, matches(item()), at(started))["started_with_earlier_model"] == 1
 
 
 def test_a_prediction_logged_while_a_rollback_waits_stays_valid(pool, matches, tmp_path):
@@ -490,6 +527,75 @@ def test_results_the_ingestion_left_out_are_shown_and_approved(pool, matches, tm
     done = import_results(pool, built.dataset, POLICY, results_digest=checked["results_digest"],
                           verified_by="x", clock=at(IMPORTED), problems=problems)
     assert (done["imported"], done["omitted_by_ingestion"]) == (1, 2)
+
+
+def test_the_report_shows_what_the_imports_could_not_read(pool, matches, dataset, tmp_path):
+    promote(pool)
+    log_predictions(pool, matches(FINAL), at(BEFORE))
+    path = pool / "monitoring.json"
+    january = datetime(2027, 1, 15, tzinfo=UTC)
+    number = iter(range(100))
+
+    def run(found, problems, when=IMPORTED):
+        out = tmp_path / f"check{next(number)}.json"
+        digest = check_results(pool, found, POLICY, out, at(when), problems)["results_digest"]
+        return import_results(pool, found, POLICY, results_digest=digest, verified_by="x",
+                              clock=at(when), problems=problems)
+
+    def shown(when=january):
+        out = tmp_path / f"report{next(number)}.json"
+        printed = write_report(pool, out, at(when))
+        coverage = json.loads(out.read_text())["report"]["coverage"]
+        assert "rate" in coverage
+        counts = coverage["omitted_by_ingestion"], coverage["omitted_without_dates"]
+        assert counts == (printed["omitted_by_ingestion"], printed["omitted_without_dates"])
+        return counts
+
+    assert shown() == (None, None)  # a file from before this was saved
+    folder = tmp_path / "partial"
+    folder.mkdir()
+    root, manifest = _raw(folder, [page for page in PAGES if page[0] not in (11, 12)])
+    partial = build(manifest, root)
+    unread = AdapterProblem("2026 Other Open – Singles", None, None, None, "no_schedule_row")
+    problems = (*partial.problems, unread)
+    assert run(partial.dataset, problems)["imported"] == 1
+    assert shown() == (2, 1)
+    stored = path.read_bytes()
+    assert run(partial.dataset, problems)["imported"] == 0
+    assert path.read_bytes() == stored  # the same import again adds nothing
+    # The other commands keep the numbers.
+    (name,) = (file.stem for file in (pool / "artifacts").glob("elo-*.json"))
+    promote(pool, k=24.0, at=IMPORTED)
+    log_predictions(pool, matches(item(starts_at="2026-12-21T10:00:00+00:00"), page_id=8,
+                                  start_date="2026-12-21"), at(IMPORTED + timedelta(hours=1)))
+    rollback(pool, name, approved_by="fixture-owner", reason="Invented.",
+             now=IMPORTED + timedelta(hours=2), clock=at(IMPORTED + timedelta(hours=2)))
+    assert shown() == (2, 1)
+    # A later folder without these draws keeps their counts; with no new result, one
+    # that dates the unread draw moves its count instead of adding it twice.
+    empty = dataclasses.replace(dataset, events=(), matches=(), source_version="enwiki-20270101")
+    assert run(empty, (), january)["imported"] == 0
+    assert shown() == (2, 1)
+    assert run(empty, (unread,), january)["imported"] == 0
+    assert shown() == (3, 0)
+    # A later dump that reads the first draw whole clears its count.
+    full = dataclasses.replace(dataset, source_version="enwiki-20270101")
+    assert run(full, (), january)["imported"] == 2
+    assert shown() == (1, 0)
+
+
+@pytest.mark.parametrize("left_out", [
+    [], {}, {"omitted_by_ingestion": {}},
+    {"omitted_by_ingestion": {"a": 0}, "omitted_without_dates": {}},
+    {"omitted_by_ingestion": {}, "omitted_without_dates": {"a": True}},
+    {"omitted_by_ingestion": {}, "omitted_without_dates": [], "more": {}},
+])
+def test_damaged_left_out_counts_are_refused(pool, tmp_path, left_out):
+    promote(pool)
+    path = pool / "monitoring.json"
+    path.write_text(json.dumps({**json.loads(path.read_text()), "left_out": left_out}))
+    with pytest.raises(ReleaseRefused, match="invalid_monitoring_input"):
+        write_report(pool, tmp_path / "report.json", at(IMPORTED))
 
 
 def test_coverage_leaves_out_results_from_before_the_active_model(pool, matches, dataset, tmp_path):
