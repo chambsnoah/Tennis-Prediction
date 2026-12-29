@@ -290,8 +290,12 @@ check, but it is no early warning.
    `fetch_enwiki` command. It needs the season article, its draws and the players'
    articles. Fetch again anything it prints as `unresolved`, or those matches are
    missing. The [source policy](../data/HISTORICAL_SOURCE_POLICY.md#monitoring-results-2026-12-25)
-   allows newer dumps for this only. If Wikimedia no longer offers the dump at the
-   old address, stop: the downloader must be changed first.
+   allows newer dumps for this only. First check that
+   `https://dumps.wikimedia.org/enwiki/<YYYYMM>01/` exists and shows the multistream
+   articles file as done. If not, wait and look again later. If that month's dump
+   never comes, use the next month's: it holds the earlier results too. Stop only if
+   Wikimedia has [changed the address or the format](../data/HISTORICAL_SOURCE_POLICY.md#dump-retirement-checked-2026-12-29):
+   then the downloader must be changed first.
 2. Write the results to a private file for you to check. This imports nothing:
 
    ```bash
