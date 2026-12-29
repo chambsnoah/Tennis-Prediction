@@ -25,6 +25,8 @@ from typing import Any, Mapping
 from urllib.parse import SplitResult, urlsplit
 
 MONITORING_PURPOSE = "results_for_monitoring_released_model_only"
+LIVE_DRAWS_PURPOSE = "list_matches_before_play_for_monitoring_only"
+LIVE_DRAWS_ENDPOINT = "https://en.wikipedia.org/w/api.php"
 RESTRICTED_ACTIONS = ("automated_ingestion", "publication", "paid_prize_pool_use")
 _FULL_SHA = re.compile(r"[0-9a-f]{40}")
 _RIGHTS_HOLDER = "rights_holder"
@@ -437,6 +439,41 @@ def monitoring_policy(
     if unmet:
         raise MonitoringDumpRefused(f"{revision} is not admitted: " + ", ".join(unmet))
     return derived
+
+
+class LiveDrawsRefused(PermissionError):
+    """The policy does not admit reading live draw pages."""
+
+
+def require_live_draws(policy: Mapping[str, Any], as_of: date) -> str:
+    """The review reference of the decision to read live draw pages.
+
+    ``policy["monitoring_draws"]`` records the owner's decision to read the
+    live draw articles of the selected source for one purpose: listing matches
+    before they are played, for monitoring. It is judged like a licence grant
+    on the reviewed source and gives no dataset gate anything: results,
+    training and evaluation still come from dumps only.
+    """
+    source = policy.get("source")
+    record = policy.get("monitoring_draws")
+    if (
+        not isinstance(source, Mapping)
+        or not isinstance(record, Mapping)
+        or source.get("kind") != _WIKIMEDIA_DUMP
+        or record.get("purpose") != LIVE_DRAWS_PURPOSE
+        or record.get("endpoint") != LIVE_DRAWS_ENDPOINT
+    ):
+        raise LiveDrawsRefused("the source policy does not admit live draw pages")
+    unmet = _wikimedia_unmet(source)
+    revision = _text(source.get("revision"))
+    grant = {**record, "source_revision": revision}
+    if not _valid_license_grant(
+        grant, "automated_ingestion", source, _text(source.get("id")), revision, as_of
+    ):
+        unmet.append("no_valid_license_grant")
+    if unmet:
+        raise LiveDrawsRefused("live draw pages are not admitted: " + ", ".join(unmet))
+    return str(record["review_reference"])
 
 
 def declared_actions_exceed_evidence(

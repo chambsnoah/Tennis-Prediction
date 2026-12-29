@@ -1,6 +1,6 @@
 {
   "schema_version": 3,
-  "policy_version": "2026-12-25.1",
+  "policy_version": "2026-12-25.2",
   "reviewed_on": "2026-12-10",
   "issues": [
     9,
@@ -8,7 +8,8 @@
     49,
     62,
     77,
-    97
+    97,
+    115
   ],
   "history": [
     {
@@ -55,6 +56,11 @@
       "policy_version": "2026-12-25.1",
       "issue": 97,
       "change": "newer_monthly_dumps_admitted_for_monitoring_results_only"
+    },
+    {
+      "policy_version": "2026-12-25.2",
+      "issue": 115,
+      "change": "live_draw_pages_admitted_for_listing_matches_before_play_only"
     }
   ],
   "decision": {
@@ -205,6 +211,41 @@
     ],
     "match_scope": "every_covered_main_draw_match",
     "review_reference": "docs/data/HISTORICAL_SOURCE_POLICY.md#monitoring-results-2026-12-25",
+    "terms_rechecked_on": "2026-12-25"
+  },
+  "monitoring_draws": {
+    "purpose": "list_matches_before_play_for_monitoring_only",
+    "decided_by": "project_owner",
+    "decided_on": "2026-12-25",
+    "decision": "live_english_wikipedia_draw_pages_through_official_api",
+    "source_id": "enwiki_atp_singles_draws",
+    "license": "CC-BY-SA-4.0",
+    "endpoint": "https://en.wikipedia.org/w/api.php",
+    "page_text_read": "mens_singles_main_draw_articles_only",
+    "linked_player_articles": "page_number_title_redirect_revision_number_and_infobox_marker_only",
+    "actions": [
+      "automated_ingestion",
+      "paid_prize_pool_use"
+    ],
+    "withheld_actions": [
+      "publication"
+    ],
+    "excluded_uses": [
+      "match_results",
+      "model_training",
+      "model_tuning",
+      "model_selection",
+      "holdout_evaluation"
+    ],
+    "client_rules": {
+      "requests": "one_at_a_time",
+      "maxlag_seconds": 5,
+      "retry_after": "respected",
+      "identification": "https://github.com/chambsnoah/Tennis-Prediction",
+      "email_address_sent": false
+    },
+    "start_times": "typed_by_operator_never_invented",
+    "review_reference": "docs/data/HISTORICAL_SOURCE_POLICY.md#live-draw-pages-2026-12-25",
     "terms_rechecked_on": "2026-12-25"
   },
   "gates": {
