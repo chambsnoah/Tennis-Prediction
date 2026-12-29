@@ -237,8 +237,9 @@ events. Missing matches are not an error, but they lower `coverage` in the repor
    uv run --locked --all-extras python -m web_interface.monitoring_run log --pool-root ~/tennis-pool --matches <matches.json>
    ```
 
-   If a match that has no saved prediction has already started, nothing is saved:
-   remove it and run again. After a model change, a started match that the earlier
+   If a match has already started and no model predicted it, nothing is saved:
+   remove it and run again. If a match starts while the command is running, nothing
+   is saved either: run it again. After a model change, a started match that the earlier
    model predicted is skipped, so you can leave it in the file.
    `started_with_earlier_model` counts these. Do this again for each round, once
    its pairs are known. You may keep adding to the same file, because a match
