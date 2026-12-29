@@ -560,9 +560,11 @@ def test_the_report_shows_what_the_imports_could_not_read(pool, matches, dataset
     problems = (*partial.problems, unread)
     assert run(partial.dataset, problems)["imported"] == 1
     assert shown() == (2, 1)
-    stored = path.read_bytes()
+    stored, written = path.read_bytes(), path.stat()
     assert run(partial.dataset, problems)["imported"] == 0
     assert path.read_bytes() == stored  # the same import again adds nothing
+    again = path.stat()  # and does not write the file
+    assert (again.st_ino, again.st_mtime_ns) == (written.st_ino, written.st_mtime_ns)
     # The other commands keep the numbers.
     (name,) = (file.stem for file in (pool / "artifacts").glob("elo-*.json"))
     promote(pool, k=24.0, at=IMPORTED)
@@ -585,7 +587,7 @@ def test_the_report_shows_what_the_imports_could_not_read(pool, matches, dataset
 
 
 @pytest.mark.parametrize("left_out", [
-    [], {}, {"omitted_by_ingestion": {}},
+    None, [], {}, {"omitted_by_ingestion": {}},
     {"omitted_by_ingestion": {"a": 0}, "omitted_without_dates": {}},
     {"omitted_by_ingestion": {}, "omitted_without_dates": {"a": True}},
     {"omitted_by_ingestion": {}, "omitted_without_dates": [], "more": {}},

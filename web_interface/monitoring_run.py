@@ -382,7 +382,8 @@ def log_predictions(root: Path, matches: Path, clock: Clock = _now) -> dict[str,
         if records:
             _require_size(JOURNAL, data, JOURNAL_BYTES)
             _require_size(MONITORING_FILE, monitoring, STATE_BYTES)
-            _late(new, clock(), "run the command again")  # predicting took time
+            # Predicting took time.
+            _late(new, clock(), "run the command again, without those that no model predicted")
             _replace(root / JOURNAL, data, JOURNAL_BYTES)
         if records or restored:
             _replace(root / MONITORING_FILE, monitoring, STATE_BYTES)

@@ -265,7 +265,6 @@ def parse_monitoring(data: object) -> MonitoringInputs:
         if len({s.event_id for s in schedules}) != len(schedules):
             raise ValueError
         baseline = data.get("baseline")
-        left_out = data.get("left_out")
         return MonitoringInputs(
             log=PredictionLog.from_dict(data.get("predictions", {"schema_version": 1})),
             registry=ModelRegistry.from_dict(data.get("registry", {"schema_version": 1})),
@@ -276,7 +275,7 @@ def parse_monitoring(data: object) -> MonitoringInputs:
             schedules=schedules,
             policy=MonitoringPolicy.from_dict(data.get("policy", {"schema_version": 1})),
             thresholds=EvaluationThresholds(**thresholds),
-            left_out=None if left_out is None else LeftOut.from_dict(left_out),
+            left_out=LeftOut.from_dict(data["left_out"]) if "left_out" in data else None,
             configured=True)
     except (ValueError, TypeError, KeyError, AttributeError):
         raise ServiceError("invalid_monitoring_input", 503) from None

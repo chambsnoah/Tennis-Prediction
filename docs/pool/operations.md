@@ -238,10 +238,11 @@ events. Missing matches are not an error, but they lower `coverage` in the repor
    ```
 
    If a match has already started and no model predicted it, nothing is saved:
-   remove it and run again. If a match starts while the command is running, nothing
-   is saved either: run it again. After a model change, a started match that the earlier
+   remove it and run again. After a model change, a started match that the earlier
    model predicted is skipped, so you can leave it in the file.
-   `started_with_earlier_model` counts these. Do this again for each round, once
+   `started_with_earlier_model` counts these. If a new match starts while the
+   command is running, nothing is saved either: run it again, without that match
+   if no model predicted it. Do this again for each round, once
    its pairs are known. You may keep adding to the same file, because a match
    already saved is left as it was.
    Check that `with_missing_inputs` is what you expect. A wrong player number
