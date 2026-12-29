@@ -237,9 +237,14 @@ events. Missing matches are not an error, but they lower `coverage` in the repor
    uv run --locked --all-extras python -m web_interface.monitoring_run log --pool-root ~/tennis-pool --matches <matches.json>
    ```
 
-   If any new match has already started, nothing is saved: remove it and run
-   again. Do this again for each round, once its pairs are known. You may keep
-   adding to the same file, because a match already saved is left as it was.
+   If a match has already started and no model predicted it, nothing is saved:
+   remove it and run again. After a model change, a started match that the earlier
+   model predicted is skipped, so you can leave it in the file.
+   `started_with_earlier_model` counts these. If a new match starts while the
+   command is running, nothing is saved either: run it again, without that match
+   if no model predicted it. Do this again for each round, once
+   its pairs are known. You may keep adding to the same file, because a match
+   already saved is left as it was.
    Check that `with_missing_inputs` is what you expect. A wrong player number
    looks like a player with no history.
 
@@ -315,6 +320,7 @@ check, but it is no early warning.
    draws of the dump's year that could not be read at all, so nobody can tell
    whether they were finished. Look again with the next dump. What stays omitted
    is not in the report's `coverage`, so a long list makes coverage look too good.
+   The import saves how many there are, and the report shows it.
 4. If the results are right, import them with the printed `results_digest`:
 
    ```bash
@@ -338,9 +344,20 @@ uv run --locked --all-extras python -m web_interface.monitoring_run report --poo
 "too few matches to judge": a group needs 30 results from at least two events by
 default. `report.coverage` leaves out results known before the active model was
 promoted, unless that model predicted the match. After a rollback, it counts from
-the rollback, not from the model's first promotion. `matches_without_result` counts predicted matches that still wait for
-a result. `report.cohorts` gives the number of matches in each group, which is
-what to compare with the limits. To change the limits, edit `thresholds` or
+the rollback, not from the model's first promotion.
+
+Next to it, `omitted_by_ingestion` and `omitted_without_dates` count what the
+imports could not read, since the first logged event. `coverage` does not include
+these results, so if the numbers are high, do not trust a good `coverage`. If a
+later import can read a draw, its old count goes away. A draw that the later dump
+folder does not have keeps its count. A draw that could not be read at all can
+count as one, even if it hides many results. `null` means that no import has saved
+these numbers yet. They are kept in `left_out` in `monitoring.json`. If Wikipedia
+renames a draw, it may be there under both names: remove the old one.
+
+`matches_without_result` counts predicted matches that still wait for a result,
+also those of `events_not_in_dataset`. `report.cohorts` gives the number of
+matches in each group, which is what to compare with the limits. To change the limits, edit `thresholds` or
 `policy` in `monitoring.json` and write down why. Start with the thresholds
 registered for the holdout. Without a `thresholds` entry the report uses the
 code's defaults.
