@@ -103,6 +103,7 @@
         [/^No appeal snapshot/, 'Unknown rival picks are guessed from average points.'],
         [/^Season planning skipped/, 'There is no plan for later events, so this looks at one event only.'],
     ];
+    const READING = 'Reading the event file…';
     const SEEDS = { '1-4': 'Seed 1–4', '5-8': 'Seed 5–8', '9-16': 'Seed 9–16', '17-32': 'Seed 17–32', NF: 'Unseeded' };
     const POLICIES = {
         greedy: 'Best team for this event only',
@@ -124,7 +125,6 @@
         generation: 0,  // bumped on every event change; late responses for older ones are dropped
         deciding: false,  // one decision at a time: the refresh button stays off while one runs
         decisionToken: 0, // only the latest decision request may render
-        reading: 0,       // the token of the file read that is running, if any
         drawToken: 0,     // only the draw of the chosen file and size may be kept
         inputs: 0,        // bumped on every settings change, so an older result can say so
     };
@@ -411,9 +411,8 @@
         if (!file) throw refusal('workbook_missing');
         const context = selectionContext();
         const token = ++state.drawToken;
-        state.reading = token;
         const wanted = () => current(context) && token === state.drawToken;
-        setStatus('Reading the event file…', 'busy');
+        setStatus(READING, 'busy');
         const suffix = file.name.toLowerCase().endsWith('.xlsm') ? '.xlsm' : '.xlsx';
         const query = new URLSearchParams({ event_id: context.event, format: $('dash-format').value, suffix });
         let data;
@@ -427,8 +426,6 @@
             setStatus(`This file could not be read (${error.code || error.message}). Check that it `
                 + 'is the file for this event, then try again.', 'error', 'dash-workbook');
             return false;
-        } finally {
-            if (state.reading === token) state.reading = 0;
         }
         if (!wanted()) return false;
         state.draw = data.draw;
@@ -972,8 +969,8 @@
         });
         ['dash-workbook', 'dash-format'].forEach(id => $(id).addEventListener('change', () => {
             forgetDraw();
-            // The read that was running is dropped, so its message must not stay.
-            if (state.reading) setStatus(explain('inputs_changed'), 'warn');
+            // A read that was running is dropped, so its message must not stay. A newer one must.
+            if ($('dash-status').textContent === READING) setStatus(explain('inputs_changed'), 'warn');
         }));
         $('dash-setup').addEventListener('change', e => {
             if (e.target.id === 'dash-event') return;
