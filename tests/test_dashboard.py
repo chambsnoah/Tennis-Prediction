@@ -170,6 +170,7 @@ def test_season_view_reports_banks_uses_standings_and_gaps(client):
     assert response.headers["Cache-Control"] == "no-store"
     body = response.get_json()
     assert body["mode"] == "decision" and body["deadline"] == DEADLINE.isoformat()
+    assert body["ledger"]["rules_confirmed"] is False  # the page shows its warning
     own = body["own"]
     assert own["bank_kind"] == "masters" and own["season_points"] == 300
     # Indian Wells used one 1-4, one 5-8 and one 9-16 Masters token.

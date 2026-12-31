@@ -6,6 +6,7 @@
 (() => {
     'use strict';
 
+    const UNCONFIRMED = 'Some pool rules are our best reading, not confirmed by the commissioner.';
     const MESSAGES = {
         rules_unresolved: 'Some 2026 pool rules are not confirmed yet, so the app stops here. To go on, tick "Use our best reading of the unclear rules" under More settings.',
         deadline_passed: 'The deadline has passed. The app gives no more advice for this event and your sheet cannot change. You can still see your sheet and the standings.',
@@ -482,6 +483,7 @@
         renderMode(view);
         const own = view.own;
         fill('dash-own',
+            view.ledger.rules_confirmed ? null : warnings([UNCONFIRMED]),
             facts([['Season points', own.season_points], ['Of which bonus', own.submission_bonus],
                 ['Excel sheets that count', `${own.qualifying_events} of 7`]]),
             own.in_ledger ? null : warnings(['You are not in the season records yet, so a full set of picks is assumed.']),
@@ -567,7 +569,7 @@
         const lines = result.coverage_warnings.map(line => (LIMITS.find(([test]) => test.test(line)) || [])[1] || line);
         if (ties) lines.unshift(`${ties} other ${ties === 1 ? 'team ties' : 'teams tie'} with this one.`);
         if (result.provider.uncalibrated) lines.push('The win chances are not adjusted to match real results.');
-        if (result.versions.rules.decisions.some(d => d.status !== 'confirmed')) lines.push('Some pool rules are our best reading, not confirmed by the commissioner.');
+        if (result.versions.rules.decisions.some(d => d.status !== 'confirmed')) lines.push(UNCONFIRMED);
         fill('dash-caution', el('strong', {}, 'Treat this as a guide. '),
             ['No team is sure to score, place or win.', ...lines].join(' '));
         show('dash-caution');
