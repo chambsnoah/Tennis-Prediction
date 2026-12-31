@@ -45,6 +45,11 @@
         job_resource_limit: 'The calculation needed too much memory or time. Lower the number of simulations.',
         season_input_missing: 'There is no season.json in the pool folder, so the app cannot show your season or give advice. Add it, then try again.',
         invalid_season_input: 'season.json has an error, or its records do not add up. Correct it, then try again.',
+        invalid_news_input: 'news.json in the pool folder has an error, so the app gives no advice. Correct it, or take it out of the folder to go on without news.',
+        news_input_too_large: 'news.json in the pool folder is too large. Take out old news.',
+        news_unknown_player: 'news.json names a player who is not in registry.json. Correct the player ID, or add the player and restart the app.',
+        news_unknown_event: 'news.json names an event that is not in events.json. Correct the event ID.',
+        too_many_withdrawal_risks: 'Too many players have a chance of withdrawing, so there are too many combinations to play out. In news.json, keep the chances that matter most (about six players), or lower the number of simulations.',
         event_terms_missing: 'season.json has no deadline for this event. Add it, then try again.',
         objective_unavailable: 'That goal needs rival entries, and prize money also needs a pool of 40, 60 or 80 entries. Choose another goal.',
         draw_event_mismatch: 'The draw belongs to another event. Choose the file for this event.',
@@ -99,10 +104,19 @@
     // The server's limits in plain words. One that is not listed here is shown as the server wrote it.
     const LIMITS = [
         [/^No explicit withdrawal probabilities/, 'It assumes that nobody withdraws.'],
-        [/^No news or injury observations/, 'It does not know about injuries or news.'],
+        [/^No news or injury observations/, 'It does not know about injuries or news, because there is no news.json in the pool folder.'],
+        [/^News records set withdrawal chances only/, 'About injuries and news it knows only what is in your news file. News changes only the chance that a player withdraws: a hurt player who still plays counts as fully fit. It assumes that everyone else plays.'],
         [/^No appeal snapshot/, 'Unknown rival picks are guessed from average points.'],
         [/^Season planning skipped/, 'There is no plan for later events, so this looks at one event only.'],
     ];
+    const NEWS_STATUS = {
+        used: 'yes',
+        old: 'no, out of date',
+        not_yet: 'no, not in effect yet',
+        conflicting: 'no, contradicts other news',
+        replaced: 'no, the player is already out',
+        shown_only: 'no, for information only',
+    };
     const READING = 'Reading the event file…';
     const SEEDS = { '1-4': 'Seed 1–4', '5-8': 'Seed 5–8', '9-16': 'Seed 9–16', '17-32': 'Seed 17–32', NF: 'Unseeded' };
     const POLICIES = {
@@ -557,7 +571,9 @@
         fill('dash-caution', el('strong', {}, 'Treat this as a guide. '),
             ['No team is sure to score, place or win.', ...lines].join(' '));
         show('dash-caution');
-        $('dash-dates').textContent = `Uses information up to ${when(result.cutoff)}`;
+        $('dash-dates').textContent = result.news
+            ? `Uses information and news up to ${when(result.cutoff)}. Newest news: ${result.news.newest ? when(result.news.newest) : 'none for this draw'}`
+            : `Uses information up to ${when(result.cutoff)}`;
     }
 
     // Stays with the team until the next update, whatever the message line says meanwhile.
@@ -597,11 +613,14 @@
         const rec = result.recommendation;
         const stats = playerStats(result);
         const owned = ownership(result);
+        const fromNews = new Set(result.news ? result.news.withdrawals.map(w => w.player_id) : []);
         const top = Math.max(1, ...rec.best.pairs.map(p => (stats[p.primary.player_id] || {}).p90_points || 0));
         const share = value => `${Math.min(100, 100 * (value || 0) / top)}%`;
         const rows = rec.best.pairs.map(pair => {
             const p = stats[pair.primary.player_id] || {};
-            const risk = p.withdrawn_share ? `Withdraws before playing in ${pct(p.withdrawn_share)} of simulations` : 'Withdrawal risk: not estimated';
+            const risk = p.withdrawn_share
+                ? `Withdraws before playing in ${pct(p.withdrawn_share)} of simulations${fromNews.has(pair.primary.player_id) ? ' (from your news file)' : ''}`
+                : 'Withdrawal risk: not estimated';
             return el('li', {},
                 el('div', {}, el('b', {}, name(pair.primary.player_id)), el('small', {}, seeds(pair.primary.band))),
                 el('div', {}, el('small', {}, `${num(p.mean_points)} points on average`),
@@ -615,6 +634,40 @@
             el('p', { class: 'note' }, 'A backup plays only if the player withdraws before their first match. An unused backup costs nothing. If the player withdraws and there is no backup, that place scores zero. '
                 + '"Rivals" is the share of rivals who may pick this player, with its likely range.'),
             searchText(rec)];
+    }
+
+    function newsText(record) {
+        if (record.kind === 'verified_withdrawal') return record.withdrawn ? 'Out (confirmed)' : 'Not withdrawn (confirmed)';
+        if (record.kind === 'injury_risk') return `${pct(record.probability)} chance of withdrawing (your assumption)`;
+        if (record.kind === 'market_adjustment') return `Market change: ${record.value} ${record.unit.replace('_', ' ')}`;
+        return record.text;
+    }
+
+    // What the news file said at the cutoff, and which of it changed the simulations.
+    function renderNews(result) {
+        const news = result.news;
+        show('dash-news-panel', Boolean(news));
+        if (!news) { fill('dash-news'); return; }
+        const none = news.players - news.players_with_current_news;
+        const outside = news.outside_draw.map(p => name(p.player_id)).join(', ');
+        const old = news.records.filter(r => r.status === 'old').length;
+        const conflicting = news.records.filter(r => r.status === 'conflicting').length;
+        fill('dash-news',
+            el('p', {}, el('b', {}, `News cutoff: ${when(news.cutoff)}. `),
+                `Newest news: ${news.newest ? when(news.newest) : 'none for this draw'}. `,
+                `There is no current news for ${none} of the ${news.players} players.`),
+            warnings([
+                old ? `${old} ${old === 1 ? 'record is' : 'records are'} out of date and not used.` : null,
+                conflicting ? `${conflicting} records contradict each other and are not used. Correct them in news.json.` : null,
+                news.too_late ? `${news.too_late} ${news.too_late === 1 ? 'record is' : 'records are'} from after the cutoff and not used.` : null,
+                outside ? `Not in this draw, so not used: ${outside}.` : null,
+            ].filter(Boolean)),
+            news.records.length ? table(['Player', 'Used', 'News', 'Known since', 'Valid until', 'Source'],
+                news.records.map(r => [name(r.player_id), NEWS_STATUS[r.status] || r.status, newsText(r),
+                    when(r.available_at), when(r.expires_at), `${r.source}: ${r.citation}`])) : null,
+            el('p', { class: 'note' }, 'No news about a player does not mean that they are fit. News changes only the chance of withdrawing before the first match, never the chance of winning a match. '
+                + 'Every chance of withdrawing is a number you typed, not a tested estimate.'),
+            el('p', { class: 'note' }, `Version of news.json: ${news.revision}.`));
     }
 
     function meanOwnership(owned, pairs) {
@@ -791,6 +844,7 @@
                 ['Warnings from the model', tally(provider.warnings)],
                 ['Simulations', `${v.scenarios.simulations} runs, seed ${v.scenarios.seed}, fingerprint ${v.scenario_digest.slice(0, 16)}…`],
                 ['Withdrawals', `${v.scenarios.withdrawal_model}; ${v.scenarios.withdrawal_probabilities.length} players listed`],
+                ['News', result.news ? `news.json version ${result.news.revision}, cutoff ${when(result.news.cutoff)}, fingerprint ${result.news.digest.slice(0, 16)}…` : 'no news file'],
                 ['Pool rules', `${v.rules.register_version}; ${provisional} not confirmed yet`],
                 ['Season records', `fingerprint ${v.ledger_history_digest.slice(0, 16)}…`],
                 ['Draw', `${v.draw_provenance.source} ${v.draw_provenance.source_version}`],
@@ -868,6 +922,7 @@
         renderSeason({ ...result.season, names: result.names });
         fill('dash-metrics', renderMetrics(result.recommendation));
         fill('dash-pairs', renderPairs(result));
+        renderNews(result);
         fill('dash-alternatives', renderAlternatives(result));
         renderCompare(result);
         renderImpact(result, previous);
@@ -965,7 +1020,7 @@
             // The files belong to the old event too: never read them for another one.
             $('dash-workbook').value = '';
             $('dash-rankings').value = '';
-            ['dash-season-panel', 'dash-event-panel', 'dash-recommendation-panel', 'dash-alternatives-panel',
+            ['dash-season-panel', 'dash-event-panel', 'dash-recommendation-panel', 'dash-news-panel', 'dash-alternatives-panel',
              'dash-compare-panel', 'dash-rivals-panel', 'dash-plan-panel', 'dash-versions-panel',
              'dash-history-panel', 'dash-mode', 'dash-caution']
                 .forEach(id => show(id, false));

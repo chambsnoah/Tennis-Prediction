@@ -27,6 +27,7 @@ from tennis_api.models.canonical import (
 )
 from tennis_api.model_registry import ModelRegistry
 from tennis_api.models.identity import IdentityRegistry
+from tennis_api.models.information import InformationCollection
 from tennis_pool.history import (
     RecommendationHistory, RecommendationSnapshot, RefreshTrigger, authorize_refresh,
     explain_change,
@@ -41,6 +42,7 @@ from web_interface.files import read_bounded
 from web_interface.history import HistoryJob, HistoryStore, MonitoringInputs, load_monitoring
 from web_interface.jobs import JobRunner
 from web_interface.legacy_data import Gender, LegacyCatalog, PlayerRecord, gender
+from web_interface.news import load_news
 from web_interface.match_simulator import SURFACE_ADJUSTMENTS, simulate_matches
 from web_interface.team_optimizer import optimize_team
 
@@ -199,6 +201,7 @@ class DecisionJob:
     compare: tuple[Pair, ...] | None = field(default=None, repr=False)
     trigger: RefreshTrigger = RefreshTrigger.USER_REQUEST
     scheduled_for: datetime | None = None
+    news: InformationCollection | None = field(default=None, repr=False)
 
 
 # --- job functions (run inside a bounded worker) ---------------------------------
@@ -548,6 +551,12 @@ class LocalServices:
             raise ServiceError("pool_inputs_not_configured", 503)
         return load_season(self.config.pool_root)
 
+    def _news(self) -> InformationCollection | None:
+        """The operator's reviewed news file, re-read for every decision like the season."""
+        assert self.config.pool_root is not None and self.pool is not None
+        return load_news(self.config.pool_root, registry=self.pool.registry,
+                         event_ids=frozenset(e.event_id for e in self.pool.events.values()))
+
     def _now(self) -> datetime:
         now = self.clock()
         if now.tzinfo is None:
@@ -648,7 +657,8 @@ class LocalServices:
             objective=_choice(request, "objective", "expected_points", EVENT_OBJECTIVES),
             season_objective=_choice(request, "season_objective", "expected_season_points",
                                      SEASON_OBJECTIVES),
-            compare=pairs, trigger=trigger, scheduled_for=refresh.scheduled_for)
+            compare=pairs, trigger=trigger, scheduled_for=refresh.scheduled_for,
+            news=self._news())
         result: dict[str, object] = self.runner.run(
             "web_interface.dashboard_jobs:decision_job", job)
         result["history"] = self._record(store, history, event_id, result.get("snapshot"))

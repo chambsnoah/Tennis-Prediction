@@ -246,8 +246,9 @@ the base value for the players they list. `StressedProvider` applies the case
 and keeps `predict(context.swapped())` the complement. It renames the model
 version (`<model>+stress:<case>`) and adds a warning, so an adjusted
 probability never passes as the provider's own. Cases are declared assumptions.
-They do not read news or injury observations, and they do not settle how
-observations should change probabilities; that decision is still open in #27.
+They do not read news or injury observations. The dashboard reads those from
+`news.json`, and they change withdrawal chances only (the owner's decision in
+#27; see [News](operations.md#news)).
 
 `stress_test` re-runs the same search for each case with the base seed. The
 base pick is scored on each case's own scenarios. `base_shortfall` is the
@@ -510,13 +511,14 @@ information cutoff, trigger, the inputs as of the cutoff (draw digest and
 source version, ranking digest, withdrawal probabilities, the ledger history
 digest replayed at the cutoff, a digest of the entries, known rival picks,
 appeal snapshot and later-event prospects the rival model and planner read,
-the information snapshot digest and each cited observation used, scenario digest, count, seed and objectives), the artifact,
+a digest of the news records visible at the cutoff and each cited observation used, scenario digest, count, seed and objectives), the artifact,
 model, calibration and rule versions, and the sheet with its expected points,
 standard error, P(top-3), expected payout and tie count. Its `snapshot_id` is
 the SHA-256 of all of that, so editing a stored snapshot changes its identity.
 A snapshot cannot use information at or after its cutoff, or a cutoff after
-its creation. The dashboard's decision job builds one on every refresh; it
-records no observations yet because the decision does not read any.
+its creation. The dashboard's decision job builds one on every refresh. It
+records as used only the observations that set a withdrawal chance, and none
+when there is no `news.json`.
 
 **History.** `RecommendationHistory` is append-only: snapshots of one event
 are kept in creation order, an identical retry is a no-op, and each schedule

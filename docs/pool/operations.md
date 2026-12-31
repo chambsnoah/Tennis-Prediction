@@ -62,6 +62,8 @@ Files the app reads from it:
 - `events.json` maps each pool event ID to its canonical `Event`.
 - `season.json` (optional) holds the event terms, ledger records, your entry
   ID and the other entries. The dashboard's season view and decisions read it.
+- `news.json` (optional) holds the injury and withdrawal news you have reviewed.
+  See [News](#news).
 - `monitoring.json` (optional) holds the prediction log, model registry and
   refresh schedules for the history view.
 - `history/` turns on snapshot storage. The app appends one hash-chained line
@@ -71,7 +73,7 @@ Files the app reads from it:
 - `artifacts/manifest.json` (optional) pins provider artifacts by size and
   SHA-256.
 
-The app reads `season.json` and `monitoring.json` and never writes them. Edit
+The app reads `season.json`, `news.json` and `monitoring.json` and never writes them. Edit
 them by hand or from Python, then reload the page. The
 [release](#release-the-model) and [monitoring](#monitor-the-model) commands also
 write `monitoring.json`: never edit it while one of them runs. The formats are in the
@@ -400,10 +402,60 @@ The app no longer shows the removed predictions.
 | Ledger evidence (submitted and accepted sheets, activations, points) | Add `LedgerRecord`s to `season.json` | `season.json`, edited by you |
 | Results of matches the model predicted | The [monitoring command](#monitor-the-model) | `monitoring.json` |
 | Season records and other outcomes | `tennis_pool.history.import_results`, which refuses evidence that would change what a stored snapshot saw | Nothing; it returns the updated ledger and prediction log for you to save in `season.json` and `monitoring.json` |
-| News, withdrawals, injuries | Legacy writers only (`pool.merge_research`, `pool.calibrate`) | `pool_optimizer/data/information.json` |
+| News, withdrawals, injuries | Add records to `news.json` (see [News](#news)) | `news.json`, edited by you |
+| The same, for the legacy tool | Legacy writers (`pool.merge_research`, `pool.calibrate`) | `pool_optimizer/data/information.json`, which the dashboard does not read |
 
-The new dashboard does not read news or injury observations yet (#27), and it
-says so in the warning above the team and under "Data and limits".
+### News
+
+The dashboard reads news only from `news.json` in the pool folder. It fetches
+nothing, and it reads the file again for every recommendation. Without the file
+the advice is the same as before, and the page says that it knows no news.
+
+News changes one thing: the chance that a player withdraws before their first
+match.
+
+- A confirmed withdrawal (`withdrawn: true`) sets it to 100%.
+- An injury risk sets it to the `probability` you typed. This is your own
+  assumption. No tested evidence says how big it should be.
+- News never changes the chance of winning a match, so a hurt player who still
+  plays counts as fully fit.
+- Opinions and market changes are shown but never used. `certainty` is stored
+  but never used either: record a withdrawal only when it is confirmed.
+
+Example with an invented player:
+
+```json
+{"schema_version": 1, "revision": "2026-05-03-evening", "observations": [
+  {"schema_version": 1, "player_id": "example:player-b", "event_id": "example:madrid-2026",
+   "tour": "atp", "record_version": 1,
+   "provenance": {"schema_version": 1, "source": "example-news", "source_version": "1",
+                  "source_record_id": "player-b-wrist",
+                  "observed_at": "2026-05-03T14:00:00+00:00",
+                  "available_at": "2026-05-03T14:00:00+00:00",
+                  "ingested_at": "2026-05-03T18:00:00+00:00"},
+   "citation": "https://example.com/report", "certainty": 0.8,
+   "effective_at": "2026-05-03T14:00:00+00:00",
+   "expires_at": "2026-05-06T00:00:00+00:00",
+   "payload": {"schema_version": 1, "probability": 0.3}}]}
+```
+
+- `player_id` comes from `registry.json`. `event_id` is the one inside the event
+  in `events.json`, not the pool's short name. The app refuses unknown ones.
+- `available_at` is when the news came out and `ingested_at` is when you added
+  it. Both must be before the information cutoff, or the record is not used.
+- `expires_at` is when you stop trusting the news. After it, the page shows the
+  record as out of date and does not use it.
+- For a confirmed withdrawal, use the payload
+  `{"schema_version": 1, "withdrawn": true}`.
+- To correct a record, add it again with the same `source` and
+  `source_record_id` and the next `record_version`. Keep the old one.
+- Records that contradict each other are shown, and none of them is used.
+- About six players with an uncertain chance is the most the app can play out.
+  With more, it may stop and ask you to keep the most important ones.
+
+The Team page shows the news cutoff, the newest news, how many players have no
+current news, and every record with the reason it was or was not used. An error
+in the file stops the advice, so that news is never dropped without a word.
 
 To compare a season workbook with the ledger, use
 `tennis_pool.ledger.reconcile_workbook`. It lists each difference and counts

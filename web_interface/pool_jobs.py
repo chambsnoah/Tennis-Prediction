@@ -14,7 +14,9 @@ from contextlib import contextmanager
 
 import numpy as np
 
-from tennis_pool.optimizer import ScenarioSet, _gate, build_scenarios, recommend
+from tennis_pool.optimizer import (
+    ScenarioSet, TooManyWithdrawalPatterns, _gate, build_scenarios, recommend,
+)
 from tennis_pool.rules import ProvisionalRulesWarning, UnresolvedRulesError
 from web_interface.artifacts import load_provider
 from web_interface.errors import ServiceError
@@ -32,6 +34,8 @@ def _pool_errors() -> Iterator[None]:
         raise
     except UnresolvedRulesError:
         raise ServiceError("rules_unresolved", 409) from None
+    except TooManyWithdrawalPatterns:
+        raise ServiceError("too_many_withdrawal_risks", 422) from None
     except (ValueError, TypeError, KeyError):
         # Pool validation messages can quote inputs; return a stable code instead.
         raise ServiceError("invalid_pool_request", 422) from None
