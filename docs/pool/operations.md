@@ -85,16 +85,27 @@ Start the app. It listens on `127.0.0.1` only:
 TENNIS_POOL_ROOT=~/tennis-pool uv run --locked --extra web --extra excel --extra simulation python -m web_interface
 ```
 
-Open `http://127.0.0.1:5000` (or pass `--port`). The dashboard walks one
-event: import the event workbook, load the season, then refresh the
-recommendation.
+Open `http://127.0.0.1:5000` (or pass `--port`). The Pool page works on
+one event at a time:
+
+1. Under Settings, choose the event. Add its Excel file and the rankings file.
+2. Choose "Get recommendation". The Team section then shows your five players
+   and their backups, with the limits of the estimate above them.
+3. The other sections show the rivals, your season, past recommendations, and
+   the data dates and limits. "Load season" and "Load history" also work
+   without a recommendation.
+
+The season goal, the model, the number of simulations and the random seed are
+under "More settings". On a phone, Settings is below the team.
 
 No provider loader is on by default, so the scenario, recommend and decision
 routes answer `no_provider_loader`. Until a model is released (see
 [Release the Model](#release-the-model)), the dashboard can preview workbooks
 and show the season and history, and the recommendation steps cannot run on
 real data. Pool routes also run in strict rule mode by default and answer
-`rules_unresolved` while commissioner decisions are provisional. Set `allow_provisional` only for development.
+`rules_unresolved` while commissioner decisions are provisional. In the
+app, "Use pool rules that are not confirmed yet" under "More settings" sets
+`allow_provisional`. Use it only for development.
 
 ## Release the Model
 
@@ -137,8 +148,8 @@ without a new approval.
    ```
 
    Training takes a while. Note the printed `artifact` and `artifact_sha256`.
-3. **Start the app with the model turned on**, and choose the artifact in the
-   dashboard:
+3. **Start the app with the model turned on**, and choose the model
+   under "More settings" on the Pool page:
 
    ```bash
    TENNIS_POOL_ROOT=~/tennis-pool uv run --locked --all-extras python -m web_interface --released-model
@@ -182,7 +193,7 @@ uv run --locked --all-extras python -m web_interface.release rollback \
   --approved-by "<your name>" --reason "<why>"
 ```
 
-Then choose the earlier artifact in the dashboard. A running app refuses new
+Then choose the earlier model under "More settings" on the Pool page. A running app refuses new
 requests for the other model at once, but a recommendation it had already
 started still finishes and is saved. Restart the app if it was started before
 the earlier model was released, because it reads the list of artifacts only
@@ -392,7 +403,7 @@ The app no longer shows the removed predictions.
 | News, withdrawals, injuries | Legacy writers only (`pool.merge_research`, `pool.calibrate`) | `pool_optimizer/data/information.json` |
 
 The new dashboard does not read news or injury observations yet (#27), and it
-says so in its coverage warnings.
+says so in the warning above the team and under "Data and limits".
 
 To compare a season workbook with the ledger, use
 `tennis_pool.ledger.reconcile_workbook`. It lists each difference and counts

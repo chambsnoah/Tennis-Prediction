@@ -2,455 +2,408 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Tennis Prediction System</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <meta name="color-scheme" content="light dark">
+    <title>Tennis pool</title>
     <link rel="icon" type="image/svg+xml" href="favicon.ico">
-    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css" rel="stylesheet">
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="styles.css">
 </head>
 <body>
+    <a class="skip-link" href="#main">Skip to the page</a>
     <div class="app-container">
-        <!-- Header -->
-        <header class="header">
-            <div class="header-content">
-                <div class="logo">
-                    <i class="fas fa-baseball"></i>
-                    <h1>Tennis Prediction System</h1>
-                </div>
-                <nav class="nav-tabs">
-                    <button class="nav-tab active" data-tab="pool-dashboard">
-                        <i class="fas fa-clipboard-list"></i>
-                        Pool Dashboard
-                    </button>
-                    <button class="nav-tab" data-tab="match-prediction">
-                        <i class="fas fa-chart-line"></i>
-                        Match Prediction
-                    </button>
-                    <button class="nav-tab" data-tab="bracket-view">
-                        <i class="fas fa-sitemap"></i>
-                        Tournament Bracket
-                    </button>
-                    <button class="nav-tab" data-tab="player-analysis">
-                        <i class="fas fa-user"></i>
-                        Player Analysis
-                    </button>
-                    <button class="nav-tab" data-tab="optimization">
-                        <i class="fas fa-cogs"></i>
-                        Team Optimization
-                    </button>
-                </nav>
-            </div>
+        <header class="side">
+            <p class="brand">Tennis pool</p>
+            <nav class="nav-tabs" aria-label="Pages">
+                <button class="nav-tab active" type="button" data-tab="pool-dashboard" aria-current="page">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14v16H5zM9 9h6M9 13h6"/></svg>
+                    <span>Pool</span>
+                </button>
+                <button class="nav-tab" type="button" data-tab="match-prediction">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 18l5-6 4 3 7-9"/></svg>
+                    <span>Match</span>
+                </button>
+                <button class="nav-tab" type="button" data-tab="bracket-view">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h6v6h6M4 17h6v-6M16 11h4"/></svg>
+                    <span>Draw</span>
+                </button>
+                <button class="nav-tab" type="button" data-tab="player-analysis">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 12a4 4 0 100-8 4 4 0 000 8zM4 21c1-5 15-5 16 0"/></svg>
+                    <span>Player</span>
+                </button>
+                <button class="nav-tab" type="button" data-tab="optimization">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h10"/></svg>
+                    <span>Budget team</span>
+                </button>
+            </nav>
         </header>
 
-        <!-- Main Content -->
-        <main class="main-content">
-            <!-- Pool Dashboard Tab: event decision in season context -->
+        <main class="main-content" id="main" tabindex="-1">
+            <!-- Pool: event decision in season context -->
             <div class="tab-content active" id="pool-dashboard">
-                <div class="section-header">
-                    <h2><i class="fas fa-clipboard-list"></i> Pool Dashboard</h2>
-                    <p>One event decision in its season context. Estimates are model-conditional, never guarantees.</p>
+                <div class="page-head">
+                    <div>
+                        <h1 id="dash-title">Pool</h1>
+                        <p class="mode" id="dash-mode" hidden></p>
+                    </div>
+                    <p class="note" id="dash-dates"></p>
                 </div>
 
-                <div class="dash-panel" id="dash-setup">
-                    <h3>1. Event and inputs</h3>
-                    <div class="dash-grid">
-                        <label class="dash-field">Pool event
+                <div class="subtabs" id="dash-tabs" role="tablist" aria-label="Pool sections">
+                    <button type="button" role="tab" id="dash-tab-team" aria-controls="dash-view-team" aria-selected="true">Team</button>
+                    <button type="button" role="tab" id="dash-tab-rivals" aria-controls="dash-view-rivals" aria-selected="false" tabindex="-1">Rivals</button>
+                    <button type="button" role="tab" id="dash-tab-season" aria-controls="dash-view-season" aria-selected="false" tabindex="-1">Season</button>
+                    <button type="button" role="tab" id="dash-tab-history" aria-controls="dash-view-history" aria-selected="false" tabindex="-1">History</button>
+                    <button type="button" role="tab" id="dash-tab-data" aria-controls="dash-view-data" aria-selected="false" tabindex="-1">Data and limits</button>
+                </div>
+
+                <div class="message" id="dash-status" role="status"></div>
+                <div class="message" id="dash-caution" data-kind="warn" hidden></div>
+
+                <div class="pool-grid">
+                    <div class="views">
+                        <div class="view" id="dash-view-team" role="tabpanel" aria-labelledby="dash-tab-team">
+                            <div class="panel empty">
+                                <h2>No team yet</h2>
+                                <ol>
+                                    <li>Under Settings, choose the event.</li>
+                                    <li>Add the event's Excel file and the rankings file.</li>
+                                    <li>Choose "Get recommendation". Your five players and their backups appear here.</li>
+                                </ol>
+                            </div>
+                            <section class="panel" id="dash-recommendation-panel" hidden>
+                                <h2>Recommended team</h2>
+                                <div id="dash-metrics"></div>
+                                <div id="dash-pairs"></div>
+                            </section>
+                            <section class="panel" id="dash-compare-panel" hidden>
+                                <h2>Compare and changes</h2>
+                                <div id="dash-compare"></div>
+                                <div id="dash-impact"></div>
+                            </section>
+                            <section class="panel" id="dash-alternatives-panel" hidden>
+                                <h2>Other teams</h2>
+                                <div id="dash-alternatives"></div>
+                            </section>
+                            <section class="panel" id="dash-event-panel" hidden>
+                                <h2>Your sheet for this event</h2>
+                                <div id="dash-event-state"></div>
+                            </section>
+                        </div>
+
+                        <div class="view" id="dash-view-rivals" role="tabpanel" aria-labelledby="dash-tab-rivals" hidden>
+                            <div class="panel empty">
+                                <h2>No rival estimates yet</h2>
+                                <p>Get a recommendation first. This page then shows which rival picks are known and which are only estimated.</p>
+                            </div>
+                            <section class="panel" id="dash-rivals-panel" hidden>
+                                <h2>What rivals may pick</h2>
+                                <div id="dash-ownership"></div>
+                                <div id="dash-rivals"></div>
+                            </section>
+                        </div>
+
+                        <div class="view" id="dash-view-season" role="tabpanel" aria-labelledby="dash-tab-season" hidden>
+                            <div class="view-actions">
+                                <button class="btn" id="dash-season" type="button">Load season</button>
+                                <span class="note">Reads season.json from your pool folder.</span>
+                            </div>
+                            <div class="panel empty">
+                                <h2>Season not loaded</h2>
+                                <p>Choose "Load season" to see the standings, the picks you have left and the calendar. The plan for later events comes with a recommendation.</p>
+                            </div>
+                            <section class="panel" id="dash-season-panel" hidden>
+                                <h2>Your season</h2>
+                                <div id="dash-own"></div>
+                                <div id="dash-standings"></div>
+                                <div id="dash-calendar"></div>
+                            </section>
+                            <section class="panel" id="dash-plan-panel" hidden>
+                                <h2>Use now or save for later</h2>
+                                <div id="dash-plan"></div>
+                            </section>
+                        </div>
+
+                        <div class="view" id="dash-view-history" role="tabpanel" aria-labelledby="dash-tab-history" hidden>
+                            <div class="view-actions">
+                                <button class="btn" id="dash-history" type="button">Load history</button>
+                                <span class="note">Past recommendations and how well the model has done.</span>
+                            </div>
+                            <div class="panel empty">
+                                <h2>History not loaded</h2>
+                                <p>Choose "Load history" to see earlier recommendations for this event and the checks on the model.</p>
+                            </div>
+                            <section class="panel" id="dash-history-panel" hidden>
+                                <h2>History and model checks</h2>
+                                <div id="dash-refresh"></div>
+                                <div id="dash-snapshots"></div>
+                                <div id="dash-changes"></div>
+                                <div id="dash-monitoring"></div>
+                                <div id="dash-models"></div>
+                            </section>
+                        </div>
+
+                        <div class="view" id="dash-view-data" role="tabpanel" aria-labelledby="dash-tab-data" hidden>
+                            <div class="panel empty">
+                                <h2>Nothing to report yet</h2>
+                                <p>Get a recommendation first. This page then lists the dates, files, model and limits behind it.</p>
+                            </div>
+                            <section class="panel" id="dash-versions-panel" hidden>
+                                <h2>Dates, sources and limits</h2>
+                                <div id="dash-versions"></div>
+                            </section>
+                        </div>
+                    </div>
+
+                    <form class="panel settings" id="dash-setup">
+                        <h2>Settings</h2>
+                        <label class="field">Event
                             <select id="dash-event"></select>
                         </label>
-                        <label class="dash-field">Model artifact
-                            <select id="dash-artifact"></select>
+                        <label class="field">Event file (Excel)
+                            <input id="dash-workbook" type="file" accept=".xlsx,.xlsm" aria-describedby="dash-workbook-help">
+                            <small id="dash-workbook-help">The workbook with the draw.</small>
                         </label>
-                        <label class="dash-field">Event objective
+                        <label class="field">Rankings file (JSON)
+                            <input id="dash-rankings" type="file" accept=".json,application/json" aria-describedby="dash-rankings-help">
+                            <small id="dash-rankings-help">Rankings on the first day. Needed to score upsets by unseeded players.</small>
+                        </label>
+                        <label class="field">What matters most
                             <select id="dash-objective">
-                                <option value="expected_points">Expected points</option>
-                                <option value="robust">Robust (downside tail)</option>
-                                <option value="p_top3">P(top-3)</option>
-                                <option value="expected_payout">Expected payout</option>
+                                <option value="expected_points">Most points on average</option>
+                                <option value="robust">Avoiding a bad week</option>
+                                <option value="p_top3">Best chance of a top-3 finish</option>
+                                <option value="expected_payout">Most prize money on average</option>
                             </select>
                         </label>
-                        <label class="dash-field">Season objective
-                            <select id="dash-season-objective">
-                                <option value="expected_season_points">Expected season points</option>
-                                <option value="p_season_top3">P(season top-3)</option>
-                                <option value="expected_season_payout">Expected season payout</option>
-                            </select>
-                        </label>
-                        <label class="dash-field">Simulations
-                            <input id="dash-simulations" type="number" min="1" max="20000" value="2000">
-                        </label>
-                        <label class="dash-field">Seed
-                            <input id="dash-seed" type="number" min="0" value="2026">
-                        </label>
-                    </div>
-                    <div class="dash-grid">
-                        <label class="dash-field">Event workbook (draw)
-                            <input id="dash-workbook" type="file" accept=".xlsx,.xlsm">
-                        </label>
-                        <label class="dash-field">First-day rankings (JSON list of ranking snapshots)
-                            <input id="dash-rankings" type="file" accept=".json,application/json">
-                        </label>
-                        <label class="dash-field">Workbook format
-                            <select id="dash-format">
-                                <option value="GS128">GS128 (Slam)</option>
-                                <option value="M7">M7 (Masters, 7 rounds)</option>
-                                <option value="M6">M6 (Monte Carlo, Paris)</option>
-                            </select>
-                        </label>
-                        <label class="dash-field dash-check">
-                            <input id="dash-provisional" type="checkbox">
-                            Use provisional rule interpretations (strict mode refuses until the rules are resolved)
-                        </label>
-                    </div>
-                    <div class="dash-actions">
-                        <button class="optimize-btn" id="dash-preview" type="button"><i class="fas fa-file-import"></i> Import draw</button>
-                        <button class="optimize-btn" id="dash-season" type="button"><i class="fas fa-table"></i> Load season</button>
-                        <button class="optimize-btn" id="dash-decide" type="button"><i class="fas fa-sync"></i> Refresh recommendation</button>
-                        <button class="optimize-btn" id="dash-history" type="button"><i class="fas fa-history"></i> History and monitoring</button>
-                    </div>
-                    <p class="dash-status" id="dash-status" role="status"></p>
-                    <div id="dash-draw"></div>
-                </div>
+                        <button class="btn main" id="dash-decide" type="submit">Get recommendation</button>
+                        <button class="btn quiet" id="dash-preview" type="button">Only check the event file</button>
+                        <div id="dash-draw"></div>
 
-                <div class="dash-banner" id="dash-mode" hidden></div>
-
-                <div class="dash-columns">
-                    <div class="dash-panel" id="dash-season-panel" hidden>
-                        <h3>2. Season state</h3>
-                        <div id="dash-own"></div>
-                        <div id="dash-standings"></div>
-                        <div id="dash-calendar"></div>
-                    </div>
-                    <div class="dash-panel" id="dash-event-panel" hidden>
-                        <h3>This event</h3>
-                        <div id="dash-event-state"></div>
-                    </div>
-                </div>
-
-                <div class="dash-panel" id="dash-recommendation-panel" hidden>
-                    <h3>3. Recommended sheet</h3>
-                    <div id="dash-metrics"></div>
-                    <div id="dash-pairs"></div>
-                    <div id="dash-alternatives"></div>
-                </div>
-
-                <div class="dash-panel" id="dash-compare-panel" hidden>
-                    <h3>Locked sheet and refresh impact</h3>
-                    <div id="dash-compare"></div>
-                    <div id="dash-impact"></div>
-                </div>
-
-                <div class="dash-panel" id="dash-rivals-panel" hidden>
-                    <h3>4. Rival picks: known versus estimated</h3>
-                    <div class="dash-columns">
-                        <div id="dash-rivals"></div>
-                        <div id="dash-ownership"></div>
-                    </div>
-                </div>
-
-                <div class="dash-panel" id="dash-plan-panel" hidden>
-                    <h3>5. Season plan and preservation</h3>
-                    <div id="dash-plan"></div>
-                </div>
-
-                <div class="dash-panel" id="dash-versions-panel" hidden>
-                    <h3>6. Cutoffs, versions and coverage</h3>
-                    <div id="dash-versions"></div>
-                </div>
-
-                <div class="dash-panel" id="dash-history-panel" hidden>
-                    <h3>7. Recommendation history and monitoring</h3>
-                    <div id="dash-refresh"></div>
-                    <div id="dash-snapshots"></div>
-                    <div id="dash-changes"></div>
-                    <div id="dash-monitoring"></div>
-                    <div id="dash-models"></div>
+                        <details class="more" id="dash-more">
+                            <summary>More settings</summary>
+                            <label class="check">
+                                <input id="dash-provisional" type="checkbox" aria-describedby="dash-provisional-help">
+                                Use rules that are not confirmed yet
+                            </label>
+                            <small id="dash-provisional-help">Some 2026 pool rules are still our best reading. Without this, the app gives no advice until they are confirmed.</small>
+                            <label class="field">Season goal
+                                <select id="dash-season-objective">
+                                    <option value="expected_season_points">Most season points on average</option>
+                                    <option value="p_season_top3">Best chance of a top-3 season</option>
+                                    <option value="expected_season_payout">Most season prize money on average</option>
+                                </select>
+                            </label>
+                            <label class="field">Draw size
+                                <select id="dash-format" aria-describedby="dash-format-help">
+                                    <option value="GS128">Grand Slam (7 rounds)</option>
+                                    <option value="M7">Masters (7 rounds)</option>
+                                    <option value="M6">Masters (6 rounds: Monte Carlo, Paris)</option>
+                                </select>
+                                <small id="dash-format-help">Set for you when you choose an event.</small>
+                            </label>
+                            <label class="field">Prediction model
+                                <select id="dash-artifact"></select>
+                            </label>
+                            <label class="field">Number of simulations
+                                <input id="dash-simulations" type="number" min="1" max="20000" value="2000" aria-describedby="dash-simulations-help">
+                                <small id="dash-simulations-help">How many times the event is played out. More is steadier but slower. At most 20,000.</small>
+                            </label>
+                            <label class="field">Random seed
+                                <input id="dash-seed" type="number" min="0" value="2026" aria-describedby="dash-seed-help">
+                                <small id="dash-seed-help">The same number gives the same result again.</small>
+                            </label>
+                        </details>
+                    </form>
                 </div>
             </div>
 
-            <!-- Match Prediction Tab -->
+            <!-- Match: simulate one match -->
             <div class="tab-content" id="match-prediction">
-                <div class="section-header">
-                    <h2><i class="fas fa-chart-line"></i> Match Prediction</h2>
-                    <p>Simulate matches between two players</p>
-                    <p class="selection-note"></p>
+                <div class="page-head">
+                    <div>
+                        <h1>Match</h1>
+                        <p>Play one match many times and count who wins.</p>
+                    </div>
+                    <div class="pickers">
+                        <label class="field">Tournament <select id="match-tournament" data-pick="tournament"></select></label>
+                        <label class="field">Division <select id="match-gender" data-pick="gender">
+                            <option value="female">Women's singles</option>
+                            <option value="male">Men's singles</option>
+                        </select></label>
+                    </div>
                 </div>
+                <div class="message" data-kind="warn">This is a rough simulation, not a tested prediction. It uses two made-up strength numbers per player, not real match statistics.</div>
+                <div class="message" id="match-message" role="alert"></div>
 
-                <div class="prediction-container">
-                    <div class="player-selection">
-                        <div class="player-card">
-                            <h3>Player 1</h3>
-                            <select id="player1-select" class="player-select">
-                                <option value="">Select Player 1</option>
-                            </select>
-                            <div class="player-stats" id="player1-stats"></div>
+                <form class="panel" id="match-form">
+                    <div class="versus">
+                        <div>
+                            <label class="field">First player
+                                <select id="player1-select"><option value="">Choose a player</option></select>
+                            </label>
+                            <dl class="facts small" id="player1-stats"></dl>
                         </div>
-
-                        <div class="vs-section">
-                            <div class="vs-circle">VS</div>
-                            <button class="simulate-btn" id="simulate-match">
-                                <i class="fas fa-play"></i>
-                                Simulate Match
-                            </button>
-                        </div>
-
-                        <div class="player-card">
-                            <h3>Player 2</h3>
-                            <select id="player2-select" class="player-select">
-                                <option value="">Select Player 2</option>
-                            </select>
-                            <div class="player-stats" id="player2-stats"></div>
+                        <div>
+                            <label class="field">Second player
+                                <select id="player2-select"><option value="">Choose a player</option></select>
+                            </label>
+                            <dl class="facts small" id="player2-stats"></dl>
                         </div>
                     </div>
-
-                    <div class="simulation-controls">
-                        <div class="control-group">
-                            <label for="sets-to-win">Match Length:</label>
+                    <div class="row">
+                        <label class="field">Match length
                             <select id="sets-to-win">
-                                <option value="2">Best of 3</option>
-                                <option value="3" selected>Best of 5</option>
+                                <option value="2">Best of 3 sets</option>
+                                <option value="3" selected>Best of 5 sets</option>
                             </select>
-                        </div>
-                        <div class="control-group">
-                            <label for="simulation-count">Simulations:</label>
-                            <select id="simulation-count">
-                                <option value="100">100</option>
-                                <option value="500" selected>500</option>
-                                <option value="1000">1000</option>
-                                <option value="5000">5000</option>
-                            </select>
-                        </div>
-                        <div class="control-group">
-                            <label for="tournament-surface">Surface:</label>
+                        </label>
+                        <label class="field">Surface
                             <select id="tournament-surface">
-                                <option value="hard">Hard Court</option>
+                                <option value="hard">Hard court</option>
                                 <option value="clay">Clay</option>
                                 <option value="grass" selected>Grass</option>
                             </select>
-                        </div>
+                        </label>
+                        <label class="field">Number of simulations
+                            <select id="simulation-count">
+                                <option value="100">100</option>
+                                <option value="500" selected>500</option>
+                                <option value="1000">1,000</option>
+                                <option value="5000">5,000</option>
+                            </select>
+                        </label>
+                        <button class="btn main" id="simulate-match" type="submit">Simulate match</button>
                     </div>
+                </form>
 
-                    <div class="results-section" id="match-results" style="display: none;">
-                        <div class="results-header">
-                            <h3>Match Results</h3>
-                            <div class="win-probability">
-                                <div class="prob-bar">
-                                    <div class="prob-fill" id="prob-fill"></div>
-                                </div>
-                                <div class="prob-labels">
-                                    <span id="player1-prob">50%</span>
-                                    <span id="player2-prob">50%</span>
-                                </div>
-                                <p class="dash-note" id="match-note" hidden></p>
-                            </div>
-                        </div>
-                        
-                        <div class="stats-grid">
-                            <div class="stat-card">
-                                <h4>Match Wins</h4>
-                                <div class="stat-comparison">
-                                    <div class="stat-item">
-                                        <span class="stat-label" id="p1-name">Player 1</span>
-                                        <span class="stat-value" id="p1-wins">0</span>
-                                    </div>
-                                    <div class="stat-item">
-                                        <span class="stat-label" id="p2-name">Player 2</span>
-                                        <span class="stat-value" id="p2-wins">0</span>
-                                    </div>
-                                </div>
-                            </div>
-
-                            <div class="stat-card">
-                                <h4>Average Points Won</h4>
-                                <p class="stat-unavailable">Unavailable</p>
-                            </div>
-
-                            <div class="stat-card">
-                                <h4>Average Sets Won</h4>
-                                <p class="stat-unavailable">Unavailable</p>
-                            </div>
-                        </div>
-
-                        <div class="detailed-stats">
-                            <h4>Detailed Statistics</h4>
-                            <div class="stats-table">
-                                <table>
-                                    <thead>
-                                        <tr>
-                                            <th>Statistic</th>
-                                            <th id="detailed-p1-name">Player 1</th>
-                                            <th id="detailed-p2-name">Player 2</th>
-                                        </tr>
-                                    </thead>
-                                    <tbody id="detailed-stats-body">
-                                        <!-- Populated by JavaScript -->
-                                    </tbody>
-                                </table>
-                            </div>
-                        </div>
-                    </div>
+                <div class="panel empty" id="match-empty">
+                    <h2>No result yet</h2>
+                    <p>Choose two players, then "Simulate match".</p>
                 </div>
+                <section class="panel" id="match-results" tabindex="-1" aria-labelledby="match-heading" hidden>
+                    <h2 id="match-heading">Simulation result</h2>
+                    <div class="split-labels">
+                        <p><span id="player1-prob"></span><b id="p1-wins"></b></p>
+                        <p><span id="player2-prob"></span><b id="p2-wins"></b></p>
+                    </div>
+                    <div class="split" aria-hidden="true"><i id="prob-fill"></i></div>
+                    <p class="message" data-kind="warn" id="match-note" hidden></p>
+                    <p class="note">Score, sets, points and match length are not available. The app has no tested way to estimate them.</p>
+                </section>
             </div>
 
-            <!-- Tournament Bracket Tab -->
+            <!-- Draw: first-round matches -->
             <div class="tab-content" id="bracket-view">
-                <div class="section-header">
-                    <h2><i class="fas fa-sitemap"></i> Tournament Bracket</h2>
-                    <p>First-round matches of each tournament</p>
-                </div>
-
-                <div class="tournament-controls">
-                    <div class="control-group">
-                        <label for="tournament-select">Tournament:</label>
-                        <select id="tournament-select"></select>
+                <div class="page-head">
+                    <div>
+                        <h1>First round</h1>
+                        <p id="bracket-summary"></p>
                     </div>
-                    <div class="control-group">
-                        <label for="gender-select">Division:</label>
-                        <select id="gender-select">
-                            <option value="female">Women's Singles</option>
-                            <option value="male">Men's Singles</option>
-                        </select>
+                    <div class="pickers">
+                        <label class="field">Tournament <select id="tournament-select" data-pick="tournament"></select></label>
+                        <label class="field">Division <select id="gender-select" data-pick="gender">
+                            <option value="female">Women's singles</option>
+                            <option value="male">Men's singles</option>
+                        </select></label>
                     </div>
                 </div>
-
-                <div class="bracket-container">
-                    <div class="bracket-scroll">
-                        <div id="bracket-display">
-                            <!-- Bracket will be populated here -->
-                        </div>
-                    </div>
+                <div class="message" id="bracket-message" role="alert"></div>
+                <div class="chips" id="quarter-filter" role="group" aria-label="Part of the draw" hidden>
+                    <button type="button" data-quarter="all" aria-pressed="true">All</button>
+                    <button type="button" data-quarter="0" aria-pressed="false">Top quarter</button>
+                    <button type="button" data-quarter="1" aria-pressed="false">Second quarter</button>
+                    <button type="button" data-quarter="2" aria-pressed="false">Third quarter</button>
+                    <button type="button" data-quarter="3" aria-pressed="false">Bottom quarter</button>
                 </div>
+                <div id="bracket-display"></div>
             </div>
 
-            <!-- Player Analysis Tab -->
+            <!-- Player: look up one player -->
             <div class="tab-content" id="player-analysis">
-                <div class="section-header">
-                    <h2><i class="fas fa-user"></i> Player Analysis</h2>
-                    <p>Look up one player in the tournament's player list</p>
-                    <p class="selection-note"></p>
-                </div>
-
-                <div class="analysis-container">
-                    <div class="player-search">
-                        <input type="text" id="player-search" placeholder="Search for a player...">
-                        <div class="search-results" id="search-results"></div>
+                <div class="page-head">
+                    <div>
+                        <h1>Player</h1>
+                        <p>Look up one player in a tournament's player list.</p>
                     </div>
-
-                    <div class="player-profile" id="player-profile" style="display: none;">
-                        <div class="profile-header">
-                            <h3 id="profile-name">Player Name</h3>
-                            <div class="profile-badges">
-                                <span class="seed-badge" id="profile-seed">Rank #1</span>
-                                <span class="cost-badge" id="profile-cost">$25,000</span>
-                            </div>
-                        </div>
-
-                        <div class="profile-stats">
-                            <div class="stat-group">
-                                <h4>Performance Factors</h4>
-                                <div class="factor-bars">
-                                    <div class="factor-bar">
-                                        <label>Positive Factor</label>
-                                        <div class="bar">
-                                            <div class="bar-fill" id="p-factor-bar"></div>
-                                            <span id="p-factor-value">0%</span>
-                                        </div>
-                                    </div>
-                                    <div class="factor-bar">
-                                        <label>Negative Factor</label>
-                                        <div class="bar">
-                                            <div class="bar-fill negative" id="n-factor-bar"></div>
-                                            <span id="n-factor-value">0%</span>
-                                        </div>
-                                    </div>
-                                </div>
-                            </div>
-
-                            <div class="stat-group">
-                                <h4>Tournament History</h4>
-                                <p class="dash-note">Not available: this app has no past results to show.</p>
-                            </div>
-                        </div>
+                    <div class="pickers">
+                        <label class="field">Tournament <select id="player-tournament" data-pick="tournament"></select></label>
+                        <label class="field">Division <select id="player-gender" data-pick="gender">
+                            <option value="female">Women's singles</option>
+                            <option value="male">Men's singles</option>
+                        </select></label>
                     </div>
                 </div>
+                <div class="message" id="player-message" role="alert"></div>
+                <form class="panel" id="player-form" role="search">
+                    <label class="field" for="player-search">Player name</label>
+                    <div class="search-row">
+                        <input type="text" id="player-search" autocomplete="off" aria-describedby="search-count">
+                        <button class="btn main" id="find-player" type="submit">Find player</button>
+                    </div>
+                    <p class="note" id="search-count" role="status">Type at least two letters.</p>
+                    <ul class="search-results" id="search-results" hidden></ul>
+                </form>
+                <div class="panel empty" id="player-empty">
+                    <h2>No player chosen</h2>
+                    <p>Search for a name, then choose it from the list.</p>
+                </div>
+                <section class="panel" id="player-profile" aria-labelledby="profile-name" hidden>
+                    <h2 id="profile-name" tabindex="-1"></h2>
+                    <dl class="facts" id="profile-facts"></dl>
+                    <p class="note">The boost and the weakness are made-up strength numbers from this tournament's file. They are not match statistics. Past results are not available in this app.</p>
+                </section>
             </div>
 
-            <!-- Team Optimization Tab -->
+            <!-- Budget team: best team for a budget -->
             <div class="tab-content" id="optimization">
-                <div class="section-header">
-                    <h2><i class="fas fa-cogs"></i> Team Optimization</h2>
-                    <p>Find the highest-scoring team that fits the budget</p>
+                <div class="page-head">
+                    <div>
+                        <h1>Budget team</h1>
+                        <p>Find the team with the most points that fits a budget.</p>
+                    </div>
+                    <div class="pickers">
+                        <label class="field">Tournament <select id="opt-tournament" data-pick="tournament"></select></label>
+                        <label class="field">Division <select id="opt-gender" data-pick="gender">
+                            <option value="female">Women's singles</option>
+                            <option value="male">Men's singles</option>
+                        </select></label>
+                    </div>
                 </div>
-
-                <div class="optimization-container">
-                    <div class="optimization-controls">
-                        <div class="control-group">
-                            <label for="opt-tournament">Tournament:</label>
-                            <select id="opt-tournament"></select>
-                        </div>
-                        <div class="control-group">
-                            <label for="opt-gender">Division:</label>
-                            <select id="opt-gender">
-                                <option value="female">Women's Singles</option>
-                                <option value="male">Men's Singles</option>
-                            </select>
-                        </div>
-                        <div class="control-group">
-                            <label for="budget">Budget:</label>
+                <div class="message" data-kind="warn">This uses the points file of a past tournament. It is not advice for your current pool.</div>
+                <div class="message" id="team-message" role="alert"></div>
+                <form class="panel" id="team-form" novalidate>
+                    <div class="row">
+                        <label class="field">Budget ($)
                             <input type="number" id="budget" value="100000" min="50000" max="200000" step="5000">
-                        </div>
-                        <div class="control-group">
-                            <label for="team-size">Team Size:</label>
+                        </label>
+                        <label class="field">Team size
                             <select id="team-size">
-                                <option value="6">6 Players</option>
-                                <option value="8" selected>8 Players</option>
-                                <option value="10">10 Players</option>
+                                <option value="6">6 players</option>
+                                <option value="8" selected>8 players</option>
+                                <option value="10">10 players</option>
                             </select>
-                        </div>
+                        </label>
+                        <button class="btn main" id="run-optimization" type="submit">Find best team</button>
                     </div>
-
-                    <button class="optimize-btn" id="run-optimization">
-                        <i class="fas fa-rocket"></i>
-                        Run Optimization
-                    </button>
-
-                    <div class="optimization-results" id="optimization-results" style="display: none;">
-                        <div class="results-summary">
-                            <h3>Optimal Team</h3>
-                            <div class="summary-stats">
-                                <div class="summary-stat">
-                                    <span class="stat-label">Total Score</span>
-                                    <span class="stat-value" id="total-score">0</span>
-                                </div>
-                                <div class="summary-stat">
-                                    <span class="stat-label">Total Cost</span>
-                                    <span class="stat-value" id="total-cost">$0</span>
-                                </div>
-                                <div class="summary-stat">
-                                    <span class="stat-label">Budget Used</span>
-                                    <span class="stat-value" id="budget-used">0%</span>
-                                </div>
-                            </div>
-                        </div>
-
-                        <div class="team-roster">
-                            <h4>Team Roster</h4>
-                            <div class="roster-grid" id="roster-grid">
-                                <!-- Team roster will be populated here -->
-                            </div>
-                        </div>
-                    </div>
+                </form>
+                <div class="panel empty" id="team-empty">
+                    <h2>No team yet</h2>
+                    <p>Set a budget and a team size, then "Find best team".</p>
                 </div>
+                <section class="panel" id="optimization-results" tabindex="-1" aria-labelledby="team-heading" hidden>
+                    <h2 id="team-heading">Best team for this budget</h2>
+                    <dl class="facts">
+                        <div><dt>Total points</dt><dd id="total-score"></dd></div>
+                        <div><dt>Total cost</dt><dd id="total-cost"></dd></div>
+                        <div><dt>Budget used</dt><dd id="budget-used"></dd></div>
+                    </dl>
+                    <div class="scroller"><table>
+                        <thead><tr><th scope="col">Player</th><th scope="col" class="num">Place in list</th><th scope="col" class="num">Cost</th><th scope="col" class="num">Points</th><th scope="col" class="num">Boost</th></tr></thead>
+                        <tbody id="roster-grid"></tbody>
+                    </table></div>
+                </section>
             </div>
         </main>
-
-        <!-- Loading Overlay -->
-        <div class="loading-overlay" id="loading-overlay">
-            <div class="loading-spinner">
-                <i class="fas fa-baseball fa-spin"></i>
-                <p>Processing...</p>
-            </div>
-        </div>
     </div>
 
     <script src="app.js"></script>

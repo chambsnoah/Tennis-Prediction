@@ -7,33 +7,34 @@
     'use strict';
 
     const MESSAGES = {
-        rules_unresolved: 'Strict mode: the 2026 rule interpretations are still provisional. Tick "Use provisional rule interpretations" to proceed with the recorded development assumptions.',
-        deadline_passed: 'The deadline has passed: recommendations are disabled and the sheet cannot be re-selected. Monitoring only.',
+        rules_unresolved: 'Some 2026 pool rules are not confirmed yet, so the app stops here. To go on with our best reading of them, tick "Use rules that are not confirmed yet" under More settings.',
+        deadline_passed: 'The deadline has passed. The app gives no more advice for this event and your sheet cannot change. You can still see your sheet and the standings.',
         no_provider_loader: 'No prediction model is turned on, so there can be no recommendation yet. If a model has been released, restart the app with --released-model.',
-        artifact_not_promoted: 'This model is not the promoted version in monitoring.json; choose the promoted one.',
-        unknown_player_namespace: 'The draw names players by IDs the released model has never seen; registry.json must use its player IDs.',
-        prediction_refused: 'The model refused this prediction, for example because the information cutoff is earlier than its latest results.',
-        artifact_dependency_missing: 'The released model needs packages this install lacks; start the app with the ml extra.',
-        invalid_artifact: 'The released model file cannot be loaded by this version of the app.',
-        unknown_artifact: 'Choose a model artifact from the configured manifest.',
+        artifact_not_promoted: 'This model is not the approved one in monitoring.json. Choose the approved one under More settings.',
+        unknown_player_namespace: 'The draw names players by IDs the model has never seen. registry.json must use the model\'s player IDs.',
+        prediction_refused: 'The model refused this prediction. One possible reason is that it already knows results from after the date of this information.',
+        artifact_dependency_missing: 'The model needs packages that are not installed. Start the app with the ml extra.',
+        invalid_artifact: 'This version of the app cannot load the model file.',
+        unknown_artifact: 'Choose a prediction model from the list under More settings.',
         pool_inputs_not_configured: 'The app was started without a pool folder. Stop it, then start it again with TENNIS_POOL_ROOT set to your pool folder (see docs/pool/operations.md).',
         no_pool_events: 'No pool events are set up yet, so there is nothing to import, load or recommend. Add your events to events.json in the pool folder, then restart the app.',
+        workbook_missing: 'Choose the event file first.',
         still_loading: 'The page is still loading. Try again in a moment.',
         app_not_answering: 'The app is not answering. Check that it is still running in its terminal window, then reload this page.',
         internal_error: 'The app hit an unexpected problem. Try again; if it repeats, look at the last lines in its terminal window.',
         unknown_event: 'This event is not in events.json, or its name there is not one the pool rules know. Correct events.json, then restart the app.',
-        invalid_simulations: 'Enter Simulations as a whole number from 1 to 20000.',
-        invalid_seed: 'Enter Seed as a whole number, zero or higher.',
+        invalid_simulations: 'Enter the number of simulations as a whole number from 1 to 20000.',
+        invalid_seed: 'Enter the random seed as a whole number, zero or higher.',
         invalid_pool_request: 'The draw, rankings and season do not fit together for this event. Check that they are all for the same event and were available before now.',
-        invalid_draw: 'The imported draw cannot be used. Import it again.',
+        invalid_draw: 'The draw cannot be used. Choose the event file again.',
         invalid_pool_input: 'registry.json or events.json in the pool folder has an error. Correct it, then restart the app.',
         file_byte_limit: 'This file is too large to be an event workbook. Choose the right file.',
         payload_too_large: 'The file is too large. Check that you chose the right one.',
         unsupported_file_type: 'This is not an Excel workbook. Choose an .xlsx or .xlsm file.',
-        invalid_supplied_event_year_or_format: 'The workbook format does not fit this event. Choose GS128 for a Slam, M6 for Monte Carlo or Paris, and M7 for the other Masters. If it is already right, check the event name and dates in events.json.',
+        invalid_supplied_event_year_or_format: 'The draw size does not fit this event. Under More settings, choose Grand Slam for a Slam, 6 rounds for Monte Carlo or Paris, and 7 rounds for the other Masters. If it is already right, check the event name and dates in events.json.',
         event_format_mismatch: 'The number of rounds or sets in events.json does not fit this event. Correct events.json, then restart the app.',
-        draw_slot_or_entrant_count_mismatch: 'The Draw sheet does not have the number of players this format needs. Check that the workbook is for this event.',
-        draw_seed_count_mismatch: 'The Draw sheet does not have the number of seeds this format needs. Check that the workbook is for this event.',
+        draw_slot_or_entrant_count_mismatch: 'The Draw sheet does not have the number of players this draw size needs. Check that the file is for this event.',
+        draw_seed_count_mismatch: 'The Draw sheet does not have the number of seeds this draw size needs. Check that the file is for this event.',
         identity_requires_review: 'A player in this workbook is not in registry.json yet. Add every name exactly as the workbook writes it, then restart the app.',
         excel_dependency_required: 'This install cannot read Excel files. Start the app with the excel extra (see docs/pool/operations.md).',
         invalid_workbook_or_metadata: 'This file could not be read as an event workbook. Check that it opens in Excel and is the workbook for this event.',
@@ -41,41 +42,73 @@
         untrusted_file_permissions: 'Other users of this computer can change a file in the pool folder, so the app refuses it. Make the folder and its files writable by you only.',
         file_unreadable: 'A file in the pool folder cannot be read. Check its permissions.',
         artifact_digest_mismatch: 'The model file has changed since it was approved, so the app refuses it. Restore the original file.',
-        job_resource_limit: 'The calculation needed too much memory or time. Lower the simulations.',
-        season_input_missing: 'No season.json in the pool directory: season state is unavailable.',
-        invalid_season_input: 'season.json failed validation or its ledger does not replay.',
-        event_terms_missing: 'season.json has no terms (deadline) for this event.',
-        objective_unavailable: 'That objective needs rival entries (and, for payout, a printed 40/60/80 schedule).',
-        draw_event_mismatch: 'The imported draw belongs to another event.',
-        rankings_missing: 'Every unseeded draw player needs first-day ranking evidence (upset bonuses order them by rank). Load the rankings JSON.',
-        invalid_rankings: 'The rankings file is not a list of canonical ranking snapshots for draw players.',
-        busy: 'Another job is running; try again in a moment.',
-        job_timeout: 'The job hit its time limit; lower the simulations.',
-        history_tampered: 'history/snapshots.jsonl failed its hash-chain check. Stored snapshots are never repaired automatically; restore the file from a backup.',
-        history_conflict: 'This snapshot conflicts with the stored history (creation order or schedule slot).',
-        history_full: 'The snapshot history reached its size limit; archive history/snapshots.jsonl.',
-        history_unwritable: 'The history folder cannot be written.',
-        history_durability_unconfirmed: 'The snapshot was written but could not be confirmed on disk. It is shown in the history; refresh again to confirm it, and check the disk if this repeats.',
-        history_unterminated_record: 'The last line of history/snapshots.jsonl has no line ending (an interrupted write or a damaged record). It is never trimmed automatically; check the file and restore it from a backup.',
-        history_partial_write: 'A snapshot write failed part way and could not be undone. Stored snapshots are intact, but the history is refused until the incomplete last line of history/snapshots.jsonl is removed by hand.',
-        invalid_monitoring_input: 'monitoring.json failed validation.',
-        refresh_no_schedule: 'No refresh schedule is configured for this event.',
-        refresh_not_due: 'No scheduled refresh slot is due yet.',
-        refresh_slot_already_refreshed: 'The due schedule slot was already refreshed.',
-        refresh_history_not_configured: 'Scheduled refreshes need a history folder in the pool directory, which records the slots already used.',
+        job_resource_limit: 'The calculation needed too much memory or time. Lower the number of simulations.',
+        season_input_missing: 'There is no season.json in the pool folder, so the app cannot show your season or give advice. Add it, then try again.',
+        invalid_season_input: 'season.json has an error, or its records do not add up. Correct it, then try again.',
+        event_terms_missing: 'season.json has no deadline for this event. Add it, then try again.',
+        objective_unavailable: 'That goal needs rival entries, and prize money also needs a pool of 40, 60 or 80 entries. Choose another goal.',
+        draw_event_mismatch: 'The draw belongs to another event. Choose the file for this event.',
+        rankings_missing: 'The rankings file is missing or incomplete. Every unseeded player in the draw needs a ranking on the first day, because upset bonuses depend on it. Choose the rankings file.',
+        invalid_rankings: 'This is not a usable rankings file. It must be a JSON list of rankings for the players in the draw.',
+        busy: 'The app is still working on something else. Try again in a moment.',
+        job_timeout: 'This took too long and was stopped. Lower the number of simulations.',
+        history_tampered: 'The file history/snapshots.jsonl was changed or damaged, so the app refuses it. The app never repairs it. Restore the file from a backup.',
+        history_conflict: 'This recommendation does not fit with the stored history (its time or its planned slot). It was not stored.',
+        history_full: 'The stored history is full. Move history/snapshots.jsonl to an archive.',
+        history_unwritable: 'The app cannot write to the history folder. Check its permissions.',
+        history_durability_unconfirmed: 'The recommendation was written to the history, but the app could not confirm that it is safely on the disk. Update again to confirm it, and check the disk if this repeats.',
+        history_unterminated_record: 'The last line of history/snapshots.jsonl is incomplete. The app never trims it. Check the file and restore it from a backup.',
+        history_partial_write: 'A recommendation was only partly written to the history. Earlier ones are safe, but the app refuses the history until you remove the incomplete last line of history/snapshots.jsonl by hand.',
+        invalid_monitoring_input: 'monitoring.json has an error. Correct it, then try again.',
+        refresh_no_schedule: 'No automatic update is set up for this event.',
+        refresh_not_due: 'No planned update is due yet.',
+        refresh_slot_already_refreshed: 'The planned update that was due is already done.',
+        refresh_history_not_configured: 'Planned updates need a "history" folder in the pool folder, which records the ones already done.',
     };
     const REFRESH_REASONS = {
         deadline_passed: 'the deadline has passed',
-        no_schedule: 'no automatic refresh is set up',
-        not_due: 'the next slot is not due yet',
-        slot_already_refreshed: 'the due slot was already refreshed',
-        schedule_due: 'a slot is due now',
-        history_not_configured: 'automatic refreshes need a "history" folder in the pool folder',
+        no_schedule: 'no automatic update is set up',
+        not_due: 'the next planned update is not due yet',
+        slot_already_refreshed: 'the planned update that was due is already done',
+        schedule_due: 'a planned update is due now',
+        history_not_configured: 'automatic updates need a "history" folder in the pool folder',
     };
     const REPLAY_REASONS = {
-        ledger_no_longer_replays: 'season.json no longer replays for it',
+        ledger_no_longer_replays: 'season.json no longer adds up for it',
         ledger_history_changed_before_cutoff: 'season.json now holds different records from before its cutoff',
     };
+
+    // The setting that fixes a refusal, so its message can lead there.
+    const FIX = {
+        rules_unresolved: 'dash-provisional',
+        invalid_simulations: 'dash-simulations',
+        job_timeout: 'dash-simulations',
+        job_resource_limit: 'dash-simulations',
+        invalid_seed: 'dash-seed',
+        unknown_artifact: 'dash-artifact',
+        artifact_not_promoted: 'dash-artifact',
+        objective_unavailable: 'dash-objective',
+        rankings_missing: 'dash-rankings',
+        invalid_rankings: 'dash-rankings',
+        workbook_missing: 'dash-workbook',
+        invalid_supplied_event_year_or_format: 'dash-format',
+        draw_slot_or_entrant_count_mismatch: 'dash-format',
+        draw_seed_count_mismatch: 'dash-format',
+    };
+    // The server's limits in plain words. One that is not listed here is shown as the server wrote it.
+    const LIMITS = [
+        [/^No explicit withdrawal probabilities/, 'It assumes that nobody withdraws.'],
+        [/^No news or injury observations/, 'It does not know about injuries or news.'],
+        [/^No appeal snapshot/, 'Unknown rival picks are guessed from average points.'],
+        [/^Season planning skipped/, 'There is no plan for later events, so this looks at one event only.'],
+    ];
+    const SEEDS = { '1-4': 'Seed 1–4', '5-8': 'Seed 5–8', '9-16': 'Seed 9–16', '17-32': 'Seed 17–32', NF: 'Unseeded' };
+    const POLICIES = {
+        greedy: 'Best team for this event only',
+        rationed: 'Spread seeded picks evenly over the season',
+        horizon: 'Plan the whole season',
+    };
+    const ADVICE = { spend: 'use now', preserve: 'save', tie: 'either', none: 'no advice' };
 
     const state = {
         status: null,
@@ -90,6 +123,8 @@
         generation: 0,  // bumped on every event change; late responses for older ones are dropped
         deciding: false,  // one decision at a time: the refresh button stays off while one runs
         decisionToken: 0, // only the latest decision request may render
+        drawToken: 0,     // only the draw of the chosen file and size may be kept
+        inputs: 0,        // bumped on every settings change, so an older result can say so
     };
 
     // The selected event and its generation, captured before any request.
@@ -106,6 +141,7 @@
         for (const [key, value] of Object.entries(attrs || {})) {
             if (key === 'class') node.className = value;
             else if (key === 'onclick') node.addEventListener('click', value);
+            else if (key === 'width') node.style.width = value;
             else node.setAttribute(key, value);
         }
         for (const child of children.flat()) {
@@ -123,14 +159,49 @@
         return node;
     }
 
-    function show(id, visible = true) { $(id).hidden = !visible; }
+    // Shows or hides one panel. A page without any panel shows its "nothing yet" text.
+    function show(id, visible = true) {
+        const node = $(id);
+        node.hidden = !visible;
+        const view = node.closest('.view');
+        if (view) {
+            view.querySelector('.empty').hidden = [...view.querySelectorAll('section.panel')].some(p => !p.hidden);
+        }
+    }
 
-    function scroll(node) { return el('div', { class: 'dash-scroll' }, node); }
+    // A box that scrolls must be reachable with the keyboard; one that fits must not be a stop.
+    function markScrollers() {
+        document.querySelectorAll('.scroller').forEach(box => {
+            const scrolls = box.scrollWidth > box.clientWidth + 1 || box.scrollHeight > box.clientHeight + 1;
+            if (scrolls) box.tabIndex = 0;
+            else box.removeAttribute('tabindex');
+        });
+    }
+
+    function details(summary, ...children) {
+        return el('details', {}, el('summary', {}, summary), ...children);
+    }
+
+    function facts(rows) {
+        return el('dl', { class: 'facts' }, rows.map(([label, value]) =>
+            el('div', {}, el('dt', {}, label), el('dd', {}, value))));
+    }
+
+    function warnings(lines) {
+        return lines.length ? el('ul', { class: 'message', 'data-kind': 'warn' }, lines.map(line => el('li', {}, line))) : null;
+    }
 
     function table(headers, rows) {
-        return el('table', { class: 'dash-table' },
-            el('thead', {}, el('tr', {}, headers.map(h => el('th', { scope: 'col' }, h)))),
-            el('tbody', {}, rows.map(row => el('tr', {}, row.map(cell => el('td', {}, cell))))));
+        // Short cells stay on one line; long text gets room. The box scrolls if that is too wide.
+        const width = cell => {
+            const length = cell instanceof Node ? 0 : String(cell).length;
+            return length > 60 ? 'why' : length > 22 ? 'text' : 'short';
+        };
+        return el('div', { class: rows.length > 12 ? 'scroller long' : 'scroller', role: 'group', 'aria-label': `Table: ${headers.filter(Boolean).join(', ')}` },
+            el('table', {},
+                el('thead', {}, el('tr', {}, headers.map(h => el('th', { scope: 'col' }, h)))),
+                el('tbody', {}, rows.map(row => el('tr', {}, row.map(cell =>
+                    el('td', { class: width(cell) }, cell)))))));
     }
 
     function num(value, digits = 1) {
@@ -151,21 +222,36 @@
     }
 
     function when(iso) {
-        return iso ? new Date(iso).toLocaleString() : 'n/a';
+        return iso ? new Date(iso).toLocaleString(undefined, { weekday: 'short', year: 'numeric',
+            month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : 'n/a';
     }
 
     function name(playerId) {
         return state.names[playerId] || playerId;
     }
 
+    function seeds(band) { return SEEDS[band] || band; }
+
     function selection(sel) {
-        return sel ? `${name(sel.player_id)} [${sel.band}]` : 'none';
+        return sel ? `${name(sel.player_id)} (${seeds(sel.band)})` : 'none';
     }
 
-    function setStatus(text, kind = 'info') {
+    // The one message line of the page. ``fix`` names the setting that solves the problem.
+    function setStatus(text, kind = 'info', fix = null) {
         const node = $('dash-status');
-        node.textContent = text;
         node.dataset.kind = kind;
+        node.replaceChildren(text, fix ? el('button', { class: 'link', type: 'button', onclick: () => {
+            const field = $(fix);
+            if ($('dash-more').contains(field)) $('dash-more').open = true;
+            field.focus();
+            field.scrollIntoView({ block: 'center' });
+        } }, 'Go to this setting') : '');
+        if (text) node.scrollIntoView({ block: 'nearest' });
+    }
+
+    function fail(error) {
+        const code = error.code || error.message;
+        setStatus(explain(code), 'error', FIX[code]);
     }
 
     function explain(code) {
@@ -185,6 +271,12 @@
             const id = word.slice(0, end);
             return id.includes(':') ? name(id) + word.slice(end) : word;
         });
+    }
+
+    // The server's sentences hold full fingerprints and UTC times: shorten the first, localize the second.
+    function readable(text) {
+        return text.replace(/\b[0-9a-f]{64}\b/g, hash => `${hash.slice(0, 12)}…`)
+            .replace(/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:\+00:00|Z)/g, when);
     }
 
     // The words of a dropdown option for a value the server sent back.
@@ -215,11 +307,35 @@
             if (!context.event) throw refusal(missingEvent());
             await work();
         } catch (error) {
-            if (current(context)) setStatus(explain(error.code || error.message), 'error');
+            if (current(context)) fail(error);
         } finally {
             button.disabled = button.dataset.locked === 'true'
                 || (button.id === 'dash-decide' && state.deciding);
+            markScrollers();
         }
+    }
+
+    // --- sections of the page --------------------------------------------------
+
+    function showSection(tab, focus = false) {
+        document.querySelectorAll('#dash-tabs [role="tab"]').forEach(other => {
+            const chosen = other === tab;
+            other.setAttribute('aria-selected', String(chosen));
+            other.tabIndex = chosen ? 0 : -1;
+            document.getElementById(other.getAttribute('aria-controls')).hidden = !chosen;
+        });
+        if (focus) tab.focus();
+        tab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        markScrollers();
+    }
+
+    function sectionKeys(event) {
+        const tabs = [...document.querySelectorAll('#dash-tabs [role="tab"]')];
+        const at = tabs.indexOf(event.target);
+        const next = { ArrowRight: at + 1, ArrowLeft: at - 1, Home: 0, End: tabs.length - 1 }[event.key];
+        if (at < 0 || next === undefined) return;
+        event.preventDefault();
+        showSection(tabs[(next + tabs.length) % tabs.length], true);
     }
 
     // --- setup ---------------------------------------------------------------
@@ -228,7 +344,7 @@
         try {
             state.status = await call('/api/status');
         } catch (error) {
-            setStatus(explain(error.code || error.message), 'error');
+            fail(error);
             return;
         }
         const events = state.status.pool_events || [];
@@ -238,11 +354,12 @@
         const artifacts = state.status.artifacts || [];
         fill('dash-artifact', artifacts.length
             ? artifacts.map(a => el('option', { value: a }, a))
-            : [el('option', { value: '' }, 'No artifact configured')]);
+            : [el('option', { value: '' }, 'No model set up')]);
+        prepareEvent();
         if (!events.length) setStatus(explain(missingEvent()), 'warn');
         else if (!state.status.season_configured) setStatus(explain('season_input_missing'), 'warn');
         else if (!state.status.provider_kinds.length) setStatus(explain('no_provider_loader'), 'warn');
-        else setStatus('Choose an event, import its draw, then load the season.');
+        else setStatus('');
     }
 
     function eventId() { return $('dash-event').value; }
@@ -257,6 +374,23 @@
         return id.split('_').map(w => w === 'us' ? 'US' : w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
     }
 
+    // Every event has one draw size; the choice stays open under More settings.
+    function prepareEvent() {
+        const id = eventId();
+        $('dash-title').textContent = id ? eventName(id) : 'Pool';
+        if (['australian_open', 'roland_garros', 'wimbledon', 'us_open'].includes(id)) $('dash-format').value = 'GS128';
+        else if (['monte_carlo', 'paris'].includes(id)) $('dash-format').value = 'M6';
+        else if (id) $('dash-format').value = 'M7';
+    }
+
+    // A new file or draw size makes the draw that was read before useless.
+    function forgetDraw() {
+        state.draw = null;
+        state.drawEvent = null;
+        state.drawToken += 1;
+        fill('dash-draw');
+    }
+
     function provisional() { return $('dash-provisional').checked; }
 
     // Returns the parsed rankings; the caller stores them only if its selection is current.
@@ -269,10 +403,14 @@
         return parsed;
     }
 
+    // Reads the event file. Returns whether its draw is ready to use.
     async function importDraw() {
         const file = $('dash-workbook').files[0];
-        if (!file) { setStatus('Choose the event workbook first.', 'warn'); return; }
+        if (!file) throw refusal('workbook_missing');
         const context = selectionContext();
+        const token = ++state.drawToken;
+        const wanted = () => current(context) && token === state.drawToken;
+        setStatus('Reading the event file…', 'busy');
         const suffix = file.name.toLowerCase().endsWith('.xlsm') ? '.xlsm' : '.xlsx';
         const query = new URLSearchParams({ event_id: context.event, format: $('dash-format').value, suffix });
         let data;
@@ -281,24 +419,26 @@
                 method: 'POST', headers: { 'Content-Type': 'application/octet-stream' },
                 body: await file.arrayBuffer() });
         } catch (error) {
+            if (!wanted()) return false;
             if (MESSAGES[error.code]) throw error;
-            if (current(context)) {
-                setStatus(`This workbook could not be read (${error.code || error.message}). Check that it `
-                    + 'is the workbook for this event, then import it again.', 'error');
-            }
-            return;
+            setStatus(`This file could not be read (${error.code || error.message}). Check that it `
+                + 'is the file for this event, then try again.', 'error', 'dash-workbook');
+            return false;
         }
-        if (!current(context)) return;
+        if (!wanted()) return false;
         state.draw = data.draw;
         state.drawEvent = context.event;
         const players = data.draw.slots.filter(s => s.player_id).length;
-        fill('dash-draw', el('div', { class: 'dash-note' },
-            `Draw imported: ${data.draw.event.name}, ${players} players, ${data.rankings} ranked. `,
-            `Upload ${data.upload_sha256.slice(0, 12)}…, registry ${data.registry_revision}.`),
-            data.warnings.length || data.missing_sheets.length ? el('ul', { class: 'dash-warnings' },
-                data.missing_sheets.map(s => el('li', {}, `Missing sheet: ${s}`)),
-                data.warnings.map(w => el('li', {}, w))) : null);
-        setStatus('Draw ready. Load the season or refresh the recommendation.');
+        fill('dash-draw', el('p', { class: 'note' },
+            `Draw read: ${data.draw.event.name}, ${players} players, ${data.rankings} with a ranking.`),
+            data.missing_sheets.length ? el('p', { class: 'note' }, `Not in this file: ${data.missing_sheets.join(', ')}.`) : null,
+            warnings(data.warnings),
+            el('p', { class: 'note' }, `File ${data.upload_sha256.slice(0, 12)}…, player list ${data.registry_revision}.`));
+        return true;
+    }
+
+    async function checkFile() {
+        if (await importDraw()) setStatus('The event file is fine. Choose "Get recommendation" when you are ready.');
     }
 
     // --- season state ----------------------------------------------------------
@@ -309,16 +449,13 @@
         const locked = view.mode !== 'decision';
         decide.dataset.locked = String(locked);
         decide.disabled = locked || state.deciding;
-        banner.dataset.mode = view.mode;
         if (locked) {
-            banner.replaceChildren(el('strong', {}, 'Monitoring mode. '),
-                `The deadline passed at ${when(view.deadline)}. Recommendations are disabled and `,
-                'no sheet can be re-selected after lock; this view shows the accepted sheet and standings.');
+            banner.replaceChildren(el('strong', {}, 'The deadline has passed. '),
+                `It was ${when(view.deadline)}. Your sheet cannot change any more, and the app gives no advice.`);
         } else {
             const hours = (new Date(view.deadline) - new Date(view.now)) / 36e5;
-            banner.replaceChildren(el('strong', {}, 'Decision mode. '),
-                `Deadline ${when(view.deadline)} (${hours.toFixed(1)} h from the server clock). `,
-                'You review and send the sheet yourself; this app never submits anything.');
+            banner.replaceChildren(el('strong', {}, `Send your team by ${when(view.deadline)}. `),
+                `${hours.toFixed(1)} hours were left at the last update. You send it yourself: this app never sends anything.`);
         }
         show('dash-mode');
     }
@@ -329,34 +466,35 @@
         renderMode(view);
         const own = view.own;
         fill('dash-own',
-            el('p', {}, `${own.bank_kind === 'slam' ? 'Slam' : 'Masters'} bank for this event, `,
-                `season points ${own.season_points} (bonus ${own.submission_bonus}), `,
-                `${own.qualifying_events}/7 qualifying Excel sheets.`,
-                own.in_ledger ? '' : ' Not in the ledger yet: full bank assumed.'),
-            table(['Band', 'Tokens left'], own.bank.map(b => [b.band, b.remaining])),
+            facts([['Season points', own.season_points], ['Of which bonus', own.submission_bonus],
+                ['Excel sheets that count', `${own.qualifying_events} of 7`]]),
+            own.in_ledger ? null : warnings(['You are not in the season records yet, so a full set of picks is assumed.']),
+            el('h3', {}, `Seeded picks left (${own.bank_kind === 'slam' ? 'Grand Slams' : 'Masters'})`),
+            table(['Group', 'Picks left'], own.bank.map(b => [seeds(b.band), b.remaining])),
+            el('h3', {}, 'Players you have used'),
             own.usage.length
-                ? table(['Player', 'Uses', 'Uses left'],
+                ? table(['Player', 'Times used', 'Times left'],
                     own.usage.map(u => [name(u.player_id), u.uses, u.remaining]))
-                : el('p', { class: 'dash-note' }, 'No player uses yet.'));
-        fill('dash-standings', el('h4', {}, 'Standings and gaps'),
-            scroll(table(['Rank', 'Entry', 'Season points', 'Your gap', 'Qualifying sheets'],
-                view.standings.map(s => [s.rank, s.own ? `${s.entry_id} (you)` : s.entry_id,
+                : el('p', { class: 'note' }, 'None yet.'));
+        fill('dash-standings', el('h3', {}, 'Standings'),
+            table(['Rank', 'Entry', 'Season points', 'You are ahead by', 'Excel sheets that count'],
+                view.standings.map(s => [s.rank, s.own ? el('b', {}, `${s.entry_id} (you)`) : s.entry_id,
                     s.season_points, s.own ? '–' : (s.gap > 0 ? `+${s.gap}` : s.gap),
-                    s.qualifying_events]))));
-        fill('dash-calendar', el('h4', {}, 'Calendar'),
+                    s.qualifying_events])));
+        fill('dash-calendar', el('h3', {}, 'Calendar'),
             table(['Event', 'Deadline', 'Status', 'Your sheet accepted'],
                 view.calendar.map(c => [eventName(c.event_id), when(c.deadline),
                     c.status, c.accepted ? 'yes' : 'no'])));
         const event = view.event;
         fill('dash-event-state',
-            el('p', {}, `Submitted records: ${event.submitted}. Accepted: ${event.accepted ? 'yes' : 'no'}. `,
-                `Points recorded: ${event.points_recorded ? event.season_points : 'not yet'}.`),
+            el('p', {}, `Sheets sent: ${event.submitted}. Accepted: ${event.accepted ? 'yes' : 'no'}. `,
+                `Points: ${event.points_recorded ? event.season_points : 'not recorded yet'}.`),
             event.accepted_picks.length
-                ? table(['Slot', 'Primary', 'Substitute'], event.accepted_picks.map(
+                ? table(['Place', 'Player', 'Backup'], event.accepted_picks.map(
                     (p, i) => [i + 1, selection(p.primary), selection(p.substitute)]))
-                : el('p', { class: 'dash-note' }, 'No accepted sheet for this event in the ledger.'),
+                : el('p', { class: 'note' }, 'The season records hold no accepted sheet of yours for this event.'),
             view.mode !== 'decision' && event.selections.length
-                ? el('p', {}, 'Scoring selections after activations: ',
+                ? el('p', {}, 'Players who score, after backups came in: ',
                     event.selections.map(selection).join(', '))
                 : null);
         show('dash-season-panel');
@@ -365,12 +503,13 @@
 
     async function loadSeason() {
         const context = selectionContext();
+        setStatus('Loading the season…', 'busy');
         const view = await postJson('/api/pool/season',
             { event_id: context.event, allow_provisional: provisional() });
         if (!current(context)) return;
         renderSeason(view);
         setStatus(view.mode === 'decision'
-            ? 'Season loaded. Refresh the recommendation when the draw is imported.'
+            ? 'Season loaded.'
             : explain('deadline_passed'), view.mode === 'decision' ? 'info' : 'warn');
     }
 
@@ -386,15 +525,15 @@
     }
 
     function ownershipText(own) {
-        if (!own) return 'no rival field';
-        return `${own.known} known · ${pct(own.expected, 0)} (${pct(own.low, 0)}–${pct(own.high, 0)})`;
+        if (!own) return 'Rivals: no estimate';
+        return `Rivals: ${pct(own.expected, 0)} (${pct(own.low, 0)}–${pct(own.high, 0)}), ${own.known} known`;
     }
 
-    function lockButton(event, pairs, label) {
-        return el('button', { class: 'dash-small', type: 'button', onclick: () => {
+    function keepButton(event, pairs, label = 'Keep to compare') {
+        return el('button', { class: 'btn small', type: 'button', onclick: () => {
             state.locked[event] = pairs;
-            setStatus('Sheet locked for comparison. The next refresh scores it on the same scenarios.');
             renderCompare(state.decision);
+            setStatus('Team kept. The next update scores it in the same simulations as the new advice.');
         } }, label);
     }
 
@@ -402,44 +541,71 @@
         const ties = rec.alternatives.filter(c => c.tie_with_best).length;
         // Exhaustive search finds the best policy on these scenarios only; when
         // alternatives tie it under the tie rule no single optimum is claimed.
-        return ties ? `exhaustive on these scenarios, but ${ties} alternative${ties === 1 ? ' ties' : 's tie'} the best under the tie rule, so no single optimum is claimed. `
-            : 'exhaustive (best on these scenarios, under the stated assumptions). ';
+        return ties ? `every team was tried in these simulations, but ${ties} other${ties === 1 ? ' ties' : 's tie'} with the best, so no single best team is claimed. `
+            : 'every team was tried (best in these simulations, under the stated assumptions). ';
+    }
+
+    // The limits of this recommendation, always beside the team itself.
+    function renderCaution(result) {
+        const ties = result.recommendation.alternatives.filter(c => c.tie_with_best).length;
+        const lines = result.coverage_warnings.map(line => (LIMITS.find(([test]) => test.test(line)) || [])[1] || line);
+        if (ties) lines.unshift(`${ties} other ${ties === 1 ? 'team scores' : 'teams score'} about the same.`);
+        if (result.provider.uncalibrated) lines.push('The win chances are not adjusted to match real results.');
+        if (result.versions.rules.decisions.some(d => d.status !== 'resolved')) lines.push('Some pool rules are not confirmed yet.');
+        fill('dash-caution', el('strong', {}, 'Treat this as a guide. '),
+            ['No team is sure to score, place or win.', ...lines].join(' '));
+        show('dash-caution');
+        $('dash-dates').textContent = `Uses information up to ${when(result.cutoff)}`;
     }
 
     function renderMetrics(rec) {
         const m = rec.best.metrics;
         const search = rec.search;
-        return el('div', { class: 'dash-metrics' },
-            el('div', { class: 'dash-metric' }, el('span', {}, 'Expected points'), el('b', {}, pm(m.expected_points, m.points_se))),
-            el('div', { class: 'dash-metric' }, el('span', {}, `Downside (worst ${pct(search.limits.robust_alpha, 0)} mean)`), el('b', {}, num(m.robust_points))),
-            el('div', { class: 'dash-metric' }, el('span', {}, 'P(top-3) this event'), el('b', {}, pm(m.p_top3, m.p_top3_se, pct))),
-            el('div', { class: 'dash-metric' }, el('span', {}, 'Expected event payout'), el('b', {}, pm(m.expected_payout_cents, m.payout_se_cents, money))),
-            el('p', { class: 'dash-note' },
-                `Objective: ${rec.assumptions.objective_definition} Search: ${search.method}, `,
-                search.exhaustive ? exhaustiveText(rec)
-                    : `heuristic, gap ${search.optimality_gap === null ? 'not measured' : num(search.optimality_gap, 2)} (${search.gap_basis}). `,
-                `Tie rule: ${rec.assumptions.tie_rule}`));
+        const plusMinus = (value, se, fmt) => value === null || value === undefined ? 'not available'
+            : [fmt(value), se === null || se === undefined ? null : el('small', {}, ` ± ${fmt(se)}`)];
+        return [
+            facts([
+                ['Expected points', plusMinus(m.expected_points, m.points_se, num)],
+                ['Bad week', num(m.robust_points)],
+                ['Chance of top 3', plusMinus(m.p_top3, m.p_top3_se, pct)],
+                ['Expected prize', plusMinus(m.expected_payout_cents, m.payout_se_cents, money)],
+            ]),
+            el('p', { class: 'note' }, 'All four are for this event. '
+                + `"Bad week" is the average of the worst ${pct(search.limits.robust_alpha, 0)} of simulations. `
+                + 'The ± is only the noise of the simulation (one standard error). It does not cover mistakes in the model.')];
+    }
+
+    function searchText(rec) {
+        const search = rec.search;
+        return details('How this team was chosen', el('p', { class: 'note' },
+            `Goal: ${rec.assumptions.objective_definition} Search: ${search.method}, `,
+            search.exhaustive ? exhaustiveText(rec)
+                : `not every team was tried; gap ${search.optimality_gap === null ? 'not measured' : num(search.optimality_gap, 2)} (${search.gap_basis}). `,
+            `When teams tie: ${rec.assumptions.tie_rule}`));
     }
 
     function renderPairs(result) {
         const rec = result.recommendation;
         const stats = playerStats(result);
         const owned = ownership(result);
-        const rows = rec.best.pairs.map((pair, i) => {
+        const top = Math.max(1, ...rec.best.pairs.map(p => (stats[p.primary.player_id] || {}).p90_points || 0));
+        const share = value => `${Math.min(100, 100 * (value || 0) / top)}%`;
+        const rows = rec.best.pairs.map(pair => {
             const p = stats[pair.primary.player_id] || {};
-            const risk = p.withdrawn_share
-                ? `withdraws before playing (${pct(p.withdrawn_share)} of scenarios)`
-                : 'withdraws before playing (no withdrawal risk was modelled for him)';
-            const why = pair.substitute
-                ? `If ${name(pair.primary.player_id)} ${risk}, ${name(pair.substitute.player_id)} takes the slot; an unused substitute costs nothing.`
-                : `No substitute: if ${name(pair.primary.player_id)} ${risk}, the slot scores zero.`;
-            return [i + 1, selection(pair.primary), `${num(p.mean_points)} / ${num(p.p90_points)}`,
-                ownershipText(owned[pair.primary.player_id]), selection(pair.substitute), why];
+            const risk = p.withdrawn_share ? `Withdraws first in ${pct(p.withdrawn_share)} of simulations` : 'Withdrawal risk: not estimated';
+            return el('li', {},
+                el('div', {}, el('b', {}, name(pair.primary.player_id)), el('small', {}, seeds(pair.primary.band))),
+                el('div', {}, el('small', {}, `${num(p.mean_points)} points on average`),
+                    el('div', { class: 'range', 'aria-hidden': 'true' }, el('i', { width: share(p.p90_points) }), el('i', { width: share(p.mean_points) })),
+                    el('small', {}, `Good week (1 in 10): ${num(p.p90_points, 0)} or more`)),
+                el('div', {}, pair.substitute ? `Backup: ${name(pair.substitute.player_id)}` : 'No backup',
+                    el('small', {}, risk), el('small', {}, ownershipText(owned[pair.primary.player_id]))));
         });
-        return [table(['Slot', 'Primary', 'Mean / P90 pts', 'Rival ownership (known · projected)',
-                       'Substitute', 'Why this pair'], rows),
-                el('div', { class: 'dash-actions' },
-                    lockButton(result.event_id, rec.best.pairs, 'Lock this sheet'))];
+        return [el('ol', { class: 'team' }, rows),
+            keepButton(result.event_id, rec.best.pairs, 'Keep this team to compare'),
+            el('p', { class: 'note' }, 'A backup plays only if the player withdraws before their first match. An unused backup costs nothing. Without a backup, that place scores zero. '
+                + '"Rivals" is the share of rivals who may pick this player, with its likely range.'),
+            searchText(rec)];
     }
 
     function meanOwnership(owned, pairs) {
@@ -451,19 +617,23 @@
     function renderAlternatives(result) {
         const rec = result.recommendation;
         const owned = ownership(result);
-        if (!rec.alternatives.length) return el('p', { class: 'dash-note' }, 'No alternatives returned.');
-        return [el('h4', {}, 'Alternatives and near-ties'),
-            el('p', { class: 'dash-note' },
-                `A near-tie meets the tie rule for this objective. ${rec.assumptions.tie_rule} Prefer the lower-ownership option between ties.`),
-            table(['#', 'Primaries', 'Mean projected ownership', 'Expected pts', 'P(top-3)', 'Gap to best', 'Verdict', ''],
-                rec.alternatives.map((c, i) => [i + 1,
-                    c.pairs.map(p => name(p.primary.player_id)).join(', '),
-                    meanOwnership(owned, c.pairs),
-                    pm(c.metrics.expected_points, c.metrics.points_se),
-                    pm(c.metrics.p_top3, c.metrics.p_top3_se, pct),
-                    pm(c.gap_to_best, c.gap_se, v => num(v, 2)),
-                    c.tie_with_best ? 'near-tie' : 'worse',
-                    lockButton(result.event_id, c.pairs, 'Lock')]))];
+        if (!rec.alternatives.length) return el('p', { class: 'note' }, 'The search returned no other teams.');
+        const best = rec.best.pairs.map(p => p.primary.player_id);
+        return [el('p', { class: 'note' }, 'Teams marked "about the same" are within the noise of the simulation. Between those, prefer the one fewer rivals pick.'),
+            el('ul', { class: 'others' }, rec.alternatives.map(c => {
+                const players = c.pairs.map(p => p.primary.player_id);
+                const out = best.filter(p => !players.includes(p)).map(name).join(', ');
+                const into = players.filter(p => !best.includes(p)).map(name).join(', ');
+                return el('li', {}, el('div', {},
+                    el('b', {}, into ? `${into} instead of ${out}` : 'Same players, other backups'), ' ',
+                    el('span', { class: 'tag' }, c.tie_with_best ? 'about the same' : 'worse'),
+                    el('p', { class: 'note' }, players.map(name).join(', ')),
+                    el('p', { class: 'note' }, `Expected points ${pm(c.metrics.expected_points, c.metrics.points_se)}. `,
+                        `Behind the best by ${pm(c.gap_to_best, c.gap_se, v => num(v, 2))}. `,
+                        `Chance of top 3: ${pm(c.metrics.p_top3, c.metrics.p_top3_se, pct)}. `,
+                        `Average share of rivals: ${meanOwnership(owned, c.pairs)}.`)),
+                    keepButton(result.event_id, c.pairs));
+            }))];
     }
 
     function renderCompare(result) {
@@ -472,33 +642,34 @@
         const compare = result.compare;
         const sameSheet = compare && JSON.stringify(compare.pairs) === JSON.stringify(locked);
         fill('dash-compare',
-            el('p', {}, 'Locked sheet: ', locked.map(p => selection(p.primary)).join(', '), ' ',
-                el('button', { class: 'dash-small', type: 'button', onclick: () => {
+            el('h3', {}, 'The team you kept'),
+            el('p', {}, locked.map(p => selection(p.primary)).join(', '), ' ',
+                el('button', { class: 'btn small', type: 'button', onclick: () => {
                     delete state.locked[result.event_id]; renderCompare(result);
-                } }, 'Unlock')),
+                } }, 'Stop comparing')),
             sameSheet && !compare.scorable ? [
-                el('p', {}, 'Stale: a player in the locked sheet is no longer in the draw, so it cannot be scored. Unlock it or lock a new sheet.'),
-                compare.problems.length ? el('ul', { class: 'dash-warnings' }, compare.problems.map(p => el('li', {}, withNames(p)))) : null,
+                el('p', {}, 'A player in this team is no longer in the draw, so it cannot be scored. Stop comparing it, or keep another team.'),
+                warnings(compare.problems.map(withNames)),
             ] : sameSheet ? [
-                el('p', {}, compare.legal ? 'Legal against the season state before this event.'
-                    : 'Not legal against the season state before this event.'),
-                compare.problems.length ? el('ul', { class: 'dash-warnings' }, compare.problems.map(p => el('li', {}, withNames(p)))) : null,
-                table(['', 'Expected pts', 'Downside', 'P(top-3)', 'Payout'], [
-                    ['Locked', pm(compare.metrics.expected_points, compare.metrics.points_se),
+                el('p', {}, compare.legal ? 'The rules allow this team with the picks you have left.'
+                    : 'The rules do not allow this team with the picks you have left.'),
+                warnings(compare.problems.map(withNames)),
+                table(['', 'Expected points', 'Bad week', 'Chance of top 3', 'Expected prize'], [
+                    ['The team you kept', pm(compare.metrics.expected_points, compare.metrics.points_se),
                         num(compare.metrics.robust_points), pct(compare.metrics.p_top3), money(compare.metrics.expected_payout_cents)],
-                    ['Difference vs recommended', num(compare.expected_points_vs_best, 2),
+                    ['Difference from the recommended team', num(compare.expected_points_vs_best, 2),
                         num(compare.robust_points_vs_best, 2), '', ''],
                 ]),
-                el('p', { class: 'dash-note' }, compare.same_as_best ? 'The locked sheet is the current recommendation.'
-                    : `Differences under about ${num(2 * compare.points_se, 1)} points are within simulation noise.`),
-            ] : el('p', { class: 'dash-note' }, 'Refresh to score the locked sheet on the latest scenarios.'));
+                el('p', { class: 'note' }, compare.same_as_best ? 'This is also the recommended team.'
+                    : `Differences under about ${num(2 * compare.points_se, 1)} points are within the noise of the simulation.`),
+            ] : el('p', { class: 'note' }, 'Update the recommendation to score this team.'));
         show('dash-compare-panel');
     }
 
     function renderImpact(result, previous) {
         const stored = result.history && result.history.change;
-        const explained = stored ? [el('h4', {}, 'Versus the last stored snapshot'),
-            el('ul', {}, stored.summary.map(line => el('li', {}, line)))] : null;
+        const explained = stored ? [el('h3', {}, 'Since the last stored recommendation'),
+            el('ul', {}, stored.summary.map(line => el('li', {}, readable(line))))] : null;
         if (!previous) {
             fill('dash-impact', explained);
             if (stored) show('dash-compare-panel');
@@ -511,16 +682,16 @@
         const was = previous.recommendation.best.metrics;
         const now = result.recommendation.best.metrics;
         const changes = [
-            ['Information cutoff', `${when(previous.cutoff)} → ${when(result.cutoff)}`],
-            ['Scenarios', previous.versions.scenario_digest === result.versions.scenario_digest ? 'unchanged' : 'changed'],
-            ['Artifact', previous.versions.artifact_sha256 === result.versions.artifact_sha256 ? 'unchanged' : `${previous.versions.artifact} → ${result.versions.artifact}`],
-            ['Objective', [previous, result].map(d => optionText('dash-objective', d.recommendation.objective)).join(' → ')],
-            ['Primaries in', added.length ? added.join(', ') : 'none'],
-            ['Primaries out', removed.length ? removed.join(', ') : 'none'],
+            ['Information up to', `${when(previous.cutoff)} → ${when(result.cutoff)}`],
+            ['Simulated matches', previous.versions.scenario_digest === result.versions.scenario_digest ? 'unchanged' : 'changed'],
+            ['Model', previous.versions.artifact_sha256 === result.versions.artifact_sha256 ? 'unchanged' : `${previous.versions.artifact} → ${result.versions.artifact}`],
+            ['What matters most', [previous, result].map(d => optionText('dash-objective', d.recommendation.objective)).join(' → ')],
+            ['Players in', added.length ? added.join(', ') : 'none'],
+            ['Players out', removed.length ? removed.join(', ') : 'none'],
             ['Expected points', `${num(was.expected_points)} → ${num(now.expected_points)}`],
-            ['P(top-3)', `${pct(was.p_top3)} → ${pct(now.p_top3)}`],
+            ['Chance of top 3', `${pct(was.p_top3)} → ${pct(now.p_top3)}`],
         ];
-        fill('dash-impact', el('h4', {}, 'Refresh impact (versus the previous refresh)'),
+        fill('dash-impact', el('h3', {}, 'Since your previous update'),
             table(['What', 'Change'], changes), explained);
         show('dash-compare-panel');
     }
@@ -528,56 +699,58 @@
     function renderRivals(result) {
         const report = result.rivals;
         if (!report) {
-            fill('dash-rivals', el('p', { class: 'dash-note' }, 'No rival entries in the season inputs.'));
+            fill('dash-rivals', el('p', { class: 'note' }, 'There are no rival entries in season.json.'));
             fill('dash-ownership');
             return;
         }
         const order = { known: 0, partial: 1, estimated: 2, no_history: 3 };
-        const label = { known: 'exact (all five known)', partial: 'partly known', estimated: 'estimated from history', no_history: 'estimated, no history' };
-        fill('dash-rivals',
-            el('p', { class: 'dash-note' }, `Picks count as known only if available before ${when(report.visible_before)}. `,
-                `${report.known_picks_used} known pairs used; ${report.excluded_after_cutoff + report.excluded_at_or_after_start} excluded by timing. `,
-                `Appeal: ${report.appeal_basis}. Model parameters are unfitted priors.`),
-            scroll(table(['Entry', 'Picks', 'Known pairs', 'History', 'Pick certainty', 'Bank before event'],
+        const label = { known: 'known (all five)', partial: 'partly known', estimated: 'estimated from past picks', no_history: 'estimated, no past picks' };
+        const top = [...report.ownership].sort((a, b) => b.expected - a.expected).slice(0, 20);
+        fill('dash-ownership',
+            el('p', {}, 'Most of this is estimated. The likely range is as important as the estimate.'),
+            el('h3', {}, 'Players rivals may pick (top 20)'),
+            table(['Player', 'Group', 'Rivals known to have them', 'Estimated share of rivals', `Likely range (${pct(report.parameters.interval, 0)})`],
+                top.map(o => [name(o.player_id), seeds(o.band), o.known, pct(o.expected), `${pct(o.low)}–${pct(o.high)}`])));
+        fill('dash-rivals', el('h3', {}, 'Each rival'),
+            table(['Entry', 'Picks', 'Known pairs', 'Past events', 'How sure (0 to 1)', 'Seeded picks left (1–4 / 5–8 / 9–16 / 17–32)'],
                 [...report.rivals].sort((a, b) => order[a.status] - order[b.status]).map(r => [r.entry_id, label[r.status] || r.status, r.known_pairs,
                     r.history_events, num(r.pick_certainty, 2),
-                    r.ledger_state ? r.bank.join('/') : 'not in ledger (full bank assumed)']))));
-        const top = [...report.ownership].sort((a, b) => b.expected - a.expected).slice(0, 20);
-        fill('dash-ownership', el('h4', {}, 'Projected ownership (top 20)'),
-            scroll(table(['Player', 'Band', 'Known holders', `Projected (${pct(report.parameters.interval, 0)} interval)`],
-                top.map(o => [name(o.player_id), o.band, o.known,
-                    `${pct(o.expected)} (${pct(o.low)}–${pct(o.high)})`]))));
+                    r.ledger_state ? r.bank.join(' / ') : 'no records yet (full set assumed)'])),
+            el('p', { class: 'note' }, `A pick counts as known only if it was available before ${when(report.visible_before)}. `,
+                `${report.known_picks_used} known pairs were used; ${report.excluded_after_cutoff + report.excluded_at_or_after_start} came too late. `,
+                `Player appeal: ${report.appeal_basis}. The settings of this estimate have not been fitted to real picks.`));
     }
 
     function renderPlan(result) {
         const plan = result.plan;
         if (!plan) {
-            fill('dash-plan', el('p', { class: 'dash-note' },
-                'No season plan: prospects for later events are missing in season.json, so there is no preservation advice. This event was optimized alone.'));
+            fill('dash-plan', el('p', { class: 'note' },
+                'There is no season plan, because season.json has no forecast for later events. The team was chosen for this event alone.'));
             return;
         }
+        const policy = value => POLICIES[value] || value;
         const chosen = plan.projections.find(p => p.policy === plan.chosen);
         fill('dash-plan',
-            el('p', {}, `Chosen policy: ${plan.chosen} (season objective: ${optionText('dash-season-objective', plan.objective)}). `,
-                'Policies within two paired standard errors tie; a tie spends fewer tokens now.'),
-            table(['Policy', 'Season pts', 'This event', 'Later', 'Unused tokens', 'P(season top-3)', 'Season payout', 'Verdict'],
-                plan.projections.map(p => [p.policy, pm(p.season_expected_points, p.season_points_se),
+            el('p', {}, `Chosen plan: ${policy(plan.chosen)}. Season goal: ${optionText('dash-season-objective', plan.objective)}.`),
+            el('p', { class: 'note' }, 'Plans within two standard errors of each other count as a tie. A tie uses fewer seeded picks now.'),
+            table(['Plan', 'Season points', 'This event', 'Later events', 'Seeded picks unused', 'Chance of a top-3 season', 'Season prize', 'Result'],
+                plan.projections.map(p => [policy(p.policy), pm(p.season_expected_points, p.season_points_se),
                     num(p.event_expected_points), num(p.future_expected_points), num(p.expected_unused_tokens, 2),
                     pct(p.p_season_top3), pm(p.expected_season_payout_cents, p.season_payout_se_cents, money),
-                    p.policy === plan.chosen ? 'chosen' : (p.tie_with_best ? 'tie' : `gap ${pm(p.gap_to_best, p.gap_se)}`)])),
-            chosen && chosen.rival_gaps.length ? [el('h4', {}, 'Gaps to nearby rivals'),
-                table(['Entry', 'Gap now', 'Expected final gap', 'P(finish ahead)'],
+                    p.policy === plan.chosen ? 'chosen' : (p.tie_with_best ? 'tie' : `behind by ${pm(p.gap_to_best, p.gap_se)}`)])),
+            chosen && chosen.rival_gaps.length ? [el('h3', {}, 'Rivals close to you'),
+                table(['Entry', 'You are ahead by', 'Expected at the end', 'Chance you finish ahead'],
                     chosen.rival_gaps.map(g => [g.entry_id, g.current_gap,
                         pm(g.expected_final_gap, g.final_gap_se), pct(g.p_finish_ahead)]))] : null,
-            chosen && chosen.notes.length ? el('ul', { class: 'dash-warnings' }, chosen.notes.map(n => el('li', {}, n))) : null,
-            el('h4', {}, 'Band tokens: now versus later'),
-            table(['Bank', 'Band', 'Left', 'Planned', 'Gain now', 'Value later', 'Advice', 'Why'],
-                plan.token_costs.map(c => [c.bank, c.band, c.remaining, c.planned_spend, num(c.gain_now),
-                    pm(c.value_later, c.value_later_se), c.advice, withNames(c.explanation)])),
-            el('h4', {}, 'Player uses: spend or preserve'),
-            table(['Player', 'Uses left', 'In plan', 'Edge now', 'Value later', 'Advice', 'Why'],
+            chosen ? warnings(chosen.notes) : null,
+            el('h3', {}, 'Seeded picks: use now or save'),
+            table(['Events', 'Group', 'Left', 'Planned now', 'Gain now', 'Value later', 'Advice', 'Why'],
+                plan.token_costs.map(c => [c.bank === 'slam' ? 'Grand Slams' : c.bank === 'masters' ? 'Masters' : c.bank, seeds(c.band), c.remaining, c.planned_spend, num(c.gain_now),
+                    pm(c.value_later, c.value_later_se), ADVICE[c.advice] || c.advice, withNames(c.explanation)])),
+            el('h3', {}, 'Players: use now or save'),
+            table(['Player', 'Times left', 'In this team', 'Gain now', 'Value later', 'Advice', 'Why'],
                 plan.use_costs.map(c => [name(c.player_id), c.uses_left, c.in_plan ? 'yes' : 'no',
-                    num(c.edge_now), pm(c.value_later, c.value_later_se), c.advice, withNames(c.explanation)])));
+                    num(c.edge_now), pm(c.value_later, c.value_later_se), ADVICE[c.advice] || c.advice, withNames(c.explanation)])));
     }
 
     function renderVersions(result) {
@@ -586,93 +759,100 @@
         const provisional = v.rules.decisions.filter(d => d.status !== 'resolved').length;
         const tally = rows => rows.length ? rows.map(r => `${r.value} (${r.count})`).join(', ') : 'none';
         fill('dash-versions',
-            el('p', { class: 'dash-notice' }, result.notice),
+            el('h3', {}, 'Limits'),
+            el('p', {}, result.notice),
+            warnings(result.coverage_warnings),
+            el('h3', {}, 'Dates'),
             table(['Item', 'Value'], [
-                ['Server clock', when(result.now)],
-                ['Information cutoff', when(result.cutoff)],
-                ['Latest prediction cutoff', when(provider.latest_prediction_cutoff)],
+                ['Information up to', when(result.cutoff)],
+                ['Latest prediction uses information up to', when(provider.latest_prediction_cutoff)],
+                ['Clock of the app at the update', when(result.now)],
                 ['Deadline', when(result.deadline)],
-                ['Tournament start (later of start date 00:00 UTC and deadline)', when(result.starts_at)],
-                ['Model artifact', `${v.artifact} (sha256 ${v.artifact_sha256.slice(0, 16)}…)`],
-                ['Model versions', tally(provider.model_versions)],
-                ['Calibration (per prediction)', tally(provider.calibration_versions)],
-                ['Scenarios', `${v.scenarios.simulations} runs, seed ${v.scenarios.seed}, digest ${v.scenario_digest.slice(0, 16)}…`],
-                ['Withdrawal model', `${v.scenarios.withdrawal_model}; ${v.scenarios.withdrawal_probabilities.length} listed players`],
-                ['Rule register', `${v.rules.register_version}; ${provisional} provisional decisions`],
-                ['Ledger history', `${v.ledger_history_digest.slice(0, 16)}…`],
-                ['Draw source', `${v.draw_provenance.source} ${v.draw_provenance.source_version}`],
-                ['First-day ranking snapshots', v.ranking_snapshots],
-                ['Missing provider coverage', tally(provider.missing_coverage)],
-                ['Provider warnings', tally(provider.warnings)],
+                ['Tournament start used (start date 00:00 UTC, or the deadline if later)', when(result.starts_at)],
             ]),
-            el('h4', {}, 'Coverage warnings'),
-            el('ul', { class: 'dash-warnings' }, result.coverage_warnings.map(w => el('li', {}, w))));
+            el('h3', {}, 'Model and sources'),
+            table(['Item', 'Value'], [
+                ['Prediction model', `${v.artifact} (fingerprint ${v.artifact_sha256.slice(0, 16)}…)`],
+                ['Model version (number of predictions)', tally(provider.model_versions)],
+                ['Adjusted to real results (number of predictions)', tally(provider.calibration_versions)],
+                ['Data the model did not have', tally(provider.missing_coverage)],
+                ['Warnings from the model', tally(provider.warnings)],
+                ['Simulations', `${v.scenarios.simulations} runs, seed ${v.scenarios.seed}, fingerprint ${v.scenario_digest.slice(0, 16)}…`],
+                ['Withdrawals', `${v.scenarios.withdrawal_model}; ${v.scenarios.withdrawal_probabilities.length} players listed`],
+                ['Pool rules', `${v.rules.register_version}; ${provisional} not confirmed yet`],
+                ['Season records', `fingerprint ${v.ledger_history_digest.slice(0, 16)}…`],
+                ['Draw', `${v.draw_provenance.source} ${v.draw_provenance.source_version}`],
+                ['First-day rankings', v.ranking_snapshots],
+            ]));
     }
 
     function renderHistory(view) {
         const refresh = view.refresh;
         fill('dash-refresh',
-            el('p', { class: 'dash-note' },
-                'Refreshes happen only when you ask, or at a configured schedule slot. A refresh never rewrites an earlier snapshot. ',
-                view.store.configured
-                    ? `${view.store.this_event} stored snapshot(s) for this event; chain head ${view.store.head.slice(0, 16)}….`
-                    : 'Snapshots are not stored: create a "history" folder in the pool directory to keep them.'),
-            refresh ? el('p', {}, `Schedule: ${refresh.schedule.length ? refresh.schedule.map(when).join(', ') : 'none configured'}. `,
-                `Next slot: ${when(refresh.next_scheduled)}. Status: ${REFRESH_REASONS[refresh.reason] || refresh.reason}.`) : null,
-            view.retroactive.length ? [el('h4', {}, 'Snapshots whose inputs would now replay differently'),
-                el('ul', { class: 'dash-warnings' }, view.retroactive.map(r =>
-                    el('li', {}, `${r.snapshot_id.slice(0, 12)}… (cutoff ${when(r.cutoff)}): ${REPLAY_REASONS[r.reason] || r.reason}`)))] : null);
-        fill('dash-snapshots', view.snapshots.length ? [el('h4', {}, 'Snapshots'),
-            scroll(table(['Created', 'Cutoff', 'Trigger', 'Primaries', 'Expected points', 'P(top-3)', 'Model', 'Calibration', 'ID'],
+            el('p', {}, view.store.configured
+                ? `${view.store.this_event} stored for this event. A new recommendation never changes an earlier one.`
+                : 'Recommendations are not stored. To keep them, create a folder named "history" in the pool folder.'),
+            refresh ? el('p', { class: 'note' }, `Planned updates: ${refresh.schedule.length ? refresh.schedule.map(when).join('; ') : 'none'}. `,
+                refresh.next_scheduled ? `Next: ${when(refresh.next_scheduled)}. ` : '', `Now: ${REFRESH_REASONS[refresh.reason] || refresh.reason}.`) : null,
+            view.store.configured ? el('p', { class: 'note' }, `Fingerprint of the last entry: ${view.store.head.slice(0, 16)}…`) : null,
+            view.retroactive.length ? [el('h3', {}, 'Season records changed afterwards'),
+                warnings(view.retroactive.map(r =>
+                    `${r.snapshot_id.slice(0, 12)}… (information up to ${when(r.cutoff)}): ${REPLAY_REASONS[r.reason] || r.reason}`))] : null);
+        fill('dash-snapshots', view.snapshots.length ? [el('h3', {}, 'Past recommendations'),
+            table(['Made', 'Information up to', 'Started by', 'Players', 'Expected points', 'Chance of top 3', 'Model', 'Adjusted to real results', 'ID'],
                 view.snapshots.map(s => [when(s.created_at), when(s.cutoff),
-                    s.trigger === 'schedule' ? `schedule (${when(s.scheduled_for)})` : 'your request',
-                    s.pairs.map(p => selection(p.primary)).join(', '),
+                    s.trigger === 'schedule' ? `plan (${when(s.scheduled_for)})` : 'you',
+                    s.pairs.map(p => name(p.primary.player_id)).join(', '),
                     pm(s.expected_points, s.points_se), pct(s.p_top3),
-                    `${s.versions.artifact} [${s.versions.model_versions.join(', ') || 'none'}]`,
+                    `${s.versions.artifact} (${s.versions.model_versions.join(', ') || 'none'})`,
                     s.versions.calibration_versions.join(', ') || 'none',
-                    `${s.snapshot_id.slice(0, 12)}…`])))] : null);
-        fill('dash-changes', view.changes.length ? [el('h4', {}, 'What changed between snapshots'),
-            el('ol', {}, view.changes.map(c => el('li', {}, c.summary.join(' '),
+                    `${s.snapshot_id.slice(0, 12)}…`]))] : null);
+        fill('dash-changes', view.changes.length ? [el('h3', {}, 'What changed between them'),
+            el('ol', {}, view.changes.map(c => el('li', {}, readable(c.summary.join(' ')),
                 c.primaries_in.length ? ` In: ${c.primaries_in.map(name).join(', ')}.` : '',
                 c.primaries_out.length ? ` Out: ${c.primaries_out.map(name).join(', ')}.` : '')))] : null);
         const m = view.monitoring;
-        const finding = f => el('li', {}, `${f.subject}: ${f.detail}`);
+        const finding = f => `${f.subject}: ${f.detail}`;
         const option = m.baseline_option;
-        fill('dash-monitoring', el('h4', {}, `Probability diagnostics (${m.model_version || 'no model'})`),
-            view.monitoring_notes.map(n => el('p', { class: 'dash-note' }, n)),
-            m.cohorts.length ? scroll(table(['Cohort', 'Matches', 'Events', 'Log loss', 'Brier', 'ECE', 'Mean predicted − observed', 'Status'],
-                m.cohorts.map(c => [c.cohort.key === 'all' ? 'all' : `${c.cohort.key} = ${c.cohort.value}`,
-                    c.summary.matches, c.summary.events, num(c.summary.log_loss, 3), num(c.summary.brier, 3),
-                    num(c.summary.ece, 3), num(c.summary.calibration_in_the_large, 3), c.status]))) : null,
+        fill('dash-monitoring', el('h3', {}, `Were the model's chances right? (${m.model_version || 'no model'})`),
+            view.monitoring_notes.map(n => el('p', { class: 'note' }, n)),
+            m.warnings.length ? warnings(m.warnings.map(finding)) : el('p', {}, 'No warnings.'),
+            m.cohorts.length ? [el('p', { class: 'note' }, 'Log loss, Brier and ECE measure how far the chances were from what happened. Lower is better.'),
+                table(['Matches in', 'Matches', 'Events', 'Log loss', 'Brier', 'ECE', 'Average chance minus result', 'Status'],
+                    m.cohorts.map(c => [c.cohort.key === 'all' ? 'all' : `${c.cohort.key} = ${c.cohort.value}`,
+                        c.summary.matches, c.summary.events, num(c.summary.log_loss, 3), num(c.summary.brier, 3),
+                        num(c.summary.ece, 3), num(c.summary.calibration_in_the_large, 3), c.status]))] : null,
             m.coverage && m.coverage.eligible !== undefined
-                ? el('p', {}, `Coverage: ${m.coverage.scored} of ${m.coverage.eligible} verified matches predicted (${pct(m.coverage.rate)}); ${m.coverage.unverified_outcomes} unverified result(s) are not scored.`) : null,
-            m.ownership.mae !== null ? el('p', {}, `Ownership error: mean absolute ${pct(m.ownership.mae)} over ${m.ownership.events} event(s).`) : null,
-            m.warnings.length ? [el('h4', {}, 'Warnings'), el('ul', { class: 'dash-warnings' }, m.warnings.map(finding))] : el('p', {}, 'No warnings.'),
-            m.cautions.length ? [el('h4', {}, 'Cautions (small samples: no alarm)'), el('ul', {}, m.cautions.map(finding))] : null,
-            option ? el('p', { class: 'dash-banner' }, option.available
-                ? `Named baseline available: ${option.name} (${option.model_version}). ${option.note}`
+                ? el('p', {}, `The model predicted ${m.coverage.scored} of ${m.coverage.eligible} checked matches (${pct(m.coverage.rate)}). ${m.coverage.unverified_outcomes} unchecked result(s) are not counted.`) : null,
+            m.ownership.mae !== null ? el('p', {}, `Rival estimates were off by ${pct(m.ownership.mae)} on average over ${m.ownership.events} event(s).`) : null,
+            m.cautions.length ? [el('h3', {}, 'Too few matches to judge'), el('ul', {}, m.cautions.map(f => el('li', {}, finding(f))))] : null,
+            option ? el('p', { class: 'message' }, option.available
+                ? `A simpler model is available: ${option.name} (${option.model_version}). ${option.note}`
                 : option.note) : null);
         const models = view.models;
-        fill('dash-models', el('h4', {}, 'Model versions'),
-            el('p', {}, `Active: ${models.active || 'none promoted'}. Promoted: ${models.promoted.join(', ') || 'none'}. `,
-                models.reference ? `Promotion reference log loss ${num(models.reference.log_loss, 3)} on a holdout from ${when(models.reference.test_start)}.` : ''),
-            models.entries.length ? scroll(table(['When', 'Action', 'Version', 'By', 'Reason'],
-                models.entries.map(e => [when(e.at), e.action, e.model_version, e.actor, e.reason || '']))) : null);
+        fill('dash-models', el('h3', {}, 'Model versions'),
+            el('p', {}, `In use: ${models.active || 'none approved'}. Approved: ${models.promoted.join(', ') || 'none'}. `,
+                models.reference ? `At approval, log loss was ${num(models.reference.log_loss, 3)} on test matches from ${when(models.reference.test_start)}.` : ''),
+            models.entries.length ? table(['When', 'Action', 'Version', 'By', 'Reason'],
+                models.entries.map(e => [when(e.at), e.action, e.model_version, e.actor, e.reason || ''])) : null);
         show('dash-history-panel');
     }
 
     async function loadHistory() {
         const context = selectionContext();
+        setStatus('Loading the history…', 'busy');
         const view = await postJson('/api/pool/history', { event_id: context.event, allow_provisional: provisional() });
         if (!current(context)) return;
         Object.assign(state.names, view.names || {});
         renderHistory(view);
+        setStatus('History loaded.');
     }
 
     function renderDecision(result) {
         Object.assign(state.names, result.names || {});
         const previous = state.previous[result.event_id];
         state.decision = result;
+        renderCaution(result);
         renderSeason({ ...result.season, names: result.names });
         fill('dash-metrics', renderMetrics(result.recommendation));
         fill('dash-pairs', renderPairs(result));
@@ -683,19 +863,19 @@
         renderPlan(result);
         renderVersions(result);
         state.previous[result.event_id] = result;
-        ['dash-recommendation-panel', 'dash-rivals-panel', 'dash-plan-panel', 'dash-versions-panel']
+        ['dash-recommendation-panel', 'dash-alternatives-panel', 'dash-rivals-panel', 'dash-plan-panel', 'dash-versions-panel']
             .forEach(id => show(id));
     }
 
     async function decide() {
         if (state.deciding) return;
-        if (!state.draw || state.drawEvent !== eventId()) {
-            setStatus('Import this event\'s draw first.', 'warn');
-            return;
-        }
         state.deciding = true;
         const token = ++state.decisionToken;
+        const context = selectionContext();
         try {
+            const ready = state.draw && state.drawEvent === context.event;
+            if (!ready && !await importDraw()) return;
+            if (!current(context)) return;
             await runDecision(token);
         } finally {
             state.deciding = false;
@@ -709,7 +889,9 @@
         const rankings = await readRankings();
         if (!latest()) return;
         state.rankings = rankings;
-        setStatus('Simulating scenarios, rival sheets and the season plan…');
+        const inputs = state.inputs;
+        setStatus('Working out your team. This can take up to two minutes.'
+            + (state.decision ? ' The team below is from the last update.' : ''), 'busy');
         const body = {
             event_id: context.event, artifact: $('dash-artifact').value, draw,
             simulations: Number($('dash-simulations').value), seed: Number($('dash-seed').value),
@@ -721,18 +903,20 @@
             const result = await postJson('/api/pool/decision', body);
             if (!latest()) return;
             renderDecision(result);
-            const kept = result.history && result.history.stored ? ' Snapshot stored.' : '';
-            setStatus(`Recommendation refreshed.${kept} Review it, then send your sheet yourself.`);
+            $('dash-decide').textContent = 'Update recommendation';
+            const kept = result.history && result.history.stored ? ' It is stored in the history.' : '';
+            let history = '';
             try {
                 await loadHistory();
             } catch (failure) {
                 if (!latest()) return;
                 // Keep the new recommendation, but never leave an older history on screen.
                 show('dash-history-panel', false);
-                setStatus(`Recommendation refreshed.${kept} The history view could not be `
-                    + `reloaded: ${explain(failure.code || failure.message)} Review the sheet, then send it yourself.`,
-                    'warn');
+                history = ` The history could not be loaded: ${explain(failure.code || failure.message)}`;
             }
+            if (!latest()) return;
+            const old = inputs === state.inputs ? '' : ' You changed a setting meanwhile, so update again to use it.';
+            setStatus(`Your team is ready.${kept} Check it, then send it yourself.${history}${old}`, history || old ? 'warn' : 'info');
         } catch (error) {
             if (!latest()) return;
             if (error.code === 'deadline_passed') await loadSeason().catch(() => {});
@@ -742,25 +926,46 @@
 
     document.addEventListener('DOMContentLoaded', () => {
         if (!$('pool-dashboard')) return;
-        $('dash-preview').addEventListener('click', e => busy(e.currentTarget, importDraw));
+        $('dash-preview').addEventListener('click', e => busy(e.currentTarget, checkFile));
         $('dash-season').addEventListener('click', e => busy(e.currentTarget, loadSeason));
-        $('dash-decide').addEventListener('click', e => busy(e.currentTarget, decide));
         $('dash-history').addEventListener('click', e => busy(e.currentTarget, loadHistory));
+        $('dash-setup').noValidate = true;  // refusals are explained on the page, also for hidden settings
+        $('dash-setup').addEventListener('submit', e => {
+            e.preventDefault();
+            if (!$('dash-decide').disabled) busy($('dash-decide'), decide);
+        });
+        $('dash-tabs').addEventListener('click', e => {
+            const tab = e.target.closest('[role="tab"]');
+            if (tab) showSection(tab);
+        });
+        $('dash-tabs').addEventListener('keydown', sectionKeys);
+        window.addEventListener('resize', markScrollers);
         $('dash-event').addEventListener('change', () => {
             // Results belong to one event: drop the active ones, keep per-event history and locks.
             state.generation += 1;
             state.decision = null;
-            state.draw = null;
-            state.drawEvent = null;
-            fill('dash-draw');
-            ['dash-season-panel', 'dash-event-panel', 'dash-recommendation-panel',
+            forgetDraw();
+            // The files belong to the old event too: never read them for another one.
+            $('dash-workbook').value = '';
+            $('dash-rankings').value = '';
+            ['dash-season-panel', 'dash-event-panel', 'dash-recommendation-panel', 'dash-alternatives-panel',
              'dash-compare-panel', 'dash-rivals-panel', 'dash-plan-panel', 'dash-versions-panel',
-             'dash-history-panel']
+             'dash-history-panel', 'dash-mode', 'dash-caution']
                 .forEach(id => show(id, false));
+            $('dash-dates').textContent = '';
+            $('dash-decide').textContent = 'Get recommendation';
             $('dash-decide').dataset.locked = 'false';
             $('dash-decide').disabled = state.deciding;
-            show('dash-mode', false);
-            setStatus('Event changed: import its draw and load the season.');
+            prepareEvent();
+            setStatus('Event changed. Choose the files for this event.');
+        });
+        ['dash-workbook', 'dash-format'].forEach(id => $(id).addEventListener('change', forgetDraw));
+        $('dash-setup').addEventListener('change', e => {
+            if (e.target.id === 'dash-event') return;
+            state.inputs += 1;
+            if (state.decision && !state.deciding) {
+                setStatus('You changed a setting. The team below still uses the old ones until you update.', 'warn');
+            }
         });
         loadStatus();
     });
