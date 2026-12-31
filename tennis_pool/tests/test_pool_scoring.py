@@ -11,7 +11,7 @@ from tennis_api.models.canonical import (
 )
 from tennis_pool.rules import ProvisionalRulesWarning, UnresolvedRulesError
 
-from tennis_pool.scoring import atp_points, bonus_points, score_player
+from tennis_pool.scoring import UNRANKED, atp_points, bonus_points, score_player
 from tennis_pool.results import score_tournament, TournamentScore
 from tennis_pool.rules import load_register
 
@@ -38,6 +38,24 @@ def test_missing_rank_is_only_required_for_two_unseeded_players():
     assert bonus_points(18, None, None, 1, True) == 0
     with pytest.raises(ValueError, match="ranking"):
         bonus_points(None, None, None, 40, True)
+
+
+def test_player_without_a_ranking_comes_after_every_ranked_player():
+    assert bonus_points(None, UNRANKED, None, 2000, True) == 10
+    assert bonus_points(None, 2000, None, UNRANKED, True) == 0
+    assert bonus_points(None, UNRANKED, None, UNRANKED, True) == 0
+    assert bonus_points(None, UNRANKED, 32, None, False) == 5
+
+
+def test_explicit_null_ranking_scores_like_the_last_ranked_player():
+    draw, matches, rankings = completed_event()
+    for number, snapshot in enumerate(rankings):
+        if next(s.seed for s in draw.slots if s.player_id == snapshot.player_id) is None:
+            break
+    before, after = rankings[:number], rankings[number + 1:]
+    last = provisional_score(draw, matches, before + (replace(snapshot, rank=5000),) + after)
+    none = provisional_score(draw, matches, before + (replace(snapshot, rank=None),) + after)
+    assert none.players == last.players
 
 
 @pytest.mark.parametrize("seed", [0, -1, 33, True, 2.5])
@@ -109,7 +127,7 @@ def test_complete_canonical_bracket_has_one_champion(kind, champion, final_loss)
     assert sum(p.lost_in_round is None for p in result.players) == 1
     assert by_id[PlayerId("test:p1")].atp == champion
     assert by_id[PlayerId(f"test:p{len(draw.slots) // 2 + 1}")].atp == final_loss
-    assert result.rule_register_version == "2026-provisional-2"
+    assert result.rule_register_version == "2026-provisional-3"
     assert {entry[0] for entry in result.scoring_decisions} == {
         "walkovers", "mixed_bonus_order", "semifinal_points",
     }
@@ -260,7 +278,7 @@ def test_unimplemented_rule_changes_do_not_silently_change_scores(tmp_path, chan
     draw, matches, rankings = completed_event()
     register = load_register()
     if change == "version":
-        register["register_version"] = "2026-provisional-3"
+        register["register_version"] = "synthetic-unknown-version"
     else:
         register["decisions"]["walkovers"]["decision"] = "Award a bonus for every walkover."
     path = tmp_path / "rules.json"

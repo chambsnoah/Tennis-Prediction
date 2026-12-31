@@ -292,7 +292,7 @@ def test_strict_mode_blocks_with_the_questions_needing_clarification():
 def test_changed_substitution_rules_require_implementation_review(tmp_path, change):
     register = load_register()
     if change == "version":
-        register["register_version"] = "2026-provisional-3"
+        register["register_version"] = "synthetic-unknown-version"
     else:
         register["decisions"]["substitute_withdrawal"]["decision"] = "Allow substitute chains."
     path = tmp_path / "rules.json"

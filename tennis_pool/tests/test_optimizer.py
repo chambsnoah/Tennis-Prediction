@@ -16,7 +16,8 @@ from tennis_api.simulation.tournament import OutcomeKind, simulate_tournament
 from tennis_pool.ledger import Band, EntryState, Pair, Selection
 from tennis_pool.optimizer import (
     Objective, Recommendation, RivalAssumptions, RivalField, ScenarioAssumptions,
-    ScenarioSet, SearchLimits, _pool_points, build_scenarios, evaluate, optimize, recommend,
+    ScenarioSet, SearchLimits, _first_day_ranks, _pool_points, build_scenarios, evaluate, optimize,
+    recommend,
     sample_rival_field,
 )
 from tennis_pool.payouts import outlook, payout_config
@@ -411,7 +412,7 @@ def test_recommendation_records_reproducible_assumptions_and_round_trips():
     assert assumptions.scenarios.withdrawal_model == "fixture flags"
     assert "0.2" in assumptions.objective_definition
     assert "Single-event" in assumptions.season_effects
-    assert assumptions.rule_register_version == "2026-provisional-2"
+    assert assumptions.rule_register_version == "2026-provisional-3"
     assert {status for _, status, _ in assumptions.recommendation_decisions} == {"provisional"}
     assert Recommendation.from_dict(result.to_dict()) == result
     again = optimize(scenarios, small_draw(), EVENT, objective=Objective.ROBUST,
@@ -498,11 +499,12 @@ def rankings(draw):
 
 def test_simulated_pool_points_match_canonical_scoring_run_by_run():
     draw = m6_draw()
-    ranks = rankings(draw)
+    ranks = tuple(replace(r, rank=None) if number in (20, 30) else r
+                  for number, r in enumerate(rankings(draw)))
     simulation = simulate_tournament(draw, Provider(), cutoff=CUTOFF, simulations=6,
                                      rng=np.random.default_rng(5), rankings=ranks)
     points = _pool_points(simulation, draw, "m6",
-                          {r.player_id: r.rank for r in ranks})
+                          _first_day_ranks(draw, ranks))
     for run in range(6):
         matches = []
         for outcome in simulation.rounds:

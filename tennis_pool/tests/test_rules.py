@@ -51,13 +51,13 @@ def test_each_initial_operation_is_blocked(operation):
         require_resolved(operation)
     assert tuple(error.value.blockers) == DEPENDENCIES[operation]
     assert error.value.operation == operation
-    assert error.value.register_version == "2026-provisional-2"
+    assert error.value.register_version == "2026-provisional-3"
     assert all(error.value.blockers.values())
 
 
 @pytest.mark.parametrize("operation", DEPENDENCIES)
 def test_opt_in_provisional_mode_accepts_and_discloses_assumptions(operation):
-    with pytest.warns(ProvisionalRulesWarning, match="2026-provisional-2") as recorded:
+    with pytest.warns(ProvisionalRulesWarning, match="2026-provisional-3") as recorded:
         accepted = require_resolved(operation, allow_provisional=True)
     for key in DEPENDENCIES[operation]:
         assert key in str(recorded[0].message)

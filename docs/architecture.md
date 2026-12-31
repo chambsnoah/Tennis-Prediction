@@ -1269,7 +1269,8 @@ absolute paths and symlinks never resolve, and every read is size-bounded and
 schema-checked. Static routes serve only `index.html`, `app.js`,
 `dashboard.js`, `styles.css` and the page icon. Pool calls always use the bundled rule register (no
 `register_path`), and `allow_provisional` must be a JSON boolean defaulting to
-`false`, so strict mode still blocks with `rules_unresolved`. Scenario results
+`false`, so strict mode still blocks with `rules_unresolved`; the page sends
+`true` unless the user unticks the setting. Scenario results
 report the rule register version and each decision's status.
 
 **Bounded jobs.** `web_interface.jobs.JobRunner` runs each job's registered
@@ -1356,9 +1357,9 @@ before this event: replay already charges an accepted sheet for the event, so
 its uses, band tokens, qualifying sheet and points are reversed first and the
 chosen sheet is charged once. The page drops late responses for an event that
 is no longer selected and clears the previous event's results on a change. Payout objectives use
-`payouts.payout_config` only for 40, 60 or 80 entries. Unseeded draw players
+`payouts.payout_config` only for 40 entries or more. Unseeded draw players
 need first-day ranking snapshots (`rankings_missing` otherwise), since upset
-bonuses order them by rank.
+bonuses order them by rank; `rank: null` records a player with no ranking.
 
 The response shows exact versus estimated rival picks (known, partial,
 estimated, no history) and projected ownership with its interval; the own

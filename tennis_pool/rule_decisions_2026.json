@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "register_version": "2026-provisional-2",
-  "assumption_source": "User authorized best-guess interpretations on 2026-10-04T23:13:35Z; these are engineering assumptions, not commissioner responses.",
+  "register_version": "2026-provisional-3",
+  "assumption_source": "User authorized best-guess interpretations on 2026-10-04T23:13:35Z; these are engineering assumptions, not commissioner responses. On 2026-12-31 the pool owner chose to keep best assumptions for every question instead of waiting for the commissioner.",
   "rules_source": {
     "version": "2026 PDF, eight pages",
     "sha256": "d411c9e436bd64c9ecce679eee0a3027f47773404d76ecab2d1346939c938384"
@@ -83,8 +83,8 @@
       "reference": "p4 rule 12 footnote",
       "question": "How are seeds 17-32 ordered against unseeded ATP ranks, including tied or missing ranks?",
       "status": "provisional",
-      "decision": "Within Other, all seeds 17-32 outrank unseeded players; compare seeds by ascending seed number and unseeded players by ascending ATP rank on the first tournament day. Equal ranks earn no better-opponent bonus. Missing ranks block comparisons that require those ranks; do not substitute a guessed rank.",
-      "rationale": "Matches the reference scoring code's ordering while avoiding arithmetic rank offsets and fabricated ranks.",
+      "decision": "Within Other, all seeds 17-32 outrank unseeded players; compare seeds by ascending seed number and unseeded players by ascending ATP rank on the first tournament day. Equal ranks earn no better-opponent bonus. A player explicitly recorded as having no ATP ranking comes after every ranked player, and two such players have equal rank. Missing ranking records still block comparisons that require them; do not substitute a guessed rank.",
+      "rationale": "Matches the reference scoring code's ordering while avoiding fabricated ranks. A player without a ranking is weaker on paper than any ranked player.",
       "confirmation": null
     },
     "random_accounting": {
@@ -123,8 +123,8 @@
       "reference": "p6-7 rules 14-15",
       "question": "Which ranks/prizes are shared across ties and eligibility boundaries, and what schedule, rounding, and sixth prize apply?",
       "status": "provisional",
-      "decision": "Rank only prize-eligible entries for event payouts. Tied entries equally share the sum of prizes for the positions they occupy, including zero-prize positions. Use printed event schedules for exactly 40, 60, or 80 participants; require an explicit configured schedule for other counts. Refund the season top-five stakes and include sixth-place $25 only in the 60/80 schedules, then distribute the residual by 57.5/27.5/10/5 percent rather than rounded example totals. Build the season position-prize schedule before pooling ties, including ties spanning fifth/sixth. Round in cents using largest remainders and stable anonymized entry IDs to resolve equal remainders. Reject an underfunded prize schedule.",
-      "rationale": "Pooling occupied positions is standard tie handling; the printed residual formula is more reproducible than approximate example payouts.",
+      "decision": "Rank only prize-eligible entries for event payouts. Tied entries equally share the sum of prizes for the positions they occupy, including zero-prize positions. Use printed event schedules for 40, 60, or 80 participants. For another count above 40, use the printed schedule for the largest count not above it; below 40, require an explicit configured schedule. Refund the season top-five stakes and include sixth-place $25 only with the 60/80 schedules, then distribute the residual by 57.5/27.5/10/5 percent rather than rounded example totals. Build the season position-prize schedule before pooling ties, including ties spanning fifth/sixth. Round in cents using largest remainders and stable anonymized entry IDs to resolve equal remainders. Reject an underfunded prize schedule.",
+      "rationale": "Pooling occupied positions is standard tie handling; the printed residual formula is more reproducible than approximate example payouts. The printed schedule for the next smaller pool is always affordable.",
       "confirmation": null
     },
     "semifinal_points": {

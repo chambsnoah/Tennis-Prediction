@@ -255,6 +255,18 @@ def test_invalid_decision_requests_are_refused_with_codes(client, change, code):
     assert response.get_json() == {"error": code}
 
 
+def test_a_player_recorded_without_a_ranking_is_accepted(client):
+    ranks = decision_payload()["rankings"]
+    ranks[-1] = {**ranks[-1], "rank": None}
+    response = client.post("/api/pool/decision", json=decision_payload(rankings=ranks))
+    assert response.status_code == 200
+
+
+def test_page_uses_the_assumed_rules_until_unticked(client):
+    page = client.get("/").get_data(as_text=True)
+    assert '<input id="dash-provisional" type="checkbox" checked' in page
+
+
 def test_unavailable_objectives_and_missing_prospects_are_explicit(services, season_root):
     small = season_document(entries=[OWN, "entry:r01", "entry:r02"], future=[])
     (season_root / "season.json").write_text(json.dumps(small))

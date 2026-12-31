@@ -7,7 +7,7 @@
     'use strict';
 
     const MESSAGES = {
-        rules_unresolved: 'Some 2026 pool rules are not confirmed yet, so the app stops here. To go on with our best reading of them, tick "Use rules that are not confirmed yet" under More settings.',
+        rules_unresolved: 'Some 2026 pool rules are not confirmed yet, so the app stops here. To go on, tick "Use our best reading of the unclear rules" under More settings.',
         deadline_passed: 'The deadline has passed. The app gives no more advice for this event and your sheet cannot change. You can still see your sheet and the standings.',
         no_provider_loader: 'No prediction model is turned on, so there can be no recommendation yet. If a model has been released, restart the app with --released-model.',
         artifact_not_promoted: 'This model is not the approved one in monitoring.json. Choose the approved one under More settings.',
@@ -51,9 +51,9 @@
         news_unknown_event: 'news.json names an event that is not in events.json. Correct the event ID.',
         too_many_withdrawal_risks: 'Too many players have a chance of withdrawing, so there are too many combinations to play out. In news.json, keep the chances that matter most (about six players), or lower the number of simulations.',
         event_terms_missing: 'season.json has no deadline for this event. Add it, then try again.',
-        objective_unavailable: 'That goal needs rival entries, and prize money also needs a pool of 40, 60 or 80 entries. Choose another goal.',
+        objective_unavailable: 'That goal needs rival entries, and prize money also needs a pool of at least 40 entries. Choose another goal.',
         draw_event_mismatch: 'The draw belongs to another event. Choose the file for this event.',
-        rankings_missing: 'The rankings file is missing or incomplete. Every unseeded player in the draw needs a ranking on the first day, because upset bonuses depend on it. Choose the rankings file.',
+        rankings_missing: 'The rankings file is missing or incomplete. Every unseeded player in the draw needs a line for the first day, because upset bonuses depend on it. For a player with no ranking, set the rank to null. Choose the rankings file.',
         invalid_rankings: 'This is not a usable rankings file. It must be a JSON list of rankings for the players in the draw.',
         busy: 'The app is still working on something else. Try again in a moment.',
         job_timeout: 'This took too long and was stopped. Lower the number of simulations.',
@@ -567,7 +567,7 @@
         const lines = result.coverage_warnings.map(line => (LIMITS.find(([test]) => test.test(line)) || [])[1] || line);
         if (ties) lines.unshift(`${ties} other ${ties === 1 ? 'team ties' : 'teams tie'} with this one.`);
         if (result.provider.uncalibrated) lines.push('The win chances are not adjusted to match real results.');
-        if (result.versions.rules.decisions.some(d => d.status !== 'resolved')) lines.push('Some pool rules are not confirmed yet.');
+        if (result.versions.rules.decisions.some(d => d.status !== 'confirmed')) lines.push('Some pool rules are our best reading, not confirmed by the commissioner.');
         fill('dash-caution', el('strong', {}, 'Treat this as a guide. '),
             ['No team is sure to score, place or win.', ...lines].join(' '));
         show('dash-caution');
@@ -822,7 +822,7 @@
     function renderVersions(result) {
         const v = result.versions;
         const provider = result.provider;
-        const provisional = v.rules.decisions.filter(d => d.status !== 'resolved').length;
+        const provisional = v.rules.decisions.filter(d => d.status !== 'confirmed').length;
         const tally = rows => rows.length ? rows.map(r => `${r.value} (${r.count})`).join(', ') : 'none';
         fill('dash-versions',
             el('h3', {}, 'Limits'),
@@ -846,7 +846,7 @@
                 ['Simulations', `${v.scenarios.simulations} runs, seed ${v.scenarios.seed}, fingerprint ${v.scenario_digest.slice(0, 16)}…`],
                 ['Withdrawals', `${v.scenarios.withdrawal_model}; ${v.scenarios.withdrawal_probabilities.length} players listed`],
                 ['News', result.news ? `news.json version ${result.news.revision}, cutoff ${when(result.news.cutoff)}, fingerprint ${result.news.digest.slice(0, 16)}…` : 'no news file'],
-                ['Pool rules', `${v.rules.register_version}; ${provisional} not confirmed yet`],
+                ['Pool rules', `${v.rules.register_version}; ${provisional} are our best reading, not confirmed`],
                 ['Season records', `fingerprint ${v.ledger_history_digest.slice(0, 16)}…`],
                 ['Draw', `${v.draw_provenance.source} ${v.draw_provenance.source_version}`],
                 ['First-day rankings', v.ranking_snapshots],

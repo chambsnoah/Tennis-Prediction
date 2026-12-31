@@ -8,7 +8,8 @@ The [auditable 2026 rules specification](docs/pool/2026-rules.md) records the
 published rules, source fingerprints, and explicit best-guess assumptions.
 Development can use these provisional decisions with
 `require_resolved(operation, allow_provisional=True)`; strict mode still requires
-commissioner confirmation. The existing web team optimizer remains a legacy
+commissioner confirmation. The local web app uses the assumptions unless you turn
+them off, and says so beside its advice. The existing web team optimizer remains a legacy
 budget workflow, not a validated 2026 pool optimizer.
 
 Pool scoring, the season ledger, paired substitutes, payouts, the joint roster

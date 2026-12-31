@@ -42,7 +42,7 @@ from tennis_pool.substitutions import RosterCheck, seed_band, validate_roster
 from tennis_pool.workbooks import WorkbookImportError, WorkbookLimits, _bounded_bytes, _check_archive
 
 
-_REGISTER_VERSION = "2026-provisional-2"
+_REGISTER_VERSION = "2026-provisional-3"
 # Digest of the implemented submission decision texts; changes need review.
 _DECISION_DIGEST = "d2fd2dcf5c7cf87c5530dec3aa1736ff81197d99ddee99bbfaa2aabfcfb6936e"
 

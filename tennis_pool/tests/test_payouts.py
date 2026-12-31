@@ -83,8 +83,19 @@ def test_residual_rounding_uses_largest_remainders_with_position_order():
     assert config(40).season_prizes_cents[:2] == (64513, 33462)
 
 
-@pytest.mark.parametrize("participants", [0, 39, 41, 59, 61, 79, 81, 100])
-def test_unprinted_participant_counts_require_explicit_configuration(participants):
+@pytest.mark.parametrize("participants, printed", [
+    (41, 40), (59, 40), (61, 60), (79, 60), (81, 80), (100, 80)])
+def test_counts_between_printed_schedules_use_the_next_smaller_one(participants, printed):
+    result = config(participants)
+    assert result.event_prizes_cents == config(printed).event_prizes_cents
+    assert result.season_prizes_cents[5] == config(printed).season_prizes_cents[5]
+    assert result.config_version == f"2026-printed-{printed}-assumed-for-{participants}"
+    assert (13 * sum(result.event_prizes_cents) + sum(result.season_prizes_cents)
+            == participants * 5000)
+
+
+@pytest.mark.parametrize("participants", [0, 6, 39])
+def test_counts_below_the_smallest_schedule_require_explicit_configuration(participants):
     with pytest.raises(ValueError, match="explicit configured schedule"):
         config(participants)
 
