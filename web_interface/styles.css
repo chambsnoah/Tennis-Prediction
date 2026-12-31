@@ -320,7 +320,7 @@ td.short { white-space: nowrap; }
 
 /* Player */
 .search-row { display: flex; gap: 10px; margin-bottom: 8px; }
-.search-row input { margin: 0; }
+.search-row input { margin: 0; min-width: 0; }
 .search-row .btn { flex: none; }
 .search-results { max-width: 460px; margin-top: 6px; padding: 0; list-style: none; }
 .search-results li { margin: 0; border-top: 1px solid var(--line); }
@@ -359,6 +359,7 @@ td.short { white-space: nowrap; }
     .facts:not(.small) { grid-template-columns: 1fr 1fr; gap: 12px 16px; }
     .facts dd { font-size: 20px; }
     .versus { gap: 14px; }
+    .split-labels small { display: block; }
     .row .btn.main { flex: 1 0 100%; }
     .matches { grid-template-columns: 1fr; }
 }

@@ -60,6 +60,7 @@
         history_unterminated_record: 'The last line of history/snapshots.jsonl is incomplete. The app never trims it. Check the file and restore it from a backup.',
         history_partial_write: 'A recommendation was only partly written to the history. Earlier ones are safe, but the app refuses the history until you remove the incomplete last line of history/snapshots.jsonl by hand.',
         invalid_monitoring_input: 'monitoring.json has an error. Correct it, then try again.',
+        inputs_changed: 'You changed a file or a setting while the app was reading. Try again to use the new one.',
         refresh_no_schedule: 'No automatic update is set up for this event.',
         refresh_not_due: 'No planned update is due yet.',
         refresh_slot_already_refreshed: 'The planned update that was due is already done.',
@@ -123,6 +124,7 @@
         generation: 0,  // bumped on every event change; late responses for older ones are dropped
         deciding: false,  // one decision at a time: the refresh button stays off while one runs
         decisionToken: 0, // only the latest decision request may render
+        reading: 0,       // the token of the file read that is running, if any
         drawToken: 0,     // only the draw of the chosen file and size may be kept
         inputs: 0,        // bumped on every settings change, so an older result can say so
     };
@@ -409,6 +411,7 @@
         if (!file) throw refusal('workbook_missing');
         const context = selectionContext();
         const token = ++state.drawToken;
+        state.reading = token;
         const wanted = () => current(context) && token === state.drawToken;
         setStatus('Reading the event file…', 'busy');
         const suffix = file.name.toLowerCase().endsWith('.xlsm') ? '.xlsm' : '.xlsx';
@@ -424,6 +427,8 @@
             setStatus(`This file could not be read (${error.code || error.message}). Check that it `
                 + 'is the file for this event, then try again.', 'error', 'dash-workbook');
             return false;
+        } finally {
+            if (state.reading === token) state.reading = 0;
         }
         if (!wanted()) return false;
         state.draw = data.draw;
@@ -549,7 +554,7 @@
     function renderCaution(result) {
         const ties = result.recommendation.alternatives.filter(c => c.tie_with_best).length;
         const lines = result.coverage_warnings.map(line => (LIMITS.find(([test]) => test.test(line)) || [])[1] || line);
-        if (ties) lines.unshift(`${ties} other ${ties === 1 ? 'team scores' : 'teams score'} about the same.`);
+        if (ties) lines.unshift(`${ties} other ${ties === 1 ? 'team ties' : 'teams tie'} with this one.`);
         if (result.provider.uncalibrated) lines.push('The win chances are not adjusted to match real results.');
         if (result.versions.rules.decisions.some(d => d.status !== 'resolved')) lines.push('Some pool rules are not confirmed yet.');
         fill('dash-caution', el('strong', {}, 'Treat this as a guide. '),
@@ -619,17 +624,20 @@
         const owned = ownership(result);
         if (!rec.alternatives.length) return el('p', { class: 'note' }, 'The search returned no other teams.');
         const best = rec.best.pairs.map(p => p.primary.player_id);
-        return [el('p', { class: 'note' }, 'Teams marked "about the same" are within the noise of the simulation. Between those, prefer the one fewer rivals pick.'),
+        // The gap is measured in the unit of the goal.
+        const gap = { p_top3: pct, expected_payout: money }[rec.objective] || (v => num(v, 2));
+        const unit = gap === pct ? ' chance of top 3' : gap === money ? '' : ' points';
+        return [el('p', { class: 'note' }, `Teams marked "tie" count as equal under this rule: ${rec.assumptions.tie_rule} Between ties, prefer the one fewer rivals pick.`),
             el('ul', { class: 'others' }, rec.alternatives.map(c => {
                 const players = c.pairs.map(p => p.primary.player_id);
                 const out = best.filter(p => !players.includes(p)).map(name).join(', ');
                 const into = players.filter(p => !best.includes(p)).map(name).join(', ');
                 return el('li', {}, el('div', {},
                     el('b', {}, into ? `${into} instead of ${out}` : 'Same players, other backups'), ' ',
-                    el('span', { class: 'tag' }, c.tie_with_best ? 'about the same' : 'worse'),
+                    el('span', { class: 'tag' }, c.tie_with_best ? 'tie' : 'worse'),
                     el('p', { class: 'note' }, players.map(name).join(', ')),
                     el('p', { class: 'note' }, `Expected points ${pm(c.metrics.expected_points, c.metrics.points_se)}. `,
-                        `Behind the best by ${pm(c.gap_to_best, c.gap_se, v => num(v, 2))}. `,
+                        `Behind the best by ${pm(c.gap_to_best, c.gap_se, gap)}${unit}. `,
                         `Chance of top 3: ${pm(c.metrics.p_top3, c.metrics.p_top3_se, pct)}. `,
                         `Average share of rivals: ${meanOwnership(owned, c.pairs)}.`)),
                     keepButton(result.event_id, c.pairs));
@@ -886,10 +894,12 @@
         const context = selectionContext();
         const latest = () => current(context) && token === state.decisionToken;
         const draw = state.draw;
+        const inputs = state.inputs;
         const rankings = await readRankings();
         if (!latest()) return;
+        // Never send files or settings that changed while they were read.
+        if (inputs !== state.inputs || draw !== state.draw) throw refusal('inputs_changed');
         state.rankings = rankings;
-        const inputs = state.inputs;
         setStatus('Working out your team. This can take up to two minutes.'
             + (state.decision ? ' The team below is from the last update.' : ''), 'busy');
         const body = {
@@ -939,7 +949,8 @@
             if (tab) showSection(tab);
         });
         $('dash-tabs').addEventListener('keydown', sectionKeys);
-        window.addEventListener('resize', markScrollers);
+        // Also runs when the page is shown again: a hidden box has no size to measure.
+        new ResizeObserver(markScrollers).observe($('pool-dashboard'));
         $('dash-event').addEventListener('change', () => {
             // Results belong to one event: drop the active ones, keep per-event history and locks.
             state.generation += 1;
@@ -959,7 +970,11 @@
             prepareEvent();
             setStatus('Event changed. Choose the files for this event.');
         });
-        ['dash-workbook', 'dash-format'].forEach(id => $(id).addEventListener('change', forgetDraw));
+        ['dash-workbook', 'dash-format'].forEach(id => $(id).addEventListener('change', () => {
+            forgetDraw();
+            // The read that was running is dropped, so its message must not stay.
+            if (state.reading) setStatus(explain('inputs_changed'), 'warn');
+        }));
         $('dash-setup').addEventListener('change', e => {
             if (e.target.id === 'dash-event') return;
             state.inputs += 1;
