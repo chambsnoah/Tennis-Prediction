@@ -917,6 +917,8 @@
             const result = await postJson('/api/pool/decision', body);
             if (!latest()) return;
             renderDecision(result);
+            // Later changes are marked by the change handler itself.
+            if (inputs !== state.inputs) markOld();
             $('dash-decide').textContent = 'Update recommendation';
             const kept = result.history && result.history.stored ? ' It is stored in the history.' : '';
             let history = '';
@@ -930,7 +932,6 @@
             }
             if (!latest()) return;
             const old = inputs === state.inputs ? '' : ' You changed a setting meanwhile, so update again to use it.';
-            if (old) markOld();
             setStatus(`Your team is ready.${kept} Check it, then send it yourself.${history}${old}`, history || old ? 'warn' : 'info');
         } catch (error) {
             if (!latest()) return;
