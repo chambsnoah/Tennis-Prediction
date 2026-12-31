@@ -601,18 +601,18 @@
         const share = value => `${Math.min(100, 100 * (value || 0) / top)}%`;
         const rows = rec.best.pairs.map(pair => {
             const p = stats[pair.primary.player_id] || {};
-            const risk = p.withdrawn_share ? `Withdraws first in ${pct(p.withdrawn_share)} of simulations` : 'Withdrawal risk: not estimated';
+            const risk = p.withdrawn_share ? `Withdraws before playing in ${pct(p.withdrawn_share)} of simulations` : 'Withdrawal risk: not estimated';
             return el('li', {},
                 el('div', {}, el('b', {}, name(pair.primary.player_id)), el('small', {}, seeds(pair.primary.band))),
                 el('div', {}, el('small', {}, `${num(p.mean_points)} points on average`),
                     el('div', { class: 'range', 'aria-hidden': 'true' }, el('i', { width: share(p.p90_points) }), el('i', { width: share(p.mean_points) })),
-                    el('small', {}, `Good week (1 in 10): ${num(p.p90_points, 0)} or more`)),
+                    el('small', {}, `${num(p.p90_points, 0)} or less in 9 of 10 simulations`)),
                 el('div', {}, pair.substitute ? `Backup: ${name(pair.substitute.player_id)}` : 'No backup',
                     el('small', {}, risk), el('small', {}, ownershipText(owned[pair.primary.player_id]))));
         });
         return [el('ol', { class: 'team' }, rows),
             keepButton(result.event_id, rec.best.pairs, 'Keep this team to compare'),
-            el('p', { class: 'note' }, 'A backup plays only if the player withdraws before their first match. An unused backup costs nothing. Without a backup, that place scores zero. '
+            el('p', { class: 'note' }, 'A backup plays only if the player withdraws before their first match. An unused backup costs nothing. If the player withdraws and there is no backup, that place scores zero. '
                 + '"Rivals" is the share of rivals who may pick this player, with its likely range.'),
             searchText(rec)];
     }
