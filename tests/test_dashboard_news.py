@@ -226,6 +226,18 @@ def test_too_many_players_at_risk_has_its_own_message(client, write):  # noqa: F
         assert f"        {code}: '" in script
 
 
+def test_a_draw_without_known_players_is_refused_the_same_way_with_news(client, write):  # noqa: F811
+    draw = decision_payload()["draw"]
+    for slot in draw["slots"]:
+        if slot["player_id"] is not None:
+            slot.update(kind="qualifier", player_id=None, seed=None)
+    payload = decision_payload(draw=draw)
+    before = client.post("/api/pool/decision", json=payload)
+    write()
+    after = client.post("/api/pool/decision", json=payload)
+    assert before.get_json() == after.get_json() == {"error": "invalid_pool_request"}
+
+
 def test_the_deadline_still_wins_over_the_news(client, clock, write):  # noqa: F811
     write(out(1))
     clock.now = DEADLINE

@@ -618,8 +618,9 @@
         const share = value => `${Math.min(100, 100 * (value || 0) / top)}%`;
         const rows = rec.best.pairs.map(pair => {
             const p = stats[pair.primary.player_id] || {};
-            const risk = p.withdrawn_share
-                ? `Withdraws before playing in ${pct(p.withdrawn_share)} of simulations${fromNews.has(pair.primary.player_id) ? ' (from your news file)' : ''}`
+            const inNews = fromNews.has(pair.primary.player_id);
+            const risk = p.withdrawn_share || inNews
+                ? `Withdraws before playing in ${pct(p.withdrawn_share)} of simulations${inNews ? ' (from your news file)' : ''}`
                 : 'Withdrawal risk: not estimated';
             return el('li', {},
                 el('div', {}, el('b', {}, name(pair.primary.player_id)), el('small', {}, seeds(pair.primary.band))),

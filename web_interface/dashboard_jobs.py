@@ -247,7 +247,8 @@ def decision_job(job: DecisionJob) -> dict[str, object]:
     cutoff = job.scenarios.cutoff
     if mode(terms, job.now) != "decision" or cutoff >= terms.deadline:
         raise ServiceError("deadline_passed", 409)
-    news = read_news(job.news, job.scenarios.draw, cutoff) if job.news is not None else None
+    with _pool_errors():  # a draw without any known player has no news to read
+        news = read_news(job.news, job.scenarios.draw, cutoff) if job.news is not None else None
     if news is not None:
         job = replace(job, scenarios=replace(
             job.scenarios,

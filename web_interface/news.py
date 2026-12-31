@@ -52,6 +52,7 @@ def parse_news(data: object, *, registry: IdentityRegistry,
             or len(data["observations"]) > MAX_NEWS_RECORDS):
         raise _invalid()
     tours = {p.player_id: p.tour for p in registry.players}
+    digest = registry.digest  # hashes the whole registry, so only once
     observations = []
     try:
         for row in data["observations"]:
@@ -59,7 +60,7 @@ def parse_news(data: object, *, registry: IdentityRegistry,
             if not isinstance(row, dict) or set(row) & set(_LINEAGE):
                 raise _invalid()
             item = Observation.from_dict({**row, "registry_revision": registry.revision,
-                                          "registry_digest": registry.digest})
+                                          "registry_digest": digest})
             # A mistyped ID would otherwise be ignored without a word.
             if tours.get(item.player_id) != item.tour:
                 raise ServiceError("news_unknown_player", 422)
