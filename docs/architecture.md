@@ -1371,10 +1371,24 @@ deadline, artifact digest, provider model and calibration versions, missing
 coverage and warnings (tallied from every prediction), scenario digest, rule
 register and ledger digest. Coverage warnings name what is missing (no
 withdrawal probabilities, no appeal snapshot, no payout schedule, no season
-plan, and that no news or injury observations feed the scenarios). The page
+plan, no news file, or news that was not used). The page
 compares each refresh with the previous one (cutoff, scenarios, artifact,
 primaries in and out, metric changes). Every view states that these are
 model-conditional estimates, not guarantees.
+
+**News.** `web_interface.news` reads the optional `news.json` in the trusted pool
+directory, again for every decision: `{"schema_version": 1, "revision": "...",
+"observations": [<Observation without registry_revision and registry_digest>]}`.
+The app fills in the registry lineage and refuses players and events that are
+not in `registry.json` and `events.json`. It builds an `InformationCollection`
+and cuts it with `as_of` at the decision's information cutoff. By the owner's
+decision (#27), only withdrawal chances change: an active, agreeing
+`VerifiedWithdrawal(withdrawn=True)` gives 1 and an `InjuryRisk` gives its
+probability, and these replace the request's value for the same player.
+Everything else is shown with a status (old, conflicting, not yet in effect, for
+information only) and never used. The size of an injury chance is an untested
+assumption. The `scenarios` and `recommend` routes do not read news. See
+[the operator guide](pool/operations.md#news).
 
 The mode comes from the server clock, never from a request: before the
 deadline the dashboard is in decision mode; at or after it, decision and

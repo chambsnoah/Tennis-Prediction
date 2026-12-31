@@ -1,6 +1,7 @@
 """NumPy-backed dashboard decision job: one event decision in its season context.
 
-Runs inside a bounded worker. From the trusted season inputs it replays the
+Runs inside a bounded worker. It first turns the news file, if there is one, into
+withdrawal chances (``web_interface.news``). From the trusted season inputs it replays the
 ledger at the information cutoff, builds shared scenarios from the verified
 provider, models the rival field (known versus estimated picks), and then
 either plans the event against the rest of the season (when prospects cover
@@ -16,6 +17,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Mapping
+from dataclasses import replace
 from datetime import datetime, time, timezone
 from typing import Any
 
@@ -40,6 +42,7 @@ from web_interface.dashboard import (
     season_summary,
 )
 from web_interface.errors import ServiceError
+from web_interface.news import NewsReading, read_news
 from web_interface.pool_jobs import _pool_errors, _rules
 from web_interface.services import DecisionJob
 
@@ -156,7 +159,8 @@ def _compare(job: DecisionJob, recommendation: Recommendation, entry: EntryState
 
 
 def _coverage(job: DecisionJob, rivals: RivalModel | None, plan_note: str | None,
-              payout: PayoutConfig | None, participants: int) -> list[str]:
+              payout: PayoutConfig | None, participants: int,
+              news: NewsReading | None) -> list[str]:
     notes = []
     if not job.scenarios.withdrawal_probabilities:
         notes.append("No explicit withdrawal probabilities were supplied.")
@@ -171,8 +175,11 @@ def _coverage(job: DecisionJob, rivals: RivalModel | None, plan_note: str | None
                      "payout objectives are unavailable.")
     if plan_note:
         notes.append(plan_note)
-    notes.append("No news or injury observations feed these scenarios; only the draw, "
-                 "rankings, withdrawal probabilities and the provider do.")
+    if news is not None:
+        notes.extend(news.coverage())
+    else:
+        notes.append("No news or injury observations feed these scenarios; only the draw, "
+                     "rankings, withdrawal probabilities and the provider do.")
     return notes
 
 
@@ -195,7 +202,7 @@ def _planning_digest(job: DecisionJob, later: tuple[str, ...]) -> str:
 def _snapshot(job: DecisionJob, *, cutoff: datetime, recommendation: Recommendation,
               scenarios: Any, provider: RecordingProvider, ledger_digest: str,
               planning_digest: str, plan: SeasonPlan | None, rules: dict[str, object],
-              warnings: list[str]) -> RecommendationSnapshot:
+              warnings: list[str], news: NewsReading | None) -> RecommendationSnapshot:
     """The immutable record of this refresh: as-of inputs, versions and the sheet."""
     draw_digest = scenarios.assumptions.draw_digest
     if not isinstance(draw_digest, str):
@@ -210,8 +217,9 @@ def _snapshot(job: DecisionJob, *, cutoff: datetime, recommendation: Recommendat
             rankings_digest=rankings_digest(job.scenarios.rankings),
             withdrawal_probabilities=job.scenarios.withdrawal_probabilities,
             ledger_history_digest=ledger_digest, planning_digest=planning_digest,
-            # The decision reads no information observations yet (see coverage warnings).
-            information_digest=None, observations=(),
+            # Only the records that set a withdrawal chance count as used.
+            information_digest=news.digest if news else None,
+            observations=news.used_records if news else (),
             scenario_digest=scenarios.digest, simulations=job.scenarios.simulations,
             seed=job.scenarios.seed, objective=job.objective,
             season_objective=job.season_objective if plan else None,
@@ -239,6 +247,12 @@ def decision_job(job: DecisionJob) -> dict[str, object]:
     cutoff = job.scenarios.cutoff
     if mode(terms, job.now) != "decision" or cutoff >= terms.deadline:
         raise ServiceError("deadline_passed", 409)
+    with _pool_errors():  # a draw without any known player has no news to read
+        news = read_news(job.news, job.scenarios.draw, cutoff) if job.news is not None else None
+    if news is not None:
+        job = replace(job, scenarios=replace(
+            job.scenarios,
+            withdrawal_probabilities=news.merge(job.scenarios.withdrawal_probabilities)))
     with season_errors():
         snapshot = ledger.replay(cutoff)
         summary = season_summary(job.season, snapshot, job.event_id, job.now)
@@ -307,12 +321,12 @@ def decision_job(job: DecisionJob) -> dict[str, object]:
                 payout=payout if rivals else None, allow_provisional=allow)
         compare = _compare(job, recommendation, own, scenarios, rivals, payout)
         rules = _rules(allow)
-    coverage = _coverage(job, rivals, plan_note, payout, participants)
+    coverage = _coverage(job, rivals, plan_note, payout, participants, news)
     record = _snapshot(job, cutoff=cutoff, recommendation=recommendation,
                        scenarios=scenarios, provider=provider,
                        ledger_digest=snapshot.history_digest,
                        planning_digest=_planning_digest(job, later),
-                       plan=plan, rules=rules, warnings=coverage)
+                       plan=plan, rules=rules, warnings=coverage, news=news)
     return {
         "mode": "decision",
         "event_id": job.event_id,
@@ -333,6 +347,7 @@ def decision_job(job: DecisionJob) -> dict[str, object]:
         },
         "provider": provider.summary(),
         "coverage_warnings": coverage,
+        "news": news.to_dict() if news else None,
         "snapshot": record.to_dict(),
         "season": summary,
         "rivals": rivals.report.to_dict() if rivals else None,

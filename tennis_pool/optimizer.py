@@ -238,6 +238,10 @@ def _pool_points(
     return points
 
 
+class TooManyWithdrawalPatterns(ValueError):
+    """More distinct withdrawal combinations than the caller allows."""
+
+
 def build_scenarios(
     draw: Draw,
     provider: MatchProbabilityProvider,
@@ -287,8 +291,8 @@ def build_scenarios(
         patterns = np.zeros((1, 0), dtype=np.bool_)
         inverse = np.zeros(simulations, dtype=np.int64)
     if len(patterns) > max_withdrawal_patterns:
-        raise ValueError("{} withdrawal patterns exceed the limit of {}; list fewer at-risk "
-                         "players".format(len(patterns), max_withdrawal_patterns))
+        raise TooManyWithdrawalPatterns(
+            "{} withdrawal patterns exceed the limit of {}; list fewer at-risk players".format(len(patterns), max_withdrawal_patterns))
     points = np.zeros((len(player_ids), simulations), dtype=np.int64)
     withdrawn = np.zeros((len(player_ids), simulations), dtype=np.bool_)
     for number, child in enumerate(root.spawn(len(patterns))):
