@@ -170,6 +170,7 @@ def test_season_view_reports_banks_uses_standings_and_gaps(client):
     assert response.headers["Cache-Control"] == "no-store"
     body = response.get_json()
     assert body["mode"] == "decision" and body["deadline"] == DEADLINE.isoformat()
+    assert body["ledger"]["rules_confirmed"] is False  # the page shows its warning
     own = body["own"]
     assert own["bank_kind"] == "masters" and own["season_points"] == 300
     # Indian Wells used one 1-4, one 5-8 and one 9-16 Masters token.
@@ -253,6 +254,18 @@ def test_decision_is_refused_after_the_deadline_and_monitoring_remains(client, c
 def test_invalid_decision_requests_are_refused_with_codes(client, change, code):
     response = client.post("/api/pool/decision", json=decision_payload(**change))
     assert response.get_json() == {"error": code}
+
+
+def test_a_player_recorded_without_a_ranking_is_accepted(client):
+    ranks = decision_payload()["rankings"]
+    ranks[-1] = {**ranks[-1], "rank": None}
+    response = client.post("/api/pool/decision", json=decision_payload(rankings=ranks))
+    assert response.status_code == 200
+
+
+def test_page_uses_the_assumed_rules_until_unticked(client):
+    page = client.get("/").get_data(as_text=True)
+    assert '<input id="dash-provisional" type="checkbox" checked' in page
 
 
 def test_unavailable_objectives_and_missing_prospects_are_explicit(services, season_root):

@@ -17,6 +17,10 @@ M6_ROUND_POINTS = {1: 1, 2: 7, 3: 15, 4: 25, 5: 45, 6: 70}
 M6_CHAMPION = 100
 
 
+# Explicitly recorded as having no ATP ranking: after every ranked player.
+UNRANKED = 10**9
+
+
 TABLES = {
     "gs": (GS_ROUND_POINTS, GS_CHAMPION),
     "m7": (M7_ROUND_POINTS, M7_CHAMPION),
@@ -63,7 +67,7 @@ _GS_BONUS = (
 
 def effective_rank(seed: int | None, atp_rank: int | None) -> int:
     """Ordering used for 'better player' comparisons. Seeds order by seed
-    number; non-seeds by ATP world rank (rules 12 footnote)."""
+    number; non-seeds by ATP world rank (rules 12 footnote), then UNRANKED."""
     band(seed)
     if seed is not None:
         return seed

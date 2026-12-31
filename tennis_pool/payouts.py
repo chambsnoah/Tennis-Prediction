@@ -1,8 +1,9 @@
 """Event and season prize money from explicit, versioned payout configuration.
 
-Printed 2026 schedules exist only for 40, 60 and 80 participants; any other
-count, or any commissioner adjustment (rule 14 ***), must be supplied as an
-explicit `ScheduleOverride`. Season prizes refund the top five stakes, add the
+Printed 2026 schedules exist only for 40, 60 and 80 participants. Another count
+above 40 provisionally uses the printed schedule for the largest count not above
+it. Fewer than 40, or any commissioner adjustment (rule 14 ***), must be supplied
+as an explicit `ScheduleOverride`. Season prizes refund the top five stakes, add the
 optional sixth prize, and split the residual 57.5/27.5/10/5 percent in cents by
 largest remainders, so the page 7 examples are approximations, not targets.
 Tied entries share the prizes of every position they occupy, including unpaid
@@ -26,9 +27,9 @@ from tennis_pool.ledger import _MASTERS, _SLAMS, LedgerSnapshot
 from tennis_pool.rules import DEPENDENCIES, require_resolved
 
 
-_REGISTER_VERSION = "2026-provisional-2"
+_REGISTER_VERSION = "2026-provisional-3"
 # Digest of the implemented payout decision text; changes need review.
-_DECISION_DIGEST = "09d33259ffe95b31e1384736aa1b0295a57d5c8a59e38789ad42d8ee45a0b9f2"
+_DECISION_DIGEST = "9c8bba8c26c35ef01acc93e51b9735d8d0762a853ffd4ff496813bc4e13df4e9"
 _STAKE_CENTS = 5000
 _EVENT_COUNT = 13
 _REFUND_PLACES = 5
@@ -144,7 +145,7 @@ def payout_config(
     allow_provisional: bool = False,
     register_path: str | Path | None = None,
 ) -> PayoutConfig:
-    """Return the printed or explicitly overridden schedule for a participant count."""
+    """Return the printed, assumed or explicitly overridden schedule for a count."""
     if type(allow_provisional) is not bool:
         raise ValueError("Provisional payouts require an explicit boolean opt-in")
     register = require_resolved("payout", register_path, allow_provisional=allow_provisional)
@@ -159,9 +160,12 @@ def payout_config(
             raise ValueError("Override participant count does not match")
         event, sixth = override.event_prizes_cents, override.sixth_prize_cents
         version = "override:" + override.version
-    elif participants in _PRINTED:
-        event, sixth = _PRINTED[participants]
-        version = "2026-printed-{}".format(participants)
+    elif participants >= min(_PRINTED):
+        printed = max(count for count in _PRINTED if count <= participants)
+        event, sixth = _PRINTED[printed]
+        version = "2026-printed-{}".format(printed)
+        if printed != participants:
+            version += "-assumed-for-{}".format(participants)
     else:
         raise ValueError("No printed schedule for {} participants; an explicit configured "
                          "schedule is required".format(participants))

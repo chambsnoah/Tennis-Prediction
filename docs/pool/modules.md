@@ -93,8 +93,10 @@ changed substitution decisions require an implementation review.
 ## Pool Payouts
 
 `tennis_pool.payouts` computes prize money. `payout_config(participants)` returns the
-printed 2026 schedule for 40, 60 or 80 participants, in cents. Any other count,
-or a commissioner adjustment, needs an explicit `ScheduleOverride` with its own
+printed 2026 schedule for 40, 60 or 80 participants, in cents. Another count
+above 40 uses the printed schedule for the largest count not above it (72
+participants use the 60 schedule); this is an assumption. A count below 40, or a
+commissioner adjustment, needs an explicit `ScheduleOverride` with its own
 version, source and approval attestation. Season prizes refund the top five
 $50 stakes, add the $25 sixth prize where the schedule has one, and split the
 residual 57.5/27.5/10/5 percent, so they differ slightly from the rounded page 7

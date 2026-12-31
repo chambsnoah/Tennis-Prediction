@@ -13,7 +13,7 @@ from tennis_api.models.canonical import (
     RankingSnapshot, Tour,
 )
 from tennis_pool.rules import DEPENDENCIES, require_resolved
-from tennis_pool.scoring import atp_points, band, bonus_points
+from tennis_pool.scoring import UNRANKED, atp_points, band, bonus_points
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -60,7 +60,8 @@ def score_tournament(
     terminal award and earned bonuses. Started retirements are played matches.
     Unadjudicated withdrawals, missing finals and unresolved entrants fail closed.
     Rankings must be snapshots applicable/available by the first event day;
-    callers are responsible for supplying the official first-day snapshot.
+    callers are responsible for supplying the official first-day snapshot. A
+    snapshot with rank None records a player who has no ATP ranking.
     """
     if type(allow_provisional) is not bool:
         raise ValueError("Provisional scoring requires an explicit boolean opt-in")
@@ -71,8 +72,8 @@ def score_tournament(
     decision_digest = hashlib.sha256(json.dumps({
         key: register["decisions"][key]["decision"] for key in DEPENDENCIES["scoring"]
     }, sort_keys=True).encode()).hexdigest()
-    if (register["register_version"] != "2026-provisional-2"
-            or decision_digest != "d949f25064e47fde1b44ff74fab20fa7b84e520701a1c2454b9aa31a73ea8b8b"):
+    if (register["register_version"] != "2026-provisional-3"
+            or decision_digest != "921db58d4035a0e727b783f663f91dfc9ff6fbda5d6d36101e397bffacef1af6"):
         raise ValueError("Unsupported scoring rule version; implementation review required")
     event = draw.event
     formats = {"gs": (7, 5, 128, 32), "m7": (7, 3, 96, 32), "m6": (6, 3, 56, 16)}
@@ -96,7 +97,7 @@ def score_tournament(
                 or snapshot.ranking_date > event.start_date
                 or snapshot.provenance.available_at.date() > event.start_date):
             raise ValueError("Invalid or post-start first-day ranking evidence")
-        ranks[snapshot.player_id] = snapshot.rank
+        ranks[snapshot.player_id] = UNRANKED if snapshot.rank is None else snapshot.rank
 
     indexed: dict[tuple[int, frozenset[PlayerId]], Match] = {}
     match_ids = set()

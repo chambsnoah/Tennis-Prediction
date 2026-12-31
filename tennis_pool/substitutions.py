@@ -25,7 +25,7 @@ from tennis_pool.ledger import (
 from tennis_pool.rules import DEPENDENCIES, require_resolved
 
 
-_REGISTER_VERSION = "2026-provisional-2"
+_REGISTER_VERSION = "2026-provisional-3"
 # Digest of the implemented substitution decision texts; changes need review.
 _DECISION_DIGEST = "9bb92c95df366cb6a6c53b7e1331c55179dc452d371bbb8da2da3344a8244cae"
 _FULL_BANKS: dict[str, tuple[int, ...]] = {"slam": (4, 4, 4, 4), "masters": (9, 9, 9, 7)}

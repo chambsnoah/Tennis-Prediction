@@ -1,11 +1,13 @@
 # 2026 ATP Pool Rule Specification
 
-Status: provisional specification v2, 2026-10-04, issue #4. **Not commissioner-confirmed.**
+Status: provisional specification v3, 2026-12-31, issues #4 and #75. **Not commissioner-confirmed.**
 The published PDF supports the rules below; it does not resolve the decision
 register. No commissioner response has been received or fabricated.
 The user authorized best-guess interpretations on 2026-10-04. Development may
 proceed with the explicit provisional decisions below without waiting for a
-commissioner response. These assumptions may need revision for actual pool use.
+commissioner response. On 2026-12-31 the pool owner chose to use best assumptions
+for every open question instead of waiting for the commissioner. They stay
+`provisional`, and may need revision if the commissioner decides differently.
 
 ## Sources and Authority
 
@@ -180,7 +182,7 @@ Rules 13-15, pages 6-7:
 ## Decision Register
 
 `tennis_pool/rule_decisions_2026.json` is the versioned, machine-readable
-question/evidence register. Version `2026-provisional-2` gives all 17 entries an
+question/evidence register. Version `2026-provisional-3` gives all 17 entries an
 explicit `provisional` decision and rationale, with null commissioner evidence.
 The original questions are retained for later verification, not as a development
 blocker in provisional mode. No message has been sent automatically.
@@ -221,12 +223,12 @@ the full decision text and rationale; this table summarizes the behavior.
 | replacement_eligibility | Alternative must be supplied before submission deadline. Official withdrawal must precede primary's first started match or walkover advancement; byes do not close eligibility. Predeclared alternatives may already have played and receive full event scores. Missing timestamp evidence blocks activation. |
 | substitute_withdrawal | One paired replacement only, no chains or later picks. A substitute that also withdraws before participation is not activated; the original slot scores zero. A substitute that participated retains earned points. |
 | walkovers | Advancement affects terminal-round points but earns no upset bonus. First walkover advancement closes primary replacement eligibility; a bye does not. |
-| mixed_bonus_order | Within Other, seeds outrank unseeded players. Order seeds by seed number and unseeded players by first-day ATP rank. Equal ranks have no better-opponent bonus; needed missing ranks are data errors, not guessed values. |
+| mixed_bonus_order | Within Other, seeds outrank unseeded players. Order seeds by seed number and unseeded players by first-day ATP rank. A player recorded as having no ranking comes after every ranked player. Equal ranks, or two players with no ranking, give no better-opponent bonus; needed missing records are data errors, not guessed values. |
 | random_accounting | Same five-use cap; debit actual sampled band, not the intended slot. Unseeded players still consume a use. |
 | random_fallback | Process strongest-to-weakest slots, uniform sampling without replacement, reserving quotas after each sample. Recursively descend existing categories when quota/candidates are exhausted. Explicit failure if five legal distinct players cannot be assigned. |
 | partial_submissions | Allow zero to five valid paired alternatives, but require five legal distinct primaries. Reject invalid submissions for pre-deadline correction; no valid submission at deadline means missed-submission policy. |
 | submission_bonus | Count each event once using its final accepted pre-deadline spreadsheet submission. Timely corrections qualify; late attachments/random assignments do not. Award 250 points once at seven events. |
-| ties_payouts | Exclude event-prize-ineligible entries before ranking. Pool occupied-position prizes across ties. Use printed event schedules only at 40/60/80 participants; other counts need configuration. Season payouts use the residual formula and percentages, not rounded examples; sixth gets $25 in 60/80 schedules. Allocate rounding remainders in cents using stable anonymized IDs for exact ties. Reject underfunded schedules. |
+| ties_payouts | Exclude event-prize-ineligible entries before ranking. Pool occupied-position prizes across ties. Use printed event schedules at 40/60/80 participants; another count above 40 uses the printed schedule for the largest count not above it, and a count below 40 needs configuration. Season payouts use the residual formula and percentages, not rounded examples; sixth gets $25 with the 60/80 schedules. Allocate rounding remainders in cents using stable anonymized IDs for exact ties. Reject underfunded schedules. |
 | semifinal_points | Table/example prevail: 90 GS, 45 Masters. |
 | canada_event | One `canada` event; Toronto/Montreal are aliases for accounting. Venue/dates come from event data. |
 
@@ -320,8 +322,8 @@ than guessing. Its output feeds `ApprovedActivation`; it does not authenticate
 commissioner approval or score points.
 
 Issue #23 implements `ties_payouts` in `tennis_pool.payouts`, pinned to that
-decision text. Printed schedules apply only at 40, 60 and 80 participants; other
-counts and rule 14 adjustments require an explicit versioned `ScheduleOverride`,
+decision text. Printed schedules apply at 40, 60 and 80 participants, and by assumption to
+larger counts up to the next schedule; counts below 40 and rule 14 adjustments require an explicit versioned `ScheduleOverride`,
 whose approval is a caller attestation. Season prizes come from the residual
 formula rounded by largest remainder in cents, not from the page 7 examples.
 Event prizes rank only `event_payout_eligible` ledger entries; season standings

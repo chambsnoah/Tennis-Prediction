@@ -46,7 +46,7 @@ from web_interface.news import NewsReading, read_news
 from web_interface.pool_jobs import _pool_errors, _rules
 from web_interface.services import DecisionJob
 
-PAYOUT_FIELDS = (40, 60, 80)
+MIN_PAYOUT_FIELD = 40  # no printed or assumed prize schedule below this
 NOTICE = ("Model-conditional estimates from the configured provider, the stated "
           "assumptions and search limits. Tennis outcomes are uncertain; no sheet is "
           "guaranteed to score, place or win.")
@@ -95,7 +95,7 @@ def _parse(cls: Any, items: tuple[Mapping[str, Any], ...]) -> list[Any]:
 
 
 def _payout(participants: int, allow_provisional: bool) -> PayoutConfig | None:
-    if participants not in PAYOUT_FIELDS:
+    if participants < MIN_PAYOUT_FIELD:
         return None
     return payout_config(participants, allow_provisional=allow_provisional)
 
@@ -171,7 +171,7 @@ def _coverage(job: DecisionJob, rivals: RivalModel | None, plan_note: str | None
         notes.append("No appeal snapshot: unknown rival picks chase the scenarios' mean "
                      "points.")
     if payout is None:
-        notes.append(f"No printed payout schedule for {participants} participants: "
+        notes.append(f"No payout schedule for {participants} participants: "
                      "payout objectives are unavailable.")
     if plan_note:
         notes.append(plan_note)

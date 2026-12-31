@@ -41,13 +41,13 @@ from tennis_api.simulation.tournament import OutcomeKind, simulate_tournament
 from tennis_pool.ledger import _MASTERS, _SEEDED, _SLAMS, Band, EntryState, Pair, Selection
 from tennis_pool.payouts import PayoutConfig, payout_config
 from tennis_pool.rules import DEPENDENCIES, require_resolved
-from tennis_pool.scoring import TABLES, bonus_points
+from tennis_pool.scoring import TABLES, UNRANKED, bonus_points
 from tennis_pool.substitutions import _FULL_BANKS, seed_band, validate_roster
 
 
-_REGISTER_VERSION = "2026-provisional-2"
+_REGISTER_VERSION = "2026-provisional-3"
 # Digest of the recommendation decision texts this search implements.
-_DECISION_DIGEST = "d6783d0a6f2d744276dfab15a67647ddceed95de7df2b40594478228e4ad34af"
+_DECISION_DIGEST = "abf87d762b908bc10d43decea8464a2a05d65d7e1636ba527a9bc56214578e30"
 _SLOTS = 5
 _USE_CAP = 5
 _TOP3_MATERIALITY = 0.015
@@ -199,8 +199,7 @@ def _first_day_ranks(draw: Draw, rankings: tuple[RankingSnapshot, ...]) -> dict[
                 or snapshot.ranking_date > draw.event.start_date
                 or snapshot.provenance.available_at.date() > draw.event.start_date):
             raise ValueError("Invalid or post-start first-day ranking evidence")
-        if snapshot.rank is not None:
-            ranks[snapshot.player_id] = snapshot.rank
+        ranks[snapshot.player_id] = UNRANKED if snapshot.rank is None else snapshot.rank
     return ranks
 
 

@@ -620,8 +620,9 @@ class LocalServices:
             raise ServiceError("draw_event_mismatch", 422)
         if scenarios.kind != POOL_EVENT_KINDS[event_id]:
             raise ServiceError("kind_event_mismatch", 422)
-        # Upset bonuses order unseeded players by first-day rank, so each needs one.
-        ranked = {r.player_id for r in scenarios.rankings if r.rank is not None}
+        # Upset bonuses order unseeded players by first-day rank, so each needs a
+        # record; rank null records a player who has no ranking.
+        ranked = {r.player_id for r in scenarios.rankings}
         if any(s.player_id is not None and s.seed is None and s.player_id not in ranked
                for s in scenarios.draw.slots):
             raise ServiceError("rankings_missing", 422)

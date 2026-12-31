@@ -106,8 +106,10 @@ routes answer `no_provider_loader`. Until a model is released (see
 and show the season and history, and the recommendation steps cannot run on
 real data. Pool routes also run in strict rule mode by default and answer
 `rules_unresolved` while commissioner decisions are provisional. In the
-app, "Use pool rules that are not confirmed yet" under "More settings" sets
-`allow_provisional`. Use it only for development.
+app, "Use our best reading of the unclear rules" under "More settings" sets
+`allow_provisional`. It is on when the page opens, because the pool owner chose
+to use best assumptions instead of waiting for the commissioner. The advice says
+that these rules are not confirmed.
 
 ## Release the Model
 

@@ -30,7 +30,7 @@ from typing import Any
 from tennis_pool.ledger import (
     Band, EntryState, EventState, EventTerms, LedgerRecord, LedgerSnapshot, Pair, SeasonLedger,
 )
-from tennis_pool.rules import ProvisionalRulesWarning, UnresolvedRulesError
+from tennis_pool.rules import DEPENDENCIES, ProvisionalRulesWarning, UnresolvedRulesError
 from web_interface.errors import ServiceError
 from web_interface.files import read_bounded
 
@@ -213,6 +213,11 @@ def _event_state(state: EventState | None) -> dict[str, object]:
     }
 
 
+# The rule groups that SeasonLedger.create opens; the season view depends on all of them.
+_LEDGER_RULES = {key for operation in ("accounting", "submission", "event_mapping", "substitution")
+                 for key in DEPENDENCIES[operation]}
+
+
 def season_summary(season: SeasonInputs, snapshot: LedgerSnapshot, event_id: str,
                    now: datetime) -> dict[str, object]:
     """Banks, uses, standings, gaps and this event's own state at the snapshot cutoff."""
@@ -235,6 +240,7 @@ def season_summary(season: SeasonInputs, snapshot: LedgerSnapshot, event_id: str
         calendar.append({"event_id": item.event_id, "deadline": item.deadline.isoformat(),
                          "status": status,
                          "accepted": (season.entry_id, item.event_id) in accepted})
+    decisions = json.loads(snapshot.rules.register_json)["decisions"]
     return {
         "mode": mode(terms, now),
         "event_id": event_id,
@@ -263,6 +269,8 @@ def season_summary(season: SeasonInputs, snapshot: LedgerSnapshot, event_id: str
         "ledger": {"history_digest": snapshot.history_digest,
                    "rule_register_version": snapshot.rules.register_version,
                    "rule_digest": snapshot.rules.digest,
+                   "rules_confirmed": all(decisions[key]["status"] == "confirmed"
+                                          for key in _LEDGER_RULES),
                    "records": len(season.records)},
     }
 
