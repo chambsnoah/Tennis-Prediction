@@ -560,6 +560,13 @@
         $('dash-dates').textContent = `Uses information up to ${when(result.cutoff)}`;
     }
 
+    // Stays with the team until the next update, whatever the message line says meanwhile.
+    function markOld() {
+        if ($('dash-caution').querySelector('.old')) return;
+        $('dash-caution').prepend(el('p', { class: 'old', role: 'status' },
+            el('strong', {}, 'You changed a setting. The team below still uses the old ones until you update.')));
+    }
+
     function renderMetrics(rec) {
         const m = rec.best.metrics;
         const search = rec.search;
@@ -923,6 +930,7 @@
             }
             if (!latest()) return;
             const old = inputs === state.inputs ? '' : ' You changed a setting meanwhile, so update again to use it.';
+            if (old) markOld();
             setStatus(`Your team is ready.${kept} Check it, then send it yourself.${history}${old}`, history || old ? 'warn' : 'info');
         } catch (error) {
             if (!latest()) return;
@@ -975,9 +983,7 @@
         $('dash-setup').addEventListener('change', e => {
             if (e.target.id === 'dash-event') return;
             state.inputs += 1;
-            if (state.decision && !state.deciding) {
-                setStatus('You changed a setting. The team below still uses the old ones until you update.', 'warn');
-            }
+            if (state.decision) markOld();
         });
         loadStatus();
     });
