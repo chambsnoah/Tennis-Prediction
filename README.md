@@ -165,9 +165,11 @@ uv run --locked --extra web --extra excel --extra simulation python -m web_inter
 ```
 
 Then open your browser to `http://127.0.0.1:5000` for:
-- Unvalidated heuristic win simulations
-- Team optimization tools
-- Tournament bracket visualization
+- Pool: the recommended team for one pool event, with rivals, season and history
+- Match: unvalidated heuristic win simulations
+- Draw: the first-round matches of a tournament
+- Player: one player in a tournament's list
+- Budget team: the best past team within a budget
 
 The web match wrapper retains a synthetic p/n-factor-to-serve heuristic only for
 win counts/frequencies, labeled `win_estimate.validated: false`; these are not

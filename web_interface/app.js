@@ -1,5 +1,4 @@
-// Tennis Prediction System - Frontend JavaScript
-// Handles all user interactions and API calls
+// The Match, Draw, Player and Budget team pages. The Pool page is in dashboard.js.
 
 const APP_MESSAGES = {
     players_file_not_found: 'There is no player list for this tournament and division. Choose another one.',
@@ -25,9 +24,20 @@ function explainError(code) {
         || `Something went wrong (${code || 'no details'}). Reload the page and try again.`;
 }
 
-// Player names come from data files: never let one act as page markup.
-function escapeHtml(value) {
-    return String(value).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+// Player names come from data files: they are only ever added as text, never as markup.
+function make(tag, className, ...children) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    node.append(...children.map(child => child instanceof Node ? child : String(child)));
+    return node;
+}
+
+function fact(label, value) {
+    return make('div', '', make('dt', '', label), make('dd', '', value));
+}
+
+function percent(share) {
+    return `${(share * 100).toFixed(1)}%`;
 }
 
 // "C. Alcaraz", "C.ALCARAZ" and "c alcaraz" all compare equal.
@@ -59,15 +69,19 @@ function postJson(path, body) {
     });
 }
 
+const QUARTERS = ['Top quarter', 'Second quarter', 'Third quarter', 'Bottom quarter'];
+const MESSAGE_AREAS = ['match-message', 'bracket-message', 'player-message', 'team-message'];
+
 class TennisPredictionApp {
     constructor() {
         this.tournaments = [];
         this.currentTournament = null;
         this.currentGender = 'female';
         this.players = [];
+        this.bracket = null;
+        this.quarter = 'all';
         this.selection = 0;  // bumped on every tournament or division change
         this.request = 0;    // bumped whenever a shown result stops matching the inputs
-        this.loading = 0;    // open requests behind the loading overlay
         this.init();
     }
 
@@ -78,24 +92,24 @@ class TennisPredictionApp {
     }
 
     setupEventListeners() {
-        // Tab navigation
         document.querySelectorAll('.nav-tab').forEach(tab => {
-            tab.addEventListener('click', (e) => {
-                const tabId = e.currentTarget.dataset.tab;
-                this.showTab(tabId);
+            tab.addEventListener('click', () => {
+                this.showTab(tab.dataset.tab);
+                window.scrollTo(0, 0);
             });
         });
 
-        // Match prediction events
-        document.getElementById('simulate-match').addEventListener('click', () => {
-            this.simulateMatch();
+        const onSubmit = (id, work) => document.getElementById(id).addEventListener('submit', (e) => {
+            e.preventDefault();
+            work();
         });
+        onSubmit('match-form', () => this.simulateMatch());
+        onSubmit('team-form', () => this.runOptimization());
+        onSubmit('player-form', () => this.findPlayer());
 
-        // Player selection events
         document.getElementById('player1-select').addEventListener('change', (e) => {
             this.updatePlayerStats('player1-stats', e.target.value);
         });
-
         document.getElementById('player2-select').addEventListener('change', (e) => {
             this.updatePlayerStats('player2-stats', e.target.value);
         });
@@ -106,68 +120,68 @@ class TennisPredictionApp {
             document.getElementById(id).addEventListener('input', () => this.hideResults());
         });
 
-        // Tournament selection events: both tabs share one selection
-        ['tournament-select', 'opt-tournament'].forEach(id => {
-            document.getElementById(id).addEventListener('change', (e) => {
-                this.selectTournament(e.target.value, this.currentGender);
+        // Every page with a tournament and a division shares one selection.
+        document.querySelectorAll('[data-pick="tournament"]').forEach(select => {
+            select.addEventListener('change', () => {
+                this.selectTournament(select.value, this.currentGender);
+            });
+        });
+        document.querySelectorAll('[data-pick="gender"]').forEach(select => {
+            select.addEventListener('change', () => {
+                this.selectTournament(this.currentTournament, select.value);
             });
         });
 
-        ['gender-select', 'opt-gender'].forEach(id => {
-            document.getElementById(id).addEventListener('change', (e) => {
-                this.selectTournament(this.currentTournament, e.target.value);
+        document.querySelectorAll('#quarter-filter button').forEach(button => {
+            button.addEventListener('click', () => {
+                this.quarter = button.dataset.quarter;
+                this.displayBracket();
             });
         });
 
-        // Optimization events
-        document.getElementById('run-optimization').addEventListener('click', () => {
-            this.runOptimization();
-        });
-
-        // Player search
         document.getElementById('player-search').addEventListener('input', (e) => {
             this.searchPlayers(e.target.value);
         });
     }
 
     showTab(tabId) {
-        // Hide all tabs
         document.querySelectorAll('.tab-content').forEach(tab => {
-            tab.classList.remove('active');
+            tab.classList.toggle('active', tab.id === tabId);
         });
-
         document.querySelectorAll('.nav-tab').forEach(tab => {
-            tab.classList.remove('active');
+            const active = tab.dataset.tab === tabId;
+            tab.classList.toggle('active', active);
+            if (active) tab.setAttribute('aria-current', 'page');
+            else tab.removeAttribute('aria-current');
         });
 
-        // Show selected tab
-        document.getElementById(tabId).classList.add('active');
-        document.querySelector(`[data-tab="${tabId}"]`).classList.add('active');
-
-        // Load data for specific tabs
-        if (tabId === 'bracket-view') {
-            this.loadBracket();
-        }
+        if (tabId === 'bracket-view') this.loadBracket();
     }
 
-    showLoading(show = true) {
-        this.loading += show ? 1 : -1;
-        document.getElementById('loading-overlay').classList.toggle('show', this.loading > 0);
+    // Shows one message on a page; an empty text removes it.
+    say(areaId, text, kind = 'error') {
+        const area = document.getElementById(areaId);
+        area.textContent = text;
+        area.dataset.kind = kind;
+        if (text && kind === 'error') area.scrollIntoView({ block: 'nearest' });
     }
 
     async loadTournaments() {
+        let problem = '';
         try {
             this.tournaments = await fetchJson('/api/tournaments');
+            if (!this.tournaments.length) {
+                problem = 'No tournament files were found. Start the app from the project folder.';
+            }
         } catch (error) {
-            this.showError(error.message);
+            problem = error.message;
+        }
+        if (problem) {
+            MESSAGE_AREAS.forEach(id => this.say(id, problem));
             return;
         }
-        if (!this.tournaments.length) {
-            this.showError('No tournament files were found. Start the app from the project folder.');
-            return;
-        }
-        ['tournament-select', 'opt-tournament'].forEach(selectorId => {
-            document.getElementById(selectorId).replaceChildren(
+        document.querySelectorAll('[data-pick="tournament"]').forEach(select => {
+            select.replaceChildren(
                 ...this.tournaments.map(tournament => new Option(tournament.name, tournament.id)));
         });
         this.selectTournament(this.tournaments[0].id, this.currentGender);
@@ -175,11 +189,16 @@ class TennisPredictionApp {
 
     hideResults() {
         this.request += 1;
-        document.getElementById('match-results').style.display = 'none';
-        document.getElementById('optimization-results').style.display = 'none';
+        document.getElementById('match-results').hidden = true;
+        document.getElementById('match-empty').hidden = false;
+        document.getElementById('optimization-results').hidden = true;
+        document.getElementById('team-empty').hidden = false;
+        // A failed player list still matters after an input changes; other messages do not.
+        this.say('match-message', this.playersProblem || '');
+        this.say('team-message', '');
     }
 
-    // The one place that changes the tournament or division, for every tab.
+    // The one place that changes the tournament or division, for every page.
     selectTournament(tournamentId, gender) {
         const tournament = this.tournaments.find(t => t.id === tournamentId);
         if (!tournament) return;
@@ -190,20 +209,14 @@ class TennisPredictionApp {
         this.currentGender = gender;
         this.selection += 1;
 
-        ['tournament-select', 'opt-tournament'].forEach(id => {
-            document.getElementById(id).value = tournamentId;
+        document.querySelectorAll('[data-pick="tournament"]').forEach(select => {
+            select.value = tournamentId;
         });
-        ['gender-select', 'opt-gender'].forEach(id => {
-            const select = document.getElementById(id);
+        document.querySelectorAll('[data-pick="gender"]').forEach(select => {
             [...select.options].forEach(option => {
                 option.disabled = !available[option.value];
             });
             select.value = gender;
-        });
-        const division = gender === 'male' ? "Men's Singles" : "Women's Singles";
-        document.querySelectorAll('.selection-note').forEach(note => {
-            note.textContent = `Players from ${tournament.name}, ${division}. `
-                + 'To change this, use the Tournament Bracket tab.';
         });
 
         // Start from this tournament's own conditions; both can still be changed.
@@ -213,12 +226,14 @@ class TennisPredictionApp {
 
         // Nothing from the previous selection may stay on screen.
         this.players = [];
+        this.playersProblem = '';
+        this.bracket = null;
+        this.quarter = 'all';
         this.populatePlayerSelectors();
         this.hideResults();
-        document.getElementById('player-profile').style.display = 'none';
-        document.getElementById('search-results').style.display = 'none';
-        document.getElementById('player-search').value = '';
-        document.getElementById('bracket-display').replaceChildren();
+        this.clearPlayer();
+        this.say('bracket-message', '');
+        this.displayBracket();
 
         this.loadPlayers();
         if (document.getElementById('bracket-view').classList.contains('active')) {
@@ -228,117 +243,115 @@ class TennisPredictionApp {
 
     async loadPlayers() {
         const selection = this.selection;
-        this.showLoading(true);
+        this.say('match-message', 'Loading the player list…', 'busy');
+        this.say('player-message', 'Loading the player list…', 'busy');
 
         try {
             const players = await fetchJson(`/api/players/${this.currentTournament}/${this.currentGender}`);
             if (selection !== this.selection) return;
             this.players = players;
             this.populatePlayerSelectors();
+            this.say('match-message', '');
+            this.say('player-message', '');
+            this.searchPlayers(document.getElementById('player-search').value);
+            this.displayBracket();
         } catch (error) {
-            if (selection === this.selection) this.showError(error.message);
-        } finally {
-            this.showLoading(false);
+            if (selection !== this.selection) return;
+            this.playersProblem = error.message;
+            this.say('match-message', error.message);
+            this.say('player-message', error.message);
         }
     }
 
     populatePlayerSelectors() {
-        const selectors = ['player1-select', 'player2-select'];
-        
-        selectors.forEach(selectorId => {
-            const select = document.getElementById(selectorId);
-            select.replaceChildren(new Option('Select Player', ''),
+        ['player1-select', 'player2-select'].forEach(selectorId => {
+            document.getElementById(selectorId).replaceChildren(new Option('Choose a player', ''),
                 ...this.players.map(player => new Option(`${player.name} (${player.seed})`, player.name)));
         });
-
-        // Clear previous stats
-        document.getElementById('player1-stats').innerHTML = '';
-        document.getElementById('player2-stats').innerHTML = '';
+        document.getElementById('player1-stats').replaceChildren();
+        document.getElementById('player2-stats').replaceChildren();
     }
 
     updatePlayerStats(statsElementId, playerName) {
-        const statsElement = document.getElementById(statsElementId);
-        
-        if (!playerName) {
-            statsElement.innerHTML = '';
-            return;
-        }
-
         const player = this.players.find(p => p.name === playerName);
-        if (!player) return;
+        document.getElementById(statsElementId).replaceChildren(...(player ? this.playerFacts(player) : []));
+    }
 
-        statsElement.innerHTML = `
-            <div class="stat-item">
-                <span class="stat-label">Rank:</span>
-                <span class="stat-value">#${player.seed}</span>
-            </div>
-            <div class="stat-item">
-                <span class="stat-label">Cost:</span>
-                <span class="stat-value">$${player.cost.toLocaleString()}</span>
-            </div>
-            <div class="stat-item">
-                <span class="stat-label">P-Factor:</span>
-                <span class="stat-value">${(player.p_factor * 100).toFixed(1)}%</span>
-            </div>
-            <div class="stat-item">
-                <span class="stat-label">N-Factor:</span>
-                <span class="stat-value">${(player.n_factor * 100).toFixed(1)}%</span>
-            </div>
-        `;
+    playerFacts(player) {
+        return [
+            fact('Place in list', player.seed),
+            fact('Cost', `$${player.cost.toLocaleString()}`),
+            fact('Boost', percent(player.p_factor)),
+            fact('Weakness', percent(player.n_factor)),
+        ];
+    }
+
+    // Runs one request for a button: no second click, and no answer to inputs that changed.
+    async run(buttonId, areaId, waiting, path, body, display) {
+        this.hideResults();
+        const request = this.request;
+        const button = document.getElementById(buttonId);
+        button.disabled = true;
+        this.say(areaId, waiting, 'busy');
+        try {
+            const results = await postJson(path, body);
+            if (request !== this.request) return;
+            this.say(areaId, '');
+            display(results);
+        } catch (error) {
+            if (request === this.request) this.say(areaId, error.message);
+        } finally {
+            button.disabled = false;
+        }
+    }
+
+    reveal(resultsId, emptyId) {
+        document.getElementById(emptyId).hidden = true;
+        const results = document.getElementById(resultsId);
+        results.hidden = false;
+        results.focus({ preventScroll: true });
+        results.scrollIntoView({ block: 'nearest' });
     }
 
     async simulateMatch() {
         const player1Name = document.getElementById('player1-select').value;
         const player2Name = document.getElementById('player2-select').value;
-        const setsToWin = parseInt(document.getElementById('sets-to-win').value);
-        const numSimulations = parseInt(document.getElementById('simulation-count').value);
-        const surface = document.getElementById('tournament-surface').value;
 
+        if (this.playersProblem) {
+            this.say('match-message', this.playersProblem);
+            return;
+        }
         if (!player1Name || !player2Name) {
-            this.showError('Please select both players');
+            this.say('match-message', 'Choose both players first.');
             return;
         }
-
         if (player1Name === player2Name) {
-            this.showError('Please select different players');
+            this.say('match-message', 'Choose two different players.');
             return;
         }
 
-        this.hideResults();
-        const request = this.request;
-        this.showLoading(true);
-
-        try {
-            const results = await postJson('/api/simulate-match', {
-                tournament_path: this.currentTournament,
-                gender: this.currentGender,
-                player1_name: player1Name,
-                player2_name: player2Name,
-                sets_to_win: setsToWin,
-                num_simulations: numSimulations,
-                surface: surface
-            });
-            if (request === this.request) this.displayMatchResults(results, player1Name, player2Name);
-        } catch (error) {
-            if (request === this.request) this.showError(error.message);
-        } finally {
-            this.showLoading(false);
-        }
+        await this.run('simulate-match', 'match-message', 'Simulating the match…', '/api/simulate-match', {
+            tournament_path: this.currentTournament,
+            gender: this.currentGender,
+            player1_name: player1Name,
+            player2_name: player2Name,
+            sets_to_win: parseInt(document.getElementById('sets-to-win').value),
+            num_simulations: parseInt(document.getElementById('simulation-count').value),
+            surface: document.getElementById('tournament-surface').value
+        }, results => this.displayMatchResults(results, player1Name, player2Name));
     }
 
     displayMatchResults(results, player1Name, player2Name) {
-        // Show results section
-        document.getElementById('match-results').style.display = 'block';
-        document.querySelector('#match-results h3').textContent = 'Unvalidated Heuristic Results';
-
-        // Update probability bar
-        const probFill = document.getElementById('prob-fill');
-        const player1Prob = document.getElementById('player1-prob');
-        const player2Prob = document.getElementById('player2-prob');
-
-        probFill.style.width = `${results.player1_win_percentage}%`;
-        player1Prob.textContent = `${player1Name}: ${results.player1_win_percentage}%`;
-        player2Prob.textContent = `${player2Name}: ${results.player2_win_percentage}%`;
+        const total = results.player1_wins + results.player2_wins;
+        document.getElementById('prob-fill').style.width = `${results.player1_win_percentage}%`;
+        document.getElementById('player1-prob').textContent = player1Name;
+        document.getElementById('player2-prob').textContent = player2Name;
+        const wins = (count, share) => [`${share}%`,
+            make('small', '', ` won ${count.toLocaleString()} of ${total.toLocaleString()}`)];
+        document.getElementById('p1-wins')
+            .replaceChildren(...wins(results.player1_wins, results.player1_win_percentage));
+        document.getElementById('p2-wins')
+            .replaceChildren(...wins(results.player2_wins, results.player2_win_percentage));
 
         // The factors are the only thing that tells two players apart in this simulation.
         const [first, second] = [player1Name, player2Name]
@@ -346,214 +359,169 @@ class TennisPredictionApp {
         const note = document.getElementById('match-note');
         note.hidden = !(first && second && first.p_factor === second.p_factor
             && first.n_factor === second.n_factor);
-        note.textContent = 'These two players have the same factors in this file, so the simulation '
-            + 'cannot tell them apart. The result is a coin flip, not a prediction.';
+        note.textContent = 'These two players have the same boost and weakness in this file, so the '
+            + 'simulation cannot tell them apart. The result is a coin flip, not a prediction.';
 
-        // Update player names in results
-        document.getElementById('p1-name').textContent = player1Name;
-        document.getElementById('p2-name').textContent = player2Name;
-        document.getElementById('detailed-p1-name').textContent = player1Name;
-        document.getElementById('detailed-p2-name').textContent = player2Name;
-
-        // Update match statistics
-        document.getElementById('p1-wins').textContent = results.player1_wins;
-        document.getElementById('p2-wins').textContent = results.player2_wins;
-
-        // Update detailed statistics table
-        const detailedStatsBody = document.getElementById('detailed-stats-body');
-        detailedStatsBody.innerHTML = `
-            <tr>
-                <td colspan="3">Score, statistics and duration forecasts unavailable:
-                    no validated model-to-serve mapping. Win results use synthetic
-                    serve inputs, not calibrated model probabilities.</td>
-            </tr>
-            <tr>
-                <td>Unvalidated Heuristic Win Percentage</td>
-                <td>${results.player1_win_percentage}%</td>
-                <td>${results.player2_win_percentage}%</td>
-            </tr>
-        `;
-
-        // Scroll to results
-        document.getElementById('match-results').scrollIntoView({ behavior: 'smooth' });
+        this.reveal('match-results', 'match-empty');
     }
 
     async loadBracket() {
-        if (!this.currentTournament) return;
+        if (!this.currentTournament || this.bracket) return;
 
         const selection = this.selection;
-        const bracketDisplay = document.getElementById('bracket-display');
-        this.showLoading(true);
-
+        this.say('bracket-message', 'Loading the draw…', 'busy');
         try {
-            const bracketData = await fetchJson(`/api/bracket/${this.currentTournament}/${this.currentGender}`);
-            if (selection === this.selection) this.displayBracket(bracketData);
+            const bracket = await fetchJson(`/api/bracket/${this.currentTournament}/${this.currentGender}`);
+            if (selection !== this.selection) return;
+            this.bracket = bracket;
+            this.say('bracket-message', '');
+            this.displayBracket();
         } catch (error) {
-            if (selection === this.selection) bracketDisplay.textContent = error.message;
-        } finally {
-            this.showLoading(false);
+            if (selection === this.selection) this.say('bracket-message', error.message);
         }
     }
 
-    displayBracket(bracketData) {
-        const bracketDisplay = document.getElementById('bracket-display');
+    displayBracket() {
+        const display = document.getElementById('bracket-display');
+        const summary = document.getElementById('bracket-summary');
+        const filter = document.getElementById('quarter-filter');
+        const matches = this.bracket ? this.bracket.matches || [] : [];
+        // Only the draw files list every match in draw order; the old text files do not.
+        const quarters = matches.length >= 16 && matches.length % 4 === 0 && !this.bracket.bracket_text;
+        filter.hidden = !quarters;
+        filter.querySelectorAll('button').forEach(button => {
+            button.setAttribute('aria-pressed', String(button.dataset.quarter === this.quarter));
+        });
+        summary.textContent = '';
+        display.replaceChildren();
+        if (!this.bracket) return;
 
-        if (bracketData.matches && bracketData.matches.length > 0) {
-            bracketDisplay.innerHTML = bracketData.matches.map(match => `
-                <div class="bracket-match">
-                    <div class="match-players">
-                        <div class="player-name">${escapeHtml(match.player1)}</div>
-                        <div class="player-name">${escapeHtml(match.player2)}</div>
-                    </div>
-                    <div class="match-info">
-                        <span class="match-round">${escapeHtml(match.round)}</span>
-                        <span class="match-status">${escapeHtml(match.status)}</span>
-                    </div>
-                </div>
-            `).join('');
-        } else {
-            // Fallback to raw text display
-            bracketDisplay.innerHTML = `
-                <div class="bracket-text">
-                    <pre>${escapeHtml(bracketData.bracket_text || 'No bracket data available')}</pre>
-                </div>
-            `;
-        }
-    }
-
-    searchPlayers(query) {
-        const searchResults = document.getElementById('search-results');
-        
-        if (!query || query.length < 2) {
-            searchResults.style.display = 'none';
+        if (!matches.length) {
+            display.append(this.bracket.bracket_text
+                ? make('pre', 'panel bracket-text', this.bracket.bracket_text)
+                : make('div', 'panel empty', make('h2', '', 'No matches in this draw'),
+                    make('p', '', 'Choose another tournament or division above.')));
             return;
         }
 
+        const places = new Map(this.players.map(player => [searchKey(player.name), player.seed]));
+        summary.textContent = `${matches.length} matches${quarters ? ' in draw order' : ''}.`
+            + (places.size ? ' The number is the place in the player list. The top 32 are in bold.' : '');
+        const line = name => {
+            const place = places.get(searchKey(name));
+            return make('div', place && place <= 32 ? 'top' : '', make('em', '', place || ''),
+                make('span', '', name || 'Not known'));
+        };
+        const list = part => make('ul', 'matches', ...part.map(match => make('li', '',
+            line(match.player1), line(match.player2),
+            ...(match.status ? [make('small', '', match.status)] : []))));
+        if (!quarters) {
+            display.append(list(matches));
+            return;
+        }
+        const size = matches.length / 4;
+        QUARTERS.forEach((title, i) => {
+            if (this.quarter !== 'all' && this.quarter !== String(i)) return;
+            display.append(make('section', 'quarter', make('h2', '', title),
+                list(matches.slice(i * size, (i + 1) * size))));
+        });
+    }
+
+    clearPlayer() {
+        document.getElementById('player-profile').hidden = true;
+        document.getElementById('player-empty').hidden = false;
+        document.getElementById('player-search').value = '';
+        this.searchPlayers('');
+    }
+
+    matchingPlayers(query) {
         // The lists hold an initial and a surname, so "Carlos Alcaraz" also means "C. Alcaraz".
         const words = query.trim().split(/\s+/);
         const keys = [searchKey(query)];
         if (words.length > 1) keys.push(searchKey(words[0]).slice(0, 1) + searchKey(words.slice(1).join('')));
-        const filteredPlayers = keys[0] ? this.players.filter(player =>
+        return keys[0] ? this.players.filter(player =>
             keys.some(key => searchKey(player.name).includes(key))) : [];
-
-        if (filteredPlayers.length > 0) {
-            searchResults.innerHTML = filteredPlayers.slice(0, 10).map(player => `
-                <div class="search-result" data-player-name="${escapeHtml(player.name)}">
-                    ${escapeHtml(player.name)} (Rank #${player.seed})
-                </div>
-            `).join('');
-
-            // Add click handlers
-            searchResults.querySelectorAll('.search-result').forEach(result => {
-                result.addEventListener('click', (e) => {
-                    const playerName = e.target.dataset.playerName;
-                    this.showPlayerProfile(playerName);
-                    searchResults.style.display = 'none';
-                    document.getElementById('player-search').value = '';
-                });
-            });
-
-            searchResults.style.display = 'block';
-        } else {
-            searchResults.innerHTML = '<div class="dash-note search-empty">No player in this tournament '
-                + 'matches. Try the surname only.</div>';
-            searchResults.style.display = 'block';
-        }
     }
 
-    showPlayerProfile(playerName) {
-        const player = this.players.find(p => p.name === playerName);
-        if (!player) return;
+    searchPlayers(query) {
+        const list = document.getElementById('search-results');
+        const count = document.getElementById('search-count');
+        list.replaceChildren();
+        list.hidden = true;
+        if (query.trim().length < 2) {
+            count.textContent = 'Type at least two letters.';
+            return;
+        }
+        if (!this.players.length) {
+            count.textContent = 'The player list is not loaded, so there is nothing to search.';
+            return;
+        }
 
-        const profileElement = document.getElementById('player-profile');
-        
-        // Update profile header
+        const found = this.matchingPlayers(query);
+        if (!found.length) {
+            count.textContent = 'No player in this tournament matches. Try the surname only.';
+            return;
+        }
+        count.textContent = found.length > 10
+            ? `${found.length} players match. The first 10 are shown.`
+            : `${found.length} ${found.length === 1 ? 'player matches' : 'players match'}. Choose one.`;
+        list.replaceChildren(...found.slice(0, 10).map(player => {
+            const button = make('button', '', `${player.name} (${player.seed})`);
+            button.type = 'button';
+            button.addEventListener('click', () => this.showPlayerProfile(player));
+            return make('li', '', button);
+        }));
+        list.hidden = false;
+    }
+
+    // The button or the Enter key: open the only match, or show the choices.
+    findPlayer() {
+        const query = document.getElementById('player-search').value;
+        this.searchPlayers(query);
+        const found = query.trim().length < 2 ? [] : this.matchingPlayers(query);
+        if (found.length === 1) this.showPlayerProfile(found[0]);
+    }
+
+    showPlayerProfile(player) {
+        this.clearPlayer();
         document.getElementById('profile-name').textContent = player.name;
-        document.getElementById('profile-seed').textContent = `Rank #${player.seed}`;
-        document.getElementById('profile-cost').textContent = `$${player.cost.toLocaleString()}`;
-
-        // Update performance factors
-        const pFactorBar = document.getElementById('p-factor-bar');
-        const nFactorBar = document.getElementById('n-factor-bar');
-        const pFactorValue = document.getElementById('p-factor-value');
-        const nFactorValue = document.getElementById('n-factor-value');
-
-        const pFactorPercent = player.p_factor * 100;
-        const nFactorPercent = player.n_factor * 100;
-
-        pFactorBar.style.width = `${Math.min(pFactorPercent * 10, 100)}%`;
-        nFactorBar.style.width = `${Math.min(nFactorPercent * 10, 100)}%`;
-        pFactorValue.textContent = `${pFactorPercent.toFixed(1)}%`;
-        nFactorValue.textContent = `${nFactorPercent.toFixed(1)}%`;
-
-        profileElement.style.display = 'block';
+        document.getElementById('profile-facts').replaceChildren(...this.playerFacts(player));
+        document.getElementById('player-empty').hidden = true;
+        document.getElementById('player-profile').hidden = false;
+        document.getElementById('profile-name').focus();
     }
 
     async runOptimization() {
         const budget = Number(document.getElementById('budget').value);
-        const teamSize = parseInt(document.getElementById('team-size').value);
 
         if (!this.currentTournament) {
-            this.showError('Please select a tournament');
+            this.say('team-message', 'No tournament is loaded. Check that the app was started from the project folder, then reload the page.');
             return;
         }
-
         if (!Number.isInteger(budget) || budget < 1) {
-            this.showError(explainError('invalid_budget'));
+            this.say('team-message', explainError('invalid_budget'));
             return;
         }
 
-        this.hideResults();
-        const request = this.request;
-        this.showLoading(true);
-
-        try {
-            const results = await postJson('/api/optimize-team', {
-                tournament_path: this.currentTournament,
-                gender: this.currentGender,
-                budget: budget,
-                team_size: teamSize
-            });
-            if (request === this.request) this.displayOptimizationResults(results);
-        } catch (error) {
-            if (request === this.request) this.showError(error.message);
-        } finally {
-            this.showLoading(false);
-        }
+        await this.run('run-optimization', 'team-message', 'Looking for the best team…', '/api/optimize-team', {
+            tournament_path: this.currentTournament,
+            gender: this.currentGender,
+            budget: budget,
+            team_size: parseInt(document.getElementById('team-size').value)
+        }, results => this.displayOptimizationResults(results));
     }
 
     displayOptimizationResults(results) {
-        // Show results section
-        document.getElementById('optimization-results').style.display = 'block';
-
-        // Update summary statistics
         document.getElementById('total-score').textContent = formatNumber(results.total_score);
         document.getElementById('total-cost').textContent = `$${results.total_cost.toLocaleString()}`;
         document.getElementById('budget-used').textContent = `${results.budget_used}%`;
-
-        // Update team roster
-        const rosterGrid = document.getElementById('roster-grid');
-        rosterGrid.innerHTML = results.team_roster.map(player => `
-            <div class="roster-player">
-                <div class="roster-player-name">${escapeHtml(player.name)}</div>
-                <div class="roster-player-details">
-                    <span>Rank #${player.seed}</span>
-                    <span>$${player.cost.toLocaleString()}</span>
-                </div>
-                <div class="roster-player-details">
-                    <span>${formatNumber(player.points)} pts</span>
-                    <span>P: ${(player.p_factor * 100).toFixed(1)}%</span>
-                </div>
-            </div>
-        `).join('');
-
-        // Scroll to results
-        document.getElementById('optimization-results').scrollIntoView({ behavior: 'smooth' });
-    }
-
-    showError(message) {
-        // Simple error display - in a real app you'd want a proper notification system
-        alert(message);
+        document.getElementById('roster-grid').replaceChildren(...results.team_roster.map(player =>
+            make('tr', '', make('td', 'short', player.name),
+                make('td', 'num', player.seed),
+                make('td', 'num', `$${player.cost.toLocaleString()}`),
+                make('td', 'num', formatNumber(player.points)),
+                make('td', 'num', percent(player.p_factor)))));
+        this.reveal('optimization-results', 'team-empty');
     }
 }
 

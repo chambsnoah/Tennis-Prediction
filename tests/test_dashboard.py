@@ -305,13 +305,14 @@ def test_locked_sheet_legality_is_checked_against_the_season_state(services):
 
 
 def test_dashboard_script_is_served_and_renders_without_html_injection(client):
-    response = client.get("/dashboard.js")
-    assert response.status_code == 200
-    script = response.get_data(as_text=True)
-    # Labels come from files and requests: render text only, keep private data in memory.
-    for forbidden in ("innerHTML", "outerHTML", "insertAdjacentHTML", "localStorage",
-                      "sessionStorage", "eval("):
-        assert forbidden not in script
+    for name in ("/dashboard.js", "/app.js"):
+        response = client.get(name)
+        assert response.status_code == 200
+        script = response.get_data(as_text=True)
+        # Labels come from files and requests: render text only, keep private data in memory.
+        for forbidden in ("innerHTML", "outerHTML", "insertAdjacentHTML", "localStorage",
+                          "sessionStorage", "eval("):
+            assert forbidden not in script
     page = client.get("/").get_data(as_text=True)
     assert 'src="dashboard.js"' in page and 'id="pool-dashboard"' in page
 

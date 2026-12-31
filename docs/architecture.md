@@ -1326,9 +1326,12 @@ model has never seen (`unknown_player_namespace`) and a cutoff earlier than the
 model's latest results (`prediction_refused`). Legacy pickle/joblib ensembles are
 not loadable through this boundary.
 
-**Pool dashboard.** The default tab (`dashboard.js`) walks one event: import
-the event workbook (draw) through the preview route, load the season, then
-refresh the recommendation. It reads its season from an optional
+**Pool dashboard.** The default page (`dashboard.js`) works on one event. Its main
+button reads the event workbook (draw) through the preview route when needed,
+then asks for the decision. Its sections are Team, Rivals, Season, History, and
+Data and limits. The pages are plain HTML, CSS and JavaScript with no build
+step, load nothing from the internet, and put data on the page as text only.
+The app reads the season from an optional
 `season.json` in the trusted pool directory, re-read on every request:
 
 ```json

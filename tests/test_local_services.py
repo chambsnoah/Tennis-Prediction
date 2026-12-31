@@ -944,6 +944,27 @@ def test_page_scripts_match_the_page_and_explain_refusals(client):
         assert f"        {code}: '" in dashboard
 
 
+def test_page_parts_point_at_each_other(client):
+    page = client.get("/").get_data(as_text=True)
+    dashboard = client.get("/dashboard.js").get_data(as_text=True)
+    ids = re.findall(r'\bid="([^"]+)"', page)
+    assert len(ids) == len(set(ids))
+    for attribute in ("for", "aria-controls", "aria-labelledby", "aria-describedby", "data-tab"):
+        for value in re.findall(rf'\b{attribute}="([^"]+)"', page):
+            assert set(value.split()) <= set(ids), (attribute, value)
+    # Each refusal that offers "Go to this setting" names a real field.
+    fixes = re.search(r"const FIX = \{(.*?)\};", dashboard, re.S)
+    assert fixes is not None
+    targets = re.findall(r": '([^']+)'", fixes[1])
+    assert targets and set(targets) <= set(ids)
+
+
+def test_pages_load_nothing_from_the_internet(client):
+    for name in ("/", "/app.js", "/dashboard.js", "/styles.css"):
+        text = client.get(name).get_data(as_text=True).replace("http://www.w3.org/2000/svg", "")
+        assert not re.search(r"https?://|@import|[\"'(]//", text), name
+
+
 def test_method_errors_keep_allow_header(client):
     response = client.get("/api/simulate-match")
     assert response.status_code == 405
