@@ -563,9 +563,12 @@ def check_entry(label: str, number: int, sheets: dict[str, _Sheet], season: Work
             for i, cell in enumerate(cells) if cell[0] is not None
             for player in (ids[_normalized(cell[0])],)
             if (EVENT_IDS[name], player, substitute) in kept}
-        # A slot the commissioner emptied has no workbook pick to compare.
+        # An emptied slot is matched by its stand-in, whose band is left unknown.
         emptied = {name for name, sheet in sheets.items()
                    if name not in idle and any(cell[0] is None for cell in sheet.primaries)}
+        for name in emptied:
+            picks[name, _emptied(name), False] = WorkbookPick(
+                label, name, "emptied", _emptied(name), None, False, _evidence("sheet"))
         banks = tuple(x for x in season.banks if x.participant == label)
         usage = tuple(x for x in season.usage if x.participant == label)
         standings = tuple(x for x in season.standings if x.participant == label)
@@ -575,7 +578,7 @@ def check_entry(label: str, number: int, sheets: dict[str, _Sheet], season: Work
             if player not in stand_ins], links)
         before = reconcile_workbook(
             listed, WorkbookSeason(
-                picks=tuple(x for x in picks.values() if x.event not in emptied),
+                picks=tuple(picks.values()),
                 banks=banks, usage=usage,
             ), participants={label: entry}, events=EVENT_IDS, cutoff=_CUTOFF,
             submission_links={(label, name): link for name, link in links.items()})
@@ -704,7 +707,8 @@ def check_parity(events: Path, season_path: Path, *, allow_provisional: bool = F
             continue
         for label, sheet in _sheets(season_book.sheets[name]).items():
             listed_sheets.setdefault(label, {})[name] = sheet
-    labels = sorted({*listed_sheets, *(item.participant for items in (
+    labels = sorted({*listed_sheets, *(who for event in played.values() for who in event.rosters),
+                     *(item.participant for items in (
         season.picks, season.standings, season.banks, season.usage) for item in items)})
     entries = [check_entry(label, i, listed_sheets.get(label, {}), season, played, ids,
                            allow_provisional=allow_provisional, register_path=register_path)

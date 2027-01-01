@@ -264,6 +264,23 @@ def test_a_slot_the_commissioner_emptied_scores_nothing_and_is_noted(corpus, cap
     _, found = run(corpus, capsys)
     assert found["season"]["differences"] == {} and found["full_path"]["passed"]
     assert found["full_path"]["notes"]["slots_emptied_without_a_debit"] == 1
+    # The other four picks are still compared.
+    change(season, "Indian Wells", "D4", "#5-8")
+    (corpus / "out" / "details.json").unlink()
+    (corpus / "out").rmdir()
+    _, found = run(corpus, capsys)
+    assert found["season"]["differences"] == {"submitted_band": 1}
+
+
+def test_an_entry_found_only_on_a_results_sheet_cannot_pass(corpus, capsys):
+    change(path_of(corpus, "Australie"), "Australie", "A15", "Secret Charlie_1")
+    change(path_of(corpus, "Australie"), "Australie", "C15", name(2))
+    for cell, value in (("E15", 200), ("G15", 200)):
+        change(path_of(corpus, "Australie"), "Australie", cell, value)
+    code, found = run(corpus, capsys)
+    assert code == 1 and found["season"]["entries"] == 3
+    assert found["season"]["missing_values"] == 2     # no bank row, no standings row
+    assert found["full_path"]["notes"]["pick_history_unlike_results_sheet"] == 1
 
 
 @pytest.mark.parametrize("number,note", [

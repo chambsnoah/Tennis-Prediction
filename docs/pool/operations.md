@@ -579,7 +579,7 @@ random look like submitted ones, so the check cannot test the random-pick rules.
 
 Result on the full 2026 season (2027-01-01, provisional rules): all 564
 documented comparisons match, and so do the 98 from the last two events. All 77
-entries and 974 entry-events went through the ledger. Of 28,167 season
+entries and 974 entry-events went through the ledger. Of 28,212 season
 comparisons, one differs: a misspelled name in a list typed by hand in the
 workbook, where the count beside it is right. Seven required values are missing:
 the workbook's use summary has no line for seven unseeded players, each picked
