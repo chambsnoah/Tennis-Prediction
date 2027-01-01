@@ -545,7 +545,34 @@ Build `registry.json`, `events.json` and `season.json` from reviewed records,
 then run the new tool beside the legacy one for the same events. Decide picks
 with the legacy tool. Record differences in scores, banks, uses and standings.
 
-### 3. Cut over only when parity is confirmed
+### 3. Check the private workbooks
+
+One command compares the finished workbooks with this code (#76). Run it only
+with the owner's permission, on workbooks kept outside Git:
+
+```bash
+uv run --locked --extra excel python -m tennis_pool.parity --events <workbook folder> --season <season workbook> --out ~/parity-check --allow-provisional
+```
+
+- The event workbooks must be named `NN - <Event>.xlsm`, where `NN` is the
+  event's place in the season (01 to 13). The command never changes a workbook.
+- It counts every player listed on each event's results sheet and compares each
+  one with `score_tournament`. The first eleven events should give 564.
+- It rebuilds each entry's season from the pick history, scores it here, and
+  compares it with the workbook's banks, uses, bonus and totals.
+- The printed result is safe to share: counts, digests, fixed codes and
+  pass/fail. `details.json` in the `--out` folder has real names. Keep it
+  private and never commit it. The folder must be new and outside any repository.
+- It exits with 0 when everything matches, 1 when something differs, and 2 when
+  it refuses to run. Without `--allow-provisional` it refuses, because the
+  commissioner has not confirmed the rules.
+
+A difference can be a bug here, a mistake in the workbook, or a pool rule we
+read wrong. Explain each one before changing code. The draw sheet does not mark
+walkovers, so a walkover can show up as a points difference. The workbooks do
+not say how each sheet was sent, so the check counts every one as a spreadsheet.
+
+### 4. Cut over only when parity is confirmed
 
 Keep the legacy data read-only and the legacy tool usable until all of these
 hold:

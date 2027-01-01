@@ -38,6 +38,8 @@ component/total mismatches or a count other than 564; it is not canonical parity
 proof. Only generated synthetic fixtures are published. Verifying parity requires
 an authorized private audit and independently counted, versioned expected scores;
 no source-data or workbook publication permission is granted by these tests.
+`python -m tennis_pool.parity` makes that count and comparison locally; see
+[check the private workbooks](operations.md#3-check-the-private-workbooks).
 
 ## Season Ledger
 
