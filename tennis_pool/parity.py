@@ -57,7 +57,7 @@ from tennis_pool.rules import UnresolvedRulesError
 from tennis_pool.substitutions import seed_band
 from tennis_pool.workbooks import (
     TOURNAMENTS, WorkbookImportError, WorkbookLimits, WorkbookPick, WorkbookPreview,
-    WorkbookSeason, _bounded_bytes, _sheet_rows, preview_workbook,
+    WorkbookBank, WorkbookSeason, WorkbookStanding, WorkbookUsage, _bounded_bytes, _sheet_rows, preview_workbook,
 )
 
 DOCUMENTED_COMPARISONS = 564
@@ -374,10 +374,12 @@ def _sheets(rows: Rows) -> dict[str, _Sheet]:
     return found
 
 
-_WITHDRAWN = PlayerId("parity:withdrawn")
+def _emptied(name: str) -> PlayerId:
+    """A stand-in for an emptied slot; one per event, so it never adds up to five uses."""
+    return PlayerId("parity:emptied_" + EVENT_IDS[name])
 
 
-def _pairs(sheet: _Sheet, event: _Played, ids: dict[str, PlayerId], used: Counter[PlayerId],
+def _pairs(name: str, sheet: _Sheet, event: _Played, ids: dict[str, PlayerId], used: Counter[PlayerId],
            scored: set[PlayerId] | None, notes: Counter[str],
            ) -> tuple[tuple[Pair, ...], tuple[PlayerId, ...]]:
     """Five pairs, and the primaries whose substitute came in.
@@ -402,7 +404,7 @@ def _pairs(sheet: _Sheet, event: _Played, ids: dict[str, PlayerId], used: Counte
     if len(blank) > 1:
         raise ParityError("not_five_picks")
     notes["slots_emptied_without_a_debit"] += len(blank)
-    filled = [pick or Selection(player_id=_WITHDRAWN, band=Band.UNSEEDED) for pick in primaries]
+    filled = [pick or Selection(player_id=_emptied(name), band=Band.UNSEEDED) for pick in primaries]
     chosen = {pick.player_id for pick in filled}
     substitutes: list[Selection | None] = []
     for i, cell in enumerate(sheet.substitutes):
@@ -459,6 +461,7 @@ class EntryCheck:
     label: str = field(repr=False)
     compared: int = 0
     unavailable: int = 0
+    missing: int = 0
     events: int = 0
     notes: dict[str, int] = field(default_factory=dict)
     refused: str | None = None
@@ -484,7 +487,7 @@ def _season(entry: str, sheets: dict[str, _Sheet], played: dict[str, _Played],
             continue
         event_id, due = EVENT_IDS[name], _deadline(name)
         scored = None if rosters is None else rosters.get(name, set())
-        pairs, activated = _pairs(sheet, played[name], ids, used, scored, notes)
+        pairs, activated = _pairs(name, sheet, played[name], ids, used, scored, notes)
         sent = due - timedelta(hours=2)
         submitted = _record(entry, event_id, "submitted", Submitted(
             picks=pairs, submitted_at=sent, excel=sheet.excel), sent)
@@ -499,7 +502,7 @@ def _season(entry: str, sheets: dict[str, _Sheet], played: dict[str, _Played],
                 primary_ids=activated, approved_by=_APPROVER), due + timedelta(days=1)))
         final = {pair.substitute.player_id if pair.substitute is not None
                  and pair.primary.player_id in activated else pair.primary.player_id
-                 for pair in pairs} - {_WITHDRAWN}
+                 for pair in pairs} - {_emptied(name)}
         used.update(final)
         if scored is not None:
             gone = {player for player in final - scored if player not in played[name].points}
@@ -514,6 +517,22 @@ def _season(entry: str, sheets: dict[str, _Sheet], played: dict[str, _Played],
     ), _deadline(names[state.event_id]) + timedelta(days=13))
         for state in ledger.replay(_CUTOFF).events)
     return ledger, links, points
+
+
+def _missing(banks: tuple[WorkbookBank, ...], standings: tuple[WorkbookStanding, ...],
+             usage: tuple[WorkbookUsage, ...], used: Iterable[PlayerId],
+             events: Iterable[str]) -> int:
+    """Required rows and values the workbook does not give. Reconciling only skips them."""
+    absent = (len(banks) != 1) + (len(standings) != 1)
+    for bank in banks:
+        absent += sum(v is None for v in (
+            *(bank.slam or (None,) * 4), *bank.masters, bank.maxed_count))
+    for standing in standings:
+        points = dict(zip(TOURNAMENTS, standing.event_points))
+        absent += sum(v is None for v in (
+            standing.bonus, standing.total, *(points[name] for name in events)))
+    counted = {x.player_id for x in usage if x.count is not None}
+    return absent + sum(player not in counted for player in used)
 
 
 def check_entry(label: str, number: int, sheets: dict[str, _Sheet], season: WorkbookSeason,
@@ -547,11 +566,17 @@ def check_entry(label: str, number: int, sheets: dict[str, _Sheet], season: Work
         # A slot the commissioner emptied has no workbook pick to compare.
         emptied = {name for name, sheet in sheets.items()
                    if name not in idle and any(cell[0] is None for cell in sheet.primaries)}
+        banks = tuple(x for x in season.banks if x.participant == label)
+        usage = tuple(x for x in season.usage if x.participant == label)
+        standings = tuple(x for x in season.standings if x.participant == label)
+        stand_ins = {_emptied(name) for name in emptied}
+        missing = _missing(banks, standings, usage, [
+            player for state in listed.replay(_CUTOFF).entries for player, _ in state.usage
+            if player not in stand_ins], links)
         before = reconcile_workbook(
             listed, WorkbookSeason(
                 picks=tuple(x for x in picks.values() if x.event not in emptied),
-                banks=tuple(x for x in season.banks if x.participant == label),
-                usage=tuple(x for x in season.usage if x.participant == label),
+                banks=banks, usage=usage,
             ), participants={label: entry}, events=EVENT_IDS, cutoff=_CUTOFF,
             submission_links={(label, name): link for name, link in links.items()})
         # Count the notes that only the final players can show.
@@ -564,7 +589,7 @@ def check_entry(label: str, number: int, sheets: dict[str, _Sheet], season: Work
                 replace(x, event_points=tuple(
                     None if name in idle and value == 0 else value
                     for name, value in zip(TOURNAMENTS, x.event_points)))
-                for x in season.standings if x.participant == label)),
+                for x in standings)),
             participants={label: entry}, events=EVENT_IDS, cutoff=_CUTOFF, records=points)
     except ParityError as error:
         return EntryCheck(label, notes=dict(notes), refused=str(error))
@@ -572,8 +597,8 @@ def check_entry(label: str, number: int, sheets: dict[str, _Sheet], season: Work
         # The ledger's messages are fixed texts, but only the private file keeps them.
         return EntryCheck(label, notes={**notes, str(error): 1}, refused="ledger_refused")
     return EntryCheck(label, before.compared + after.compared,
-                      before.unavailable + after.unavailable, len(links), dict(notes), None,
-                      before.differences + after.differences, after.snapshot.history_digest)
+                      before.unavailable + after.unavailable, missing, len(links),
+                      dict(notes), None, before.differences + after.differences, after.snapshot.history_digest)
 
 
 def _follows(differences: tuple[ReconciliationDifference, ...]) -> bool:
@@ -696,7 +721,9 @@ def check_parity(events: Path, season_path: Path, *, allow_provisional: bool = F
     refused = Counter(e.refused for e in entries if e.refused is not None)
     scoring_passed = (len(documented) == len(DOCUMENTED_EVENTS)
                       and listed == DOCUMENTED_COMPARISONS and all(c.passed for c in checks))
-    season_passed = bool(entries) and not fields and not refused and not missing
+    missing_values = sum(e.missing for e in entries)
+    season_passed = (bool(entries) and not fields and not refused and not missing
+                     and not missing_values)
     full_path = bool(entries) and not refused and not missing and all(c.passed for c in checks) \
         and not notes["rosters_unlike_results_sheet"] and not fields["event_points"] \
         and not notes["pick_history_unlike_results_sheet"]
@@ -720,6 +747,7 @@ def check_parity(events: Path, season_path: Path, *, allow_provisional: bool = F
             "passed": season_passed, "entries": len(entries),
             "compared": sum(e.compared for e in entries),
             "unavailable": sum(e.unavailable for e in entries),
+            "missing_values": missing_values,
             "differences": dict(sorted(fields.items())),
             "entries_with_differences": sum(bool(e.differences) for e in entries),
             "season_totals_that_follow_from_their_parts": sum(
@@ -735,9 +763,10 @@ def check_parity(events: Path, season_path: Path, *, allow_provisional: bool = F
     details = {
         "scoring": [d for c in checks for d in c.details],
         "season": [{
-            "participant": e.label, "refused": e.refused, "notes": e.notes,
+            "participant": e.label, "refused": e.refused, "missing_values": e.missing,
+            "notes": e.notes,
             "differences": [d.to_dict() for d in e.differences],
-        } for e in entries if e.differences or e.refused or e.notes],
+        } for e in entries if e.differences or e.refused or e.notes or e.missing],
         "players": {p.player_id: p.display_name for p in registry.players},
     }
     return ParityReport(summary, details)

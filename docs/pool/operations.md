@@ -561,6 +561,8 @@ uv run --locked --extra excel python -m tennis_pool.parity --events <workbook fo
 - It rebuilds each entry's season from the season workbook's event sheets (five
   picks, their substitutes and the spreadsheet flag), scores it here, and
   compares it with the workbook's banks, uses, bonus and totals.
+- `missing_values` counts required rows or values the workbook does not give.
+  The season cannot pass while there are any.
 - `notes` counts where the sheets go against a pool rule we assumed, such as a
   substitute from another seed band. These are evidence for #75, not failures.
 - The printed result is safe to share: counts, digests, fixed codes and
@@ -579,8 +581,10 @@ Result on the full 2026 season (2027-01-01, provisional rules): all 564
 documented comparisons match, and so do the 98 from the last two events. All 77
 entries and 974 entry-events went through the ledger. Of 28,167 season
 comparisons, one differs: a misspelled name in a list typed by hand in the
-workbook, where the count beside it is right. So the command exits with 1. The
-workbook set's digest starts with `54e4c6de953b`.
+workbook, where the count beside it is right. Seven required values are missing:
+the workbook's use summary has no line for seven unseeded players, each picked
+once. Both are gaps in the workbook, so the command exits with 1. The workbook
+set's digest starts with `54e4c6de953b`.
 
 ### 4. Cut over only when parity is confirmed
 

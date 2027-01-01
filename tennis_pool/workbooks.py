@@ -453,9 +453,13 @@ def _support_summary(
                                     for value, maximum in zip(row[offset:offset + 4], maxima)))
             count_col, names_col = (7, 8) if masters_only else (11, 12)
             names = row[names_col]
-            # Typed by hand: a full stop sometimes stands for the comma.
-            ids = [] if names is None else [
-                identity(v) for v in re.split(r",|\.\s", str(names))]
+            ids = []
+            for name in [] if names is None else str(names).split(","):
+                try:
+                    ids.append(identity(name))
+                except IdentityResolutionError:
+                    # Typed by hand: a full stop sometimes stands for the comma.
+                    ids += [identity(part) for part in re.split(r"\.\s", name)]
             if len(set(ids)) != len(ids):
                 raise WorkbookImportError("duplicate_maxed_player")
             if row[count_col] is None:

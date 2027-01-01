@@ -399,6 +399,17 @@ def test_the_commissioners_own_layout_is_read(tmp_path, registry):
         PlayerId("fixture:p1"), PlayerId("fixture:p2"))
 
 
+def test_a_reviewed_name_with_a_full_stop_is_kept_whole(tmp_path, registry):
+    alias = replace(registry.aliases[0], player_id=PlayerId("fixture:p3"), name="P. Three")
+    reviewed = IdentityRegistry(revision="synthetic-review-2", players=registry.players,
+                                aliases=(*registry.aliases, alias))
+    wb = real_layout()
+    wb["Banques (Solde restant)"]["M3"] = "P. Three, Player 1"
+    result = preview(tmp_path, reviewed, wb)
+    assert result.season.banks[0].maxed_players == (
+        PlayerId("fixture:p3"), PlayerId("fixture:p1"))
+
+
 @pytest.mark.parametrize("sheet,cell,value,reason", [
     ("Choix", "C1", "Miami", None), ("Choix", "C1", None, None),
     ("Classement", "I4", "Roland", None),

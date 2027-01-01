@@ -284,6 +284,26 @@ def test_an_unlisted_replacement_is_scored_and_noted(corpus, capsys, listed, not
     assert code == 0 and found["full_path"]["notes"] == {note: 1}
 
 
+@pytest.mark.parametrize("book,sheet,cells", [
+    ("season", "Banques (Solde restant)", ("C3",)),
+    ("season", "Banques (Solde restant)", tuple(f"{c}3" for c in "BCDEFGHIJL")),
+    ("season", "ChoixSommaire", ("B5",)),
+    ("last", "Classement", ("Q6",)), ("last", "Classement", ("D6",)),
+    ("last", "Classement", tuple(f"{c}6" for c in "ABCDFPQ")),
+])
+def test_a_missing_required_value_or_row_cannot_pass(corpus, capsys, book, sheet, cells):
+    path = corpus / "private-season.xlsx" if book == "season" else path_of(corpus, EVENTS[-1])
+    for cell in cells:
+        change(path, sheet, cell, None)
+    code, found = run(corpus, capsys)
+    assert code == 1 and not found["season"]["passed"]
+    assert found["season"]["missing_values"] == 1 and found["season"]["differences"] == {}
+
+
+def test_emptied_slots_never_share_one_player():
+    assert len({parity._emptied(event) for event in TOURNAMENTS}) == 13
+
+
 def test_a_changed_pick_history_or_missing_event_sheet_fails(corpus, capsys):
     change(path_of(corpus, EVENTS[-1]), "Choix", "C2", name(4))
     wb = load_workbook(corpus / "private-season.xlsx")
