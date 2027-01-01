@@ -30,16 +30,15 @@ the gated canonical service and is not validated 2026 decision support.
 Run synthetic scoring tests with
 `uv run --locked python -m pytest tennis_pool/tests/test_pool_scoring.py`.
 
-**Workbook parity remains unverified.** Exact scoring parity requires 564 player-event
-comparisons, while the migrated optimizer README historically claimed 515.
-Neither count is independently evidenced by an authorized corpus here. The
-legacy diagnostic now fails on absent fixtures, inconsistent repeated observations,
+**Scoring matches the 2026 workbooks.** `python -m tennis_pool.parity` counted the
+564 documented player-event comparisons on the owner's private files and all
+match `score_tournament` (#76). The old claim of 515 is not reproducible. See
+[check the private workbooks](operations.md#3-check-the-private-workbooks). The
+legacy diagnostic fails on absent fixtures, inconsistent repeated observations,
 component/total mismatches or a count other than 564; it is not canonical parity
-proof. Only generated synthetic fixtures are published. Verifying parity requires
-an authorized private audit and independently counted, versioned expected scores;
-no source-data or workbook publication permission is granted by these tests.
-`python -m tennis_pool.parity` makes that count and comparison locally; see
-[check the private workbooks](operations.md#3-check-the-private-workbooks).
+proof. Only generated synthetic fixtures are published; nothing here permits
+publishing source data or workbooks. Matching the workbooks does not confirm any
+assumed rule.
 
 ## Season Ledger
 
@@ -68,8 +67,9 @@ Random assignments remain event-prize-ineligible, and the seven-spreadsheet
 250-point bonus is a once-only season award.
 
 Only synthetic ledger and workbook reconciliation fixtures are published.
-Real-workbook summary parity remains unverified pending an authorized private
-audit; neither ingestion nor participant-data publication permission is implied.
+The real 2026 season was reconciled privately (#76); see
+[check the private workbooks](operations.md#3-check-the-private-workbooks).
+That gives no permission to publish participant data.
 
 ## Paired Substitutes
 

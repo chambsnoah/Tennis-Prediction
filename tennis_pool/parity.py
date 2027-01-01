@@ -6,9 +6,15 @@ order) and the season summary workbook. It never writes to them. It
 
 1. reads each event's results sheet on its own and counts every distinct
    player-event row, then compares it with ``results.score_tournament``;
-2. rebuilds each entry's season from the pick history (five pairs, acceptance,
-   activated substitutes, points scored here, never the workbook's points);
+2. rebuilds each entry's season from the season workbook's event sheets (five
+   picks, their substitutes, the spreadsheet flag) and the points scored here,
+   never the workbook's points;
 3. reconciles that season with the workbook's banks, uses and standings.
+
+The commissioner's file replaces withdrawn players in place, so a ledger built
+from the sheets as listed is compared with the banks and uses, and a second one
+with the players who finally scored is compared with the standings. Notes count
+where the sheets go against an assumed pool rule; they are evidence, not errors.
 
 What is printed is safe to share: counts, digests, fixed codes and pass/fail.
 ``details.json`` in the new ``--out`` folder names people and players. Keep it
@@ -16,8 +22,8 @@ private. Workbook evidence is not commissioner confirmation of any rule.
 
 Limits that the output repeats as counts or notes: the draw sheet does not mark
 walkovers, so every decided match is scored as played; a blank draw rank means
-unranked; event dates are placeholders that only keep the events in order; the
-workbooks do not say how a sheet was sent, so each one counts as a spreadsheet.
+unranked; event dates are placeholders that only keep the events in order; picks
+the commissioner drew at random look like submitted ones.
 """
 
 from __future__ import annotations
@@ -25,7 +31,7 @@ from __future__ import annotations
 import argparse
 from collections import Counter
 from contextlib import closing
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 import hashlib
 from io import BytesIO
@@ -140,9 +146,12 @@ def _labels(book: _Book, results: str | None) -> Iterable[str]:
         cells += column(sheets.get("Substitutions", []), j)
     if results is not None:
         cells += column(sheets[results], 2)
+    for name in TOURNAMENTS if results is None else ():
+        for j in (*range(2, 12, 2), *range(13, 23, 2)):
+            cells += column(sheets.get(name, []), j)
     for j in (8, 12):
         for value in column(sheets.get("Banques (Solde restant)", []), j):
-            cells += str(value).split(",") if isinstance(value, str) else []
+            cells += re.split(r",|\.\s", value) if isinstance(value, str) else []
     return (label for label in map(_text, cells) if label is not None)
 
 
@@ -331,29 +340,116 @@ def _record(entry: str, event_id: str, key: str, payload: Any, at: datetime) -> 
                         evidence=_evidence(name, at), payload=payload)
 
 
-def _pairs(picks: list[WorkbookPick], seeds: dict[PlayerId, int | None] | None) -> tuple[Pair, ...]:
-    """Five pairs by slot number. The draw's seeds set the band, not the workbook."""
-    def select(pick: WorkbookPick) -> Selection:
-        if seeds is not None and pick.player_id in seeds:
-            return Selection(player_id=pick.player_id, band=seed_band(seeds[pick.player_id]))
-        if pick.band is None:
-            raise ParityError("pick_band_unknown")
-        return Selection(player_id=pick.player_id, band=Band(pick.band))
+@dataclass(frozen=True)
+class _Sheet:
+    """One entry's line on a season event sheet: (player, band) per slot."""
 
-    def slot(pick: WorkbookPick) -> str:
-        return "".join(re.findall(r"\d+", pick.slot))
+    primaries: tuple[tuple[str | None, str | None], ...] = field(repr=False)
+    substitutes: tuple[tuple[str | None, str | None], ...] = field(repr=False)
+    excel: bool
 
-    primaries = [p for p in picks if not p.is_substitute]
-    substitutes = {slot(p): p for p in picks if p.is_substitute}
-    if len(primaries) != 5 or len({slot(p) for p in primaries}) != 5:
+
+def _sheets(rows: Rows) -> dict[str, _Sheet]:
+    """A season event sheet: five picks from C, five substitutes from N, Excel flag in AF."""
+    slots = tuple(f"Joueur #{i}" for i in range(1, 6))
+    if (len(rows) < 3 or len(rows[2]) < 32 or rows[2][2:12:2] != slots
+            or rows[2][13:23:2] != slots or rows[2][31] != "Excel"):
+        raise ParityError("unsupported_season_event_sheet")
+
+    def read(row: tuple[Any, ...], first: int) -> tuple[tuple[str | None, str | None], ...]:
+        found = []
+        for j in range(first, first + 10, 2):
+            band = str(row[j + 1]).lstrip("#")
+            found.append((_text(row[j]), band if band in set(Band) else None))
+        return tuple(found)
+
+    found: dict[str, _Sheet] = {}
+    for row in rows[3:]:
+        who = _text(row[1])
+        if who is None or type(row[0]) is not int:
+            continue
+        if who in found or row[31] not in (None, 0, 1):
+            raise ParityError("unsupported_season_event_sheet")
+        found[who] = _Sheet(read(row, 2), read(row, 13), row[31] == 1)
+    return found
+
+
+_WITHDRAWN = PlayerId("parity:withdrawn")
+
+
+def _pairs(sheet: _Sheet, event: _Played, ids: dict[str, PlayerId], used: Counter[PlayerId],
+           scored: set[PlayerId] | None, notes: Counter[str],
+           ) -> tuple[tuple[Pair, ...], tuple[PlayerId, ...]]:
+    """Five pairs, and the primaries whose substitute came in.
+
+    With ``scored`` None the sheet is taken as listed. Substitutes that our rules
+    refuse are left out and counted, so the ledger itself is never loosened.
+    """
+    def select(cell: tuple[str | None, str | None]) -> Selection | None:
+        if cell[0] is None:
+            return None
+        player = ids[_normalized(cell[0])]
+        # The draw's seeds set the band; the workbook's is for players no longer in it.
+        if player in event.seeds:
+            return Selection(player_id=player, band=seed_band(event.seeds[player]))
+        return None if cell[1] is None else Selection(player_id=player, band=Band(cell[1]))
+
+    primaries = [select(cell) for cell in sheet.primaries]
+    if any(cell[0] is not None and pick is None
+           for cell, pick in zip(sheet.primaries, primaries)):
+        raise ParityError("pick_band_unknown")
+    blank = [i for i, pick in enumerate(primaries) if pick is None]
+    if len(blank) > 1:
         raise ParityError("not_five_picks")
-    if (not substitutes.keys() <= {slot(p) for p in primaries}
-            or len(substitutes) != sum(p.is_substitute for p in picks)):
-        raise ParityError("substitute_without_pair")
-    return tuple(Pair(
-        primary=select(p),
-        substitute=select(substitutes[slot(p)]) if slot(p) in substitutes else None,
-    ) for p in primaries)
+    notes["slots_emptied_without_a_debit"] += len(blank)
+    filled = [pick or Selection(player_id=_WITHDRAWN, band=Band.UNSEEDED) for pick in primaries]
+    chosen = {pick.player_id for pick in filled}
+    substitutes: list[Selection | None] = []
+    for i, cell in enumerate(sheet.substitutes):
+        pick = select(cell)
+        reason = None
+        if cell[0] is None or i in blank:
+            pick = None
+        elif pick is None:
+            reason = "no_longer_in_the_draw"
+        elif pick.player_id in chosen:
+            reason = "also_a_pick"
+        elif any(other is not None and other.player_id == pick.player_id
+                 for other in substitutes):
+            reason = "listed_twice"
+        elif pick.band is not filled[i].band:
+            reason = "of_another_band"
+        elif used[pick.player_id] >= 5:
+            reason = "already_used_five_times"
+        if reason is not None:
+            notes["substitutes_" + reason] += 1
+            pick = None
+        substitutes.append(pick)
+    activated = []
+    if scored is not None:
+        arrived = scored - chosen
+        for i, pick in enumerate(filled):
+            paired = substitutes[i]
+            if pick.player_id not in scored and paired is not None and paired.player_id in arrived:
+                arrived.remove(paired.player_id)
+                activated.append(pick.player_id)
+        # Anyone else who came in was not a legal paired substitute under our rules.
+        for i, pick in enumerate(filled):
+            if pick.player_id in scored or pick.player_id in activated or not arrived:
+                continue
+            named = sheet.substitutes[i][0]
+            listed = None if named is None else ids[_normalized(named)]
+            player = listed if listed in arrived else min(arrived)
+            arrived.remove(player)
+            notes["replacements_our_rules_refuse" if player == listed
+                  else "replacements_not_on_the_sheet"] += 1
+            filled[i] = Selection(player_id=player, band=seed_band(event.seeds.get(player)))
+            substitutes[i] = None
+        now = {pick.player_id for pick in filled}
+        substitutes = [None if other is not None and other.player_id in now else other
+                       for other in substitutes]
+    return tuple(Pair(primary=pick, substitute=other)
+                 for pick, other in zip(filled, substitutes)), tuple(activated)
 
 
 @dataclass(frozen=True)
@@ -370,80 +466,114 @@ class EntryCheck:
     season_digest: str | None = None
 
 
-def check_entry(label: str, number: int, season: WorkbookSeason, played: dict[str, _Played],
-                *, allow_provisional: bool, register_path: Path | None = None) -> EntryCheck:
-    """Rebuild one entry's season in the ledger, then reconcile the workbook with it."""
-    entry = f"entry:{number}"
-    picks: dict[str, list[WorkbookPick]] = {}
-    for pick in season.picks:
-        if pick.participant == label:
-            picks.setdefault(pick.event, []).append(pick)
-    notes: Counter[str] = Counter()
+def _season(entry: str, sheets: dict[str, _Sheet], played: dict[str, _Played],
+            rosters: dict[str, set[PlayerId]] | None, ids: dict[str, PlayerId],
+            notes: Counter[str], *, allow_provisional: bool, register_path: Path | None,
+            ) -> tuple[SeasonLedger, dict[str, str], tuple[LedgerRecord, ...]]:
+    """One entry's ledger, its submission links and its points records."""
     records: list[LedgerRecord] = []
     links = {}
+    used: Counter[PlayerId] = Counter()
     ledger = SeasonLedger.create(tuple(
         EventTerms(event_id=EVENT_IDS[name], deadline=_deadline(name),
                    provenance=_evidence("terms")) for name in TOURNAMENTS
     ), allow_provisional=allow_provisional, register_path=register_path)
+    for name, sheet in sheets.items():
+        if all(cell[0] is None for cell in sheet.primaries):
+            notes["events_without_picks"] += 1
+            continue
+        event_id, due = EVENT_IDS[name], _deadline(name)
+        scored = None if rosters is None else rosters.get(name, set())
+        pairs, activated = _pairs(sheet, played[name], ids, used, scored, notes)
+        sent = due - timedelta(hours=2)
+        submitted = _record(entry, event_id, "submitted", Submitted(
+            picks=pairs, submitted_at=sent, excel=sheet.excel), sent)
+        accepted = _record(entry, event_id, "accepted", Accepted(
+            submission_id=submitted.record_id, approved_by=_APPROVER), due - timedelta(hours=1))
+        records += (submitted, accepted)
+        links[name] = submitted.record_id
+        if activated:
+            notes["activated_substitutes"] += len(activated)
+            records.append(_record(entry, event_id, "activated", ApprovedActivation(
+                acceptance_id=accepted.record_id, submission_id=submitted.record_id,
+                primary_ids=activated, approved_by=_APPROVER), due + timedelta(days=1)))
+        final = {pair.substitute.player_id if pair.substitute is not None
+                 and pair.primary.player_id in activated else pair.primary.player_id
+                 for pair in pairs} - {_WITHDRAWN}
+        used.update(final)
+        if scored is not None:
+            gone = {player for player in final - scored if player not in played[name].points}
+            notes["withdrawn_without_a_substitute"] += len(gone)
+            notes["rosters_unlike_results_sheet"] += final - gone != scored
+    ledger = ledger.append(*records)
+    names = {event_id: name for name, event_id in EVENT_IDS.items()}
+    points = tuple(_record(entry, state.event_id, "points", EventPoints(
+        points=sum(played[names[state.event_id]].points.get(s.player_id, 0)
+                   for s in state.selections),
+        accounting_digest=state.accounting_digest,
+    ), _deadline(names[state.event_id]) + timedelta(days=13))
+        for state in ledger.replay(_CUTOFF).events)
+    return ledger, links, points
+
+
+def check_entry(label: str, number: int, sheets: dict[str, _Sheet], season: WorkbookSeason,
+                played: dict[str, _Played], ids: dict[str, PlayerId], *,
+                allow_provisional: bool, register_path: Path | None = None) -> EntryCheck:
+    """Rebuild one entry's season in the ledger, then reconcile the workbook with it."""
+    entry = f"entry:{number}"
+    notes: Counter[str] = Counter()
+    rosters = {name: event.rosters.get(label, set()) for name, event in played.items()}
+    for name, roster in rosters.items():
+        copied = {x.player_id for x in season.picks
+                  if x.participant == label and x.event == name}
+        notes["pick_history_unlike_results_sheet"] += copied != roster
+    idle = {name for name, sheet in sheets.items()
+            if all(cell[0] is None for cell in sheet.primaries)}
+    options: dict[str, Any] = {"allow_provisional": allow_provisional,
+                               "register_path": register_path}
     try:
-        for name, chosen in picks.items():
-            event_id, due = EVENT_IDS[name], _deadline(name)
-            event = played.get(name)
-            pairs = _pairs(chosen, None if event is None else event.seeds)
-            sent = due - timedelta(hours=2)
-            submitted = _record(entry, event_id, "submitted", Submitted(
-                picks=pairs, submitted_at=sent, excel=True), sent)
-            accepted = _record(entry, event_id, "accepted", Accepted(
-                submission_id=submitted.record_id, approved_by=_APPROVER),
-                due - timedelta(hours=1))
-            records += (submitted, accepted)
-            links[(label, name)] = submitted.record_id
-            if event is None:
-                notes["events_without_results"] += 1
-                continue
-            scored = event.rosters.get(label, set())
-            swapped = tuple(pair.primary.player_id for pair in pairs
-                            if pair.substitute is not None
-                            and pair.primary.player_id not in scored
-                            and pair.substitute.player_id in scored)
-            if swapped:
-                notes["activated_substitutes"] += len(swapped)
-                records.append(_record(entry, event_id, "activated", ApprovedActivation(
-                    acceptance_id=accepted.record_id, submission_id=submitted.record_id,
-                    primary_ids=swapped, approved_by=_APPROVER), due + timedelta(days=1)))
-            final = {pair.substitute.player_id if pair.substitute is not None
-                     and pair.primary.player_id in swapped else pair.primary.player_id
-                     for pair in pairs}
-            notes["rosters_unlike_results_sheet"] += final != scored
-        ledger = ledger.append(*records)
-        names = {event_id: name for name, event_id in EVENT_IDS.items()}
-        points = []
-        for state in ledger.replay(_CUTOFF).events:
-            event = played.get(names[state.event_id])
-            if event is None:
-                continue
-            notes["picks_not_in_draw"] += sum(
-                s.player_id not in event.points for s in state.selections)
-            points.append(_record(entry, state.event_id, "points", EventPoints(
-                points=sum(event.points.get(s.player_id, 0) for s in state.selections),
-                accounting_digest=state.accounting_digest,
-            ), _deadline(names[state.event_id]) + timedelta(days=13)))
-        result = reconcile_workbook(
-            ledger, WorkbookSeason(
-                picks=tuple(x for x in season.picks if x.participant == label),
-                standings=tuple(x for x in season.standings if x.participant == label),
+        listed, links, _ = _season(entry, sheets, played, None, ids, notes, **options)
+        kept = {(state.event_id, pick.player_id, pick is pair.substitute)
+                for state in listed.replay(_CUTOFF).events for pair in state.accepted_picks
+                for pick in (pair.primary, pair.substitute) if pick is not None}
+        # Keyed by player, since a substitute the sheet lists twice is kept once.
+        picks = {(name, player, substitute): WorkbookPick(
+            label, name, str(i), player, cell[1], substitute, _evidence("sheet"))
+            for name, sheet in sheets.items()
+            for substitute, cells in ((False, sheet.primaries), (True, sheet.substitutes))
+            for i, cell in enumerate(cells) if cell[0] is not None
+            for player in (ids[_normalized(cell[0])],)
+            if (EVENT_IDS[name], player, substitute) in kept}
+        # A slot the commissioner emptied has no workbook pick to compare.
+        emptied = {name for name, sheet in sheets.items()
+                   if name not in idle and any(cell[0] is None for cell in sheet.primaries)}
+        before = reconcile_workbook(
+            listed, WorkbookSeason(
+                picks=tuple(x for x in picks.values() if x.event not in emptied),
                 banks=tuple(x for x in season.banks if x.participant == label),
                 usage=tuple(x for x in season.usage if x.participant == label),
-                substitutions=tuple(x for x in season.substitutions if x.participant == label),
             ), participants={label: entry}, events=EVENT_IDS, cutoff=_CUTOFF,
-            records=tuple(points), submission_links=links)
+            submission_links={(label, name): link for name, link in links.items()})
+        # Count the notes that only the final players can show.
+        counted: Counter[str] = Counter()
+        final, _, points = _season(entry, sheets, played, rosters, ids, counted, **options)
+        notes.update({k: v for k, v in counted.items() if k not in notes})
+        after = reconcile_workbook(
+            final, WorkbookSeason(standings=tuple(
+                # No picks and no points: there is no event record to compare.
+                replace(x, event_points=tuple(
+                    None if name in idle and value == 0 else value
+                    for name, value in zip(TOURNAMENTS, x.event_points)))
+                for x in season.standings if x.participant == label)),
+            participants={label: entry}, events=EVENT_IDS, cutoff=_CUTOFF, records=points)
     except ParityError as error:
         return EntryCheck(label, notes=dict(notes), refused=str(error))
     except ValueError as error:
         # The ledger's messages are fixed texts, but only the private file keeps them.
         return EntryCheck(label, notes={**notes, str(error): 1}, refused="ledger_refused")
-    return EntryCheck(label, result.compared, result.unavailable, len(picks), dict(notes),
-                      None, result.differences, result.snapshot.history_digest)
+    return EntryCheck(label, before.compared + after.compared,
+                      before.unavailable + after.unavailable, len(links), dict(notes), None,
+                      before.differences + after.differences, after.snapshot.history_digest)
 
 
 def _follows(differences: tuple[ReconciliationDifference, ...]) -> bool:
@@ -541,10 +671,19 @@ def check_parity(events: Path, season_path: Path, *, allow_provisional: bool = F
     imported = preview(latest, season_path=season_path,
                        season_provenance=_evidence("season"))
     season = imported.season
-    labels = sorted({item.participant for items in (
-        season.picks, season.standings, season.banks, season.usage) for item in items})
-    entries = [check_entry(label, i, season, played, allow_provisional=allow_provisional,
-                           register_path=register_path) for i, label in enumerate(labels, 1)]
+    missing = {*imported.missing_sheets, *imported.unsupported_sheets} - {"Rankings"}
+    listed_sheets: dict[str, dict[str, _Sheet]] = {}
+    for name in played:
+        if name not in season_book.sheets:
+            missing.add("season_event_sheets")
+            continue
+        for label, sheet in _sheets(season_book.sheets[name]).items():
+            listed_sheets.setdefault(label, {})[name] = sheet
+    labels = sorted({*listed_sheets, *(item.participant for items in (
+        season.picks, season.standings, season.banks, season.usage) for item in items)})
+    entries = [check_entry(label, i, listed_sheets.get(label, {}), season, played, ids,
+                           allow_provisional=allow_provisional, register_path=register_path)
+               for i, label in enumerate(labels, 1)]
 
     documented = [c for c in checks if c.event in DOCUMENTED_EVENTS]
     listed = sum(c.listed for c in documented)
@@ -557,10 +696,10 @@ def check_parity(events: Path, season_path: Path, *, allow_provisional: bool = F
     refused = Counter(e.refused for e in entries if e.refused is not None)
     scoring_passed = (len(documented) == len(DOCUMENTED_EVENTS)
                       and listed == DOCUMENTED_COMPARISONS and all(c.passed for c in checks))
-    missing = sorted({*imported.missing_sheets, *imported.unsupported_sheets} - {"Rankings"})
     season_passed = bool(entries) and not fields and not refused and not missing
     full_path = bool(entries) and not refused and not missing and all(c.passed for c in checks) \
-        and not notes["rosters_unlike_results_sheet"] and not fields["event_points"]
+        and not notes["rosters_unlike_results_sheet"] and not fields["event_points"] \
+        and not notes["pick_history_unlike_results_sheet"]
     summary = {
         "check": "workbook-parity", "schema_version": 1,
         "rules": "provisional" if allow_provisional else "confirmed",
@@ -585,7 +724,7 @@ def check_parity(events: Path, season_path: Path, *, allow_provisional: bool = F
             "entries_with_differences": sum(bool(e.differences) for e in entries),
             "season_totals_that_follow_from_their_parts": sum(
                 _follows(e.differences) for e in entries),
-            "refused": dict(sorted(refused.items())), "missing_sheets": missing,
+            "refused": dict(sorted(refused.items())), "missing_sheets": sorted(missing),
         },
         "full_path": {
             "passed": full_path, "entry_events": sum(e.events for e in entries),

@@ -14,7 +14,9 @@ from tennis_api.models.canonical import (
     Event, EventId, Player, PlayerId, Provenance, Surface, Tour,
 )
 from tennis_api.models.identity import IdentityRegistry, ReviewedAlias
-from tennis_pool.workbooks import WorkbookImportError, WorkbookLimits, preview_workbook
+from tennis_pool.workbooks import (
+    TOURNAMENTS, WorkbookImportError, WorkbookLimits, preview_workbook,
+)
 
 
 NOW = datetime(2026, 1, 1, tzinfo=timezone.utc)
@@ -128,7 +130,7 @@ def test_rejects_invalid_explicit_event_metadata(tmp_path, registry, metadata):
 
 
 def test_rejects_wrong_entrant_and_seed_counts(tmp_path, registry):
-    for entrants, seeds in ((127, 32), (128, 31)):
+    for entrants, seeds in ((127, 32), (128, 23), (128, 33)):
         with pytest.raises(ValueError):
             preview(tmp_path, registry, workbook(128, entrants, seeds))
 
@@ -350,6 +352,105 @@ def test_unsupported_support_layout_is_explicit_not_empty_success(tmp_path, regi
     assert result.unsupported_sheets == ("ChoixSommaire",)
     assert "ChoixSommaire" not in result.missing_sheets
     assert result.summaries == ()
+
+
+def real_layout():
+    """The commissioner's own headings and side tables, with invented contents."""
+    wb = support_sheets(workbook())
+    wb["Draw"]["D1"] = "Favoris"
+    wb["Draw"]["BC140"] = "Player 5"     # a helper list beside the bracket
+    del wb["Rankings"], wb["Choix"], wb["Classement"]
+    ws = wb.create_sheet("Rankings")
+    ws.append(["Rang", "Nom", "Pr\u00e9nom"])
+    for row in ([1, "Player 1", "Ann"], [2, "Player 2", "Bea"], [3, "Player 2", "Cleo"], [4, "#N/A", "#N/A"],
+                [5, None, None], [9999, "BYE", None]):
+        ws.append(row)
+    ws = wb.create_sheet("Choix")
+    ws.append([None, None, *(v for t in TOURNAMENTS for v in (t, None))])
+    ws.append(["Participants", "Choix", *["Joueur", "Type"] * 13])
+    ws.append(["Private Synthetic Participant", "Joueur #1", "Player 1", "#1-4", 0, None])
+    ws = wb.create_sheet("Classement")
+    for column, value in enumerate([None, "Classement g\u00e9n\u00e9ral", *(
+            "Roland \nGarros" if t == "Roland-Garros" else t for t in TOURNAMENTS),
+            "Bonus", "Total"], 1):
+        ws.cell(4, column, value)
+    ws.append([1, "Private Synthetic Participant", *[10] * 13, 0, 130])
+    ws.append([])
+    ws.append([None, "Gagnant", *[70] * 13])
+    wb["Banques (Solde restant)"]["L3"] = 2
+    wb["Banques (Solde restant)"]["M3"] = "Player 1. Player 2"
+    wb["ChoixSommaire"]["B6"] = 1
+    wb["ChoixSommaire"]["A7"], wb["ChoixSommaire"]["B7"] = "Player 2", 1
+    return wb
+
+
+def test_the_commissioners_own_layout_is_read(tmp_path, registry):
+    result = preview(tmp_path, registry, real_layout())
+    assert result.unsupported_sheets == result.missing_sheets == ()
+    assert {s.sheet: s.records for s in result.summaries} == {
+        "Rankings": 1, "Choix": 1, "Classement": 1, "Banques (Solde restant)": 1,
+        "ChoixSommaire": 2, "Substitutions": 1}
+    # Two people share a surname, so neither line's rank is used.
+    assert [r.rank for r in result.rankings if r.sheet == "Rankings"] == [1]
+    assert {"Rankings:shared_names_skipped", "ChoixSommaire:repeated_line_skipped"} <= set(
+        result.warnings)
+    assert result.season.standings[0].total == 130
+    assert result.season.banks[0].maxed_players == (
+        PlayerId("fixture:p1"), PlayerId("fixture:p2"))
+
+
+@pytest.mark.parametrize("sheet,cell,value,reason", [
+    ("Choix", "C1", "Miami", None), ("Choix", "C1", None, None),
+    ("Classement", "I4", "Roland", None),
+    ("ChoixSommaire", "B7", 2, "duplicate_support_record"),
+    ("Draw", "F140", "Player 5", "draw_row_without_position"),
+])
+def test_the_real_layout_still_fails_closed(tmp_path, registry, sheet, cell, value, reason):
+    wb = real_layout()
+    wb[sheet][cell] = value
+    if reason is None:
+        assert preview(tmp_path, registry, wb).unsupported_sheets == (sheet,)
+    else:
+        with pytest.raises(WorkbookImportError, match=reason):
+            preview(tmp_path, registry, wb)
+
+
+def test_a_late_seed_withdrawal_leaves_a_gap_but_most_seeds_must_be_there(tmp_path, registry):
+    wb = workbook()
+    wb["Draw"]["D4"] = None
+    result = preview(tmp_path, registry, wb)
+    assert "Draw:seeds_missing" in result.warnings
+    for row in range(5, 14):
+        wb["Draw"].cell(row, 4).value = None
+    with pytest.raises(WorkbookImportError, match="seed_count"):
+        preview(tmp_path, registry, wb)
+
+
+def test_six_round_padding_may_be_links_to_empty_cells(tmp_path, registry):
+    wb = workbook(64, 56, 16)
+    for position in range(65, 129):
+        wb["Draw"].append([position, 0, "#N/A", None, 0, position, 0])
+    result = preview(tmp_path, registry, wb, event=event("Paris", 6, 3), format="M6")
+    assert len(result.draw.slots) == 64
+    wb["Draw"]["E100"] = "Player 1"
+    with pytest.raises(WorkbookImportError, match="padding"):
+        preview(tmp_path, registry, wb, event=event("Paris", 6, 3), format="M6")
+
+
+@pytest.mark.parametrize("cell,calculated", [("D128", True), ("D128", False), ("B128", True)])
+def test_only_a_calculated_empty_seed_means_unseeded(tmp_path, registry, cell, calculated):
+    wb = workbook()
+    wb["Draw"][cell] = '=IF(TRUE,"","")'
+    kind = b' t="str"' if calculated else b""
+    data = rewrite_archive(wb, lambda name, content: re.sub(
+        rb'(<c r="' + cell.encode() + rb'")[^>]*>(<f>.*?</f>)<v\s*/?>(</v>)?',
+        rb"\1" + kind + rb">\2<v></v>", content)
+        if name == "xl/worksheets/sheet1.xml" else content)
+    if calculated and cell == "D128":
+        assert preview_bytes(tmp_path, registry, data).draw.slots[126].seed is None
+    else:
+        with pytest.raises(WorkbookImportError, match="formula_cache"):
+            preview_bytes(tmp_path, registry, data)
 
 
 def rewrite_archive(wb, transform, extra=()):
