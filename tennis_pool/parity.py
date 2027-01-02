@@ -543,8 +543,10 @@ def check_entry(label: str, number: int, sheets: dict[str, _Sheet], season: Work
     notes: Counter[str] = Counter()
     rosters = {name: event.rosters.get(label, set()) for name, event in played.items()}
     for name, roster in rosters.items():
+        # A substitute who never came in is rightly absent from the results sheet.
         copied = {x.player_id for x in season.picks
-                  if x.participant == label and x.event == name}
+                  if x.participant == label and x.event == name
+                  and not (x.is_substitute and x.player_id not in roster)}
         notes["pick_history_unlike_results_sheet"] += copied != roster
     idle = {name for name, sheet in sheets.items()
             if all(cell[0] is None for cell in sheet.primaries)}

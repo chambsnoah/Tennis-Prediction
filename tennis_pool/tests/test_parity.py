@@ -332,6 +332,17 @@ def test_a_changed_pick_history_or_missing_event_sheet_fails(corpus, capsys):
     assert found["season"]["missing_sheets"] == ["season_event_sheets"]
 
 
+@pytest.mark.parametrize("label,unlike", [("Substitut 1", 0), ("Joueur 6", 1)])
+def test_only_an_unused_substitute_may_be_extra_in_the_pick_history(
+        corpus, capsys, label, unlike):
+    path = path_of(corpus, EVENTS[-1])
+    for cell, value in (("B12", label), ("C12", name(4)), ("D12", "#1-4")):
+        change(path, "Choix", cell, value)     # a sixth line under Bravo
+    code, found = run(corpus, capsys)
+    assert found["full_path"]["notes"].get("pick_history_unlike_results_sheet", 0) == unlike
+    assert found["full_path"]["passed"] is (not unlike) and code == unlike
+
+
 def test_strict_rules_still_refuse(corpus, capsys):
     code = parity.main(["--events", str(corpus / "private-events"),
                         "--season", str(corpus / "private-season.xlsx"),
