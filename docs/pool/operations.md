@@ -372,6 +372,13 @@ uv run --locked --all-extras python -m tennis_api.ingestion.fetch_enwiki --monit
 uv run --locked --all-extras python -m tennis_api.ingestion.fetch_enwiki --monitoring-dump enwiki-<YYYYMM>01 --raw-root <raw folder> --index <index file> --draw-players --manifest-dir <manifest folder>
 ```
 
+If some results of last season are not imported yet, for example early in the year
+or after a month you skipped, get both seasons: use
+`--title-regex "(<last year>|<year>) ATP Tour"` in the first command and
+`--season-draws <last year>-<year>` in the second. The third then covers both.
+Otherwise last season's matches are missing without a warning, and `coverage`
+can look too good.
+
 The last one prints the manifest's file name, which `check` and `import` take as
 `--manifest`.
 
