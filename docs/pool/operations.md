@@ -288,6 +288,10 @@ uv run --locked --all-extras python -m web_interface.draw_list --draw "<name of 
   but before the round starts, run it again with another file name. Change more
   than the ending: `round1b.json` after `round1.json`, not `round1.txt`.
   You can log both files: a match already saved is left alone.
+- A first round can take two or three days, and the last qualifiers may be filled
+  in after it has begun. Add those matches by hand, as in
+  [Before the matches](#before-the-matches), each with its own scheduled start.
+  The page IDs are on the players' articles.
 - A second file, `<name>.source.json`, keeps the version of the page that was
   read, when, and what was left out. It is written even if no match could be
   listed. Before you run `log`, compare the pairs in its `matches` with the
@@ -306,11 +310,8 @@ source as the training data. The dump of the 1st is ready about one to two weeks
 later, so an event waits roughly one to six weeks. That is fine for a monthly
 check, but it is no early warning.
 
-1. Put the new dump's pages in a new, empty private folder and make its manifest,
-   as for the training data, adding `--monitoring-dump enwiki-<YYYYMM>01` to each
-   `fetch_enwiki` command. It needs the season article, its draws and the players'
-   articles. Fetch again anything it prints as `unresolved`, or those matches are
-   missing. The [source policy](../data/HISTORICAL_SOURCE_POLICY.md#monitoring-results-2026-12-25)
+1. Get the new dump's pages and make their manifest, with the commands
+   [below](#get-the-dumps-pages). The [source policy](../data/HISTORICAL_SOURCE_POLICY.md#monitoring-results-2026-12-25)
    allows newer dumps for this only. First check that
    `https://dumps.wikimedia.org/enwiki/<YYYYMM>01/` exists and shows the multistream
    articles file as done. If not, wait and look again later. If that month's dump
@@ -349,6 +350,45 @@ check, but it is no early warning.
    stops. The check file marks it as `conflict`. Find out which one is right.
    If yours was wrong, remove it from `predictions.outcomes` in `monitoring.json`
    and run `check` and `import` again.
+
+### Get the dump's pages
+
+Use a new, empty private folder for each dump, outside the repository and the
+pool folder. First download the dump's index, about 300 MB:
+`https://dumps.wikimedia.org/enwiki/<YYYYMM>01/enwiki-<YYYYMM>01-pages-articles-multistream-index.txt.bz2`.
+Do not download the articles file itself: the commands read only the parts they
+need. Then run these three in order, for the season article, its draws and the
+players in their results:
+
+```bash
+uv run --locked --all-extras python -m tennis_api.ingestion.fetch_enwiki --monitoring-dump enwiki-<YYYYMM>01 --raw-root <raw folder> --index <index file> --title-regex "<year> ATP Tour"
+```
+
+```bash
+uv run --locked --all-extras python -m tennis_api.ingestion.fetch_enwiki --monitoring-dump enwiki-<YYYYMM>01 --raw-root <raw folder> --index <index file> --season-draws <year>
+```
+
+```bash
+uv run --locked --all-extras python -m tennis_api.ingestion.fetch_enwiki --monitoring-dump enwiki-<YYYYMM>01 --raw-root <raw folder> --index <index file> --draw-players --manifest-dir <manifest folder>
+```
+
+If some results of last season are not imported yet, for example early in the year
+or after a month you skipped, get both seasons: use
+`--title-regex "(<last year>|<year>) ATP Tour"` in the first command and
+`--season-draws <last year>-<year>` in the second. The third then covers both.
+Otherwise last season's matches are missing without a warning, and `coverage`
+can look too good.
+
+The last one prints the manifest's file name, which `check` and `import` take as
+`--manifest`.
+
+Each command prints the titles it could not get as `unresolved`. After
+`--season-draws`, many are normal. The season article does not say if a draw is
+named `Singles` or `Men's singles`, so both names are tried, and events still to
+come may have no draw yet. Only an event that is over and has **neither** name is
+a problem: its results cannot be read from this dump, so leave it for a later one.
+After `--draw-players`, every `unresolved` name is a player whose matches will be
+missing.
 
 ### Read the report
 

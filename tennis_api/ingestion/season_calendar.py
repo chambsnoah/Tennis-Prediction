@@ -4,12 +4,15 @@ Each English Wikipedia season article (``2015 ATP World Tour``, ``2024 ATP
 Tour``) has a schedule section, a table with one cell per tournament that
 names its category (Grand Slam, Tour Finals, Masters 1000, 500, 250 or team
 event) and links that edition's draw articles. Read from ``enwiki-20261201``,
-the cells link draws in two forms:
+the cells link draws in these forms:
 
 * a plain link, ``[[2015 Qatar ExxonMobil Open – Singles|Singles]]`` or
   ``[[2015 Brisbane International – Men's singles|Singles]]``;
 * the ``{{dl2|<edition>|S=1|D=1|...}}`` template (2026), where ``S=1`` links
-  ``<edition> – Singles`` and ``MS=1`` links ``<edition> – Men's singles``.
+  ``<edition> – Singles`` and ``MS=1`` links ``<edition> – Men's singles``;
+* the ``{{dlt|<edition>}}`` template (2027, read on 2027-01-02), which links
+  whichever of those two titles exists. The text does not say which, so both
+  are returned, and the one without an article is not found in the index.
 
 Only the schedule section is read, because records and history sections link
 draws of other seasons. Team events link no singles draw article, so they drop
@@ -21,7 +24,7 @@ found in the dump's index before it is fetched.
 ``schedule_entries`` reads the same cells for event metadata, under the rule
 the project owner set on 2026-12-14: the event starts on the Monday of the
 week the row lists (the week cell spans the rows below it; ``5 Jan``, ``Jan 3``,
-``31 Dec 2001`` or two weeks split by ``<br />``), and its category and
+``31 Dec 2001`` or two weeks split by ``<br />`` or a new line), and its category and
 surface lines and ``32S/16D`` draw size come from the tournament cell. A
 December week listed before any other week belongs to the previous year.
 """
@@ -35,6 +38,7 @@ import re
 _HEADING = re.compile(r"^==([^=].*?)==\s*$", re.MULTILINE)
 _LINK = re.compile(r"\[\[([^\[\]|]+?)(?:\|[^\[\]]*)?\]\]")
 _DL2 = re.compile(r"\{\{\s*dl2\s*\|([^{}]*)\}\}", re.IGNORECASE)
+_DLT = re.compile(r"\{\{\s*(?:dlt|draw[ _]links[ _]tour)\s*\|([^{}]*)\}\}", re.IGNORECASE)
 _SINGLES = re.compile(r".+ – (?:Singles|Men's singles)", re.IGNORECASE)
 _OLYMPIC = re.compile(r"Tennis at the \d{4} Summer Olympics – Men's singles", re.IGNORECASE)
 _SPACE = re.compile(r"[\s_]+")
@@ -103,12 +107,25 @@ def _dl2_titles(params: str) -> list[str]:
     return titles
 
 
+def _dlt_titles(params: str) -> list[str]:
+    edition = params.split("|")[0]
+    if not edition.strip() or "=" in edition:
+        return []
+    return [f"{_title(edition)} – {name}" for name in ("Singles", "Men's singles")]
+
+
+def _template_titles(text: str) -> list[tuple[int, list[str]]]:
+    """Each draw link template's place in ``text`` and the titles it may link."""
+    found = [(match.start(), _dl2_titles(match.group(1))) for match in _DL2.finditer(text)]
+    return found + [(match.start(), _dlt_titles(match.group(1))) for match in _DLT.finditer(text)]
+
+
 def draw_titles(wikitext: str, season: int) -> tuple[str, ...]:
     """Singles draw article titles linked from a season's schedule, in order."""
     section = schedule_section(wikitext)
     found: dict[str, None] = {}
     candidates = [(match.start(), [_title(match.group(1))]) for match in _LINK.finditer(section)]
-    candidates += [(match.start(), _dl2_titles(match.group(1))) for match in _DL2.finditer(section)]
+    candidates += _template_titles(section)
     for _, titles in sorted(candidates, key=lambda item: item[0]):
         for title in titles:
             season_draw = title.startswith(f"{season} ") and _SINGLES.fullmatch(title)
@@ -164,11 +181,16 @@ def _week(text: str) -> tuple[int, int, int | None] | None:
 
 
 def _weeks(cell: str) -> list[tuple[int, int, int | None]] | None:
-    parts = [_plain(part) for part in _BREAK.split(_NOWRAP.sub(r"\1", cell))]
-    weeks = [_week(part) for part in parts if part]
-    if not weeks or any(week is None for week in weeks):
-        return None
-    return [week for week in weeks if week is not None]
+    weeks: list[tuple[int, int, int | None]] = []
+    for part in _BREAK.split(_NOWRAP.sub(r"\1", cell)):
+        whole = _week(_plain(part))
+        # Two weeks may also stand on two lines (2027).
+        for week in [whole] if whole else [_week(line) for line in map(_plain, part.split("\n"))
+                                           if line]:
+            if week is None:
+                return None
+            weeks.append(week)
+    return weeks or None
 
 
 def _rows(section: str) -> list[list[str]]:
@@ -222,10 +244,10 @@ def _entry(title: str, cell: str, starts: tuple[date, ...]) -> ScheduleEntry:
 def _unreadable_week(cell: str) -> bool:
     """A first cell that is a week the parser cannot read (``TBD``), not a
     tournament or results cell carried down by an earlier ``rowspan``: those
-    always link something (``[[...]]`` or ``{{dl2|...}}``), while a week cell
-    is short plain text."""
+    always link something (``[[...]]``, ``{{dl2|...}}`` or ``{{dlt|...}}``), while
+    a week cell is short plain text."""
     text = _plain(cell)
-    return bool(text) and "[[" not in cell and not _DL2.search(cell) and len(text) <= 30
+    return bool(text) and "[[" not in cell and not _template_titles(cell) and len(text) <= 30
 
 
 def schedule_entries(wikitext: str, season: int) -> tuple[ScheduleEntry, ...]:
@@ -253,7 +275,7 @@ def schedule_entries(wikitext: str, season: int) -> tuple[ScheduleEntry, ...]:
             current = tuple(starts)
         for cell in row:
             titles = [_title(found.group(1)) for found in _LINK.finditer(cell)]
-            titles += [t for found in _DL2.finditer(cell) for t in _dl2_titles(found.group(1))]
+            titles += [t for _, linked in _template_titles(cell) for t in linked]
             for title in titles:
                 if title in wanted and title not in entries:
                     entries[title] = _entry(title, cell, current)

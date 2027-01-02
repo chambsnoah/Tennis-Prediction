@@ -121,3 +121,77 @@ def test_a_rowspan_continuation_linking_its_draw_only_by_dl2_keeps_the_date():
     )
     entries = {entry.draw_title: entry for entry in schedule_entries(text, 2031)}
     assert entries["2031 Hall Cup – Singles"].week_starts == (date(2030, 12, 29),)
+
+
+# The layout of the 2027 season article: links by ``dlt`` and no prize money yet.
+SCHEDULE_2027 = """
+== Schedule ==
+; Key
+{| class="wikitable"
+|-
+|[[ATP 250 tournaments|ATP 250]]
+|}
+=== January ===
+{| class="wikitable"
+! scope="col" |Week
+! scope="col" |Tournament
+|- style="vertical-align:top;"
+| rowspan="3" |4 Jan
+| style="background:#ECF2FF;" |[[2031 Team Cup|Team Cup]]<br/>[[Portville]]<br/>Team Cup<br/>Hard –  – 18 teams
+|
+|- style="vertical-align:top;"
+| rowspan="2" |[[2031 Harbour Classic|Harbour Classic]]<br/>[[Portville]], Nowhere<br/>ATP 250<br/>Hard (i) –  – 28S<br/>
+{{dlt|2031 Harbour Classic}}
+|
+|- style="vertical-align:top;"
+|
+|- style="vertical-align:top;"
+| rowspan="2" |18 Jan
+25 Jan
+| rowspan="2" |[[2031 Invented Slam|Invented Slam]]<br/>
+[[Bigcity]], Nowhere<br/>
+Grand Slam<br/>
+Hard –  – 128S<br/>
+{{Draw links tour|2031 Invented Slam|xd=1}}
+|
+|- style="vertical-align:top;"
+|
+|}
+== Results ==
+{{dlt|2031 Elsewhere Open}}
+"""
+
+
+def test_a_dlt_template_may_link_either_singles_title():
+    assert draw_titles(SCHEDULE_2027, 2031) == (
+        "2031 Harbour Classic – Singles", "2031 Harbour Classic – Men's singles",
+        "2031 Invented Slam – Singles", "2031 Invented Slam – Men's singles",
+    )
+    assert draw_titles("==Schedule==\n{{dlt|}} {{dlt|xd=1}}", 2031) == ()
+
+
+def test_the_2027_layout_gives_every_fact_of_the_row():
+    entries = {entry.draw_title: entry for entry in schedule_entries(SCHEDULE_2027, 2031)}
+    assert len(entries) == 4
+    harbour = entries["2031 Harbour Classic – Singles"]
+    assert harbour.week_starts == (date(2031, 1, 4),)
+    assert (harbour.category, harbour.surface, harbour.indoor, harbour.draw_size) == (
+        "ATP 250", "hard", True, 28
+    )
+    slam = entries["2031 Invented Slam – Men's singles"]
+    assert slam.week_starts == (date(2031, 1, 18), date(2031, 1, 25))
+    assert (slam.category, slam.surface, slam.draw_size) == ("Grand Slam", "hard", 128)
+
+
+def test_a_rowspan_continuation_linking_its_draw_only_by_dlt_keeps_the_date():
+    text = SCHEDULE_2027.replace(
+        "[[2031 Harbour Classic|Harbour Classic]]<br/>[[Portville]], Nowhere<br/>ATP 250<br/>"
+        "Hard (i) –  – 28S<br/>\n", "")
+    (entry, *_) = schedule_entries(text, 2031)
+    assert entry.week_starts == (date(2031, 1, 4),)
+
+
+def test_one_week_on_two_lines_is_still_one_week_and_a_half_read_cell_is_none():
+    for cell, weeks in (("18\nJan", (date(2031, 1, 18),)), ("18 Jan\nTBD", ())):
+        entries = schedule_entries(SCHEDULE_2027.replace("18 Jan\n25 Jan", cell), 2031)
+        assert entries[-1].week_starts == weeks

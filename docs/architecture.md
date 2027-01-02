@@ -330,9 +330,10 @@ sequence of bzip2 streams of about 100 pages, with an index of
 index and reads only their streams with HTTP byte ranges; `store_pages` keeps
 each wanted page's exact `<page>` bytes as `pages/<page id>-<oldid>.xml`,
 write-once, with its retrieval time in `pages.json`. `season_calendar.draw_titles`
-picks the singles draws a season article's schedule links (plain links or the
-`dl2` template). `python -m tennis_api.ingestion.fetch_enwiki` fetches the
-season articles, then their draws, follows redirects, and writes a raw manifest.
+picks the singles draws a season article's schedule links (plain links, or the
+`dl2` and `dlt` templates). `python -m tennis_api.ingestion.fetch_enwiki` fetches the
+season articles, then their draws (`--season-draws`) and the players in their
+results (`--draw-players`), follows redirects, and writes a raw manifest.
 Raw pages and manifests live outside git (the ignored `cache/` folder).
 
 **Raw manifests.** `build_manifest(root, pages, policy, as_of)` hashes raw files

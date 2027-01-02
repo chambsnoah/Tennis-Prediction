@@ -256,6 +256,30 @@ def test_a_retry_follows_a_stored_redirect_to_its_target(tmp_path):
     assert sorted(r.page_id for r in load_records(tmp_path).values()) == [20, 21, 22]
 
 
+def test_the_players_of_the_stored_results_are_listed(tmp_path):
+    draw = """{{4TeamBracket-Tennis3
+| RD1=Semifinals
+| RD2=Final
+| RD1-team01='''[[alpha Invented#Career|A]]'''
+| RD1-score01-1='''6'''
+| RD1-team02=[[Beta_Invented|B]]
+| RD1-score02-1=3
+| RD1-team03=[[Gamma Invented|G]]
+| RD1-score03-1=
+| RD1-team04=Delta Unlinked
+| RD1-score04-1=
+}}"""
+    data, index = _multistream([[
+        _page(1, "2031 Invented Open – Men's singles", draw),
+        _page(2, "2031 Invented Open – Singles", redirect="2031 Invented Open – Men's singles"),
+        _page(3, "2031 Invented Open", "[[Someone Else]]"),
+    ]])
+    pages, _ = fetch_pages(Reader(data), index, {entry.title for entry in index}, len(data))
+    store_pages(pages.values(), tmp_path, RETRIEVED)
+    # Only results need a player: the second pair has not played.
+    assert fetch_enwiki._draw_players(tmp_path) == {"Alpha Invented", "Beta Invented"}
+
+
 def test_a_store_waits_for_the_raw_roots_lock(dump, tmp_path):
     import threading
     import time
