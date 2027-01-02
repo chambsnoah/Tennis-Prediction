@@ -3,7 +3,7 @@
 Usage::
 
     python -m tennis_api.ingestion.fetch_enwiki --raw-root RAW --index INDEX.bz2 \\
-        (--titles FILE | --title-regex REGEX | --season-draws FIRST-LAST) \\
+        (--titles FILE | --title-regex REGEX | --season-draws FIRST-LAST | --draw-players) \\
         [--file-size BYTES] [--manifest-dir DIR] [--monitoring-dump enwiki-YYYYMM01]
 
 ``INDEX.bz2`` is the dump's multistream index, downloaded beforehand. Before it
@@ -11,7 +11,8 @@ is used, its SHA-1 is checked against the pinned dump's published
 ``sha1sums.txt``, fetched from the pinned dump's directory. ``--season-draws`` reads the
 season articles already in ``RAW`` (fetch them first with
 ``--title-regex '20(0\\d|1\\d|2[0-6]) ATP (World )?Tour'``) and fetches the
-singles draws their schedules link. Redirect pages are kept and their targets
+singles draws their schedules link. ``--draw-players`` then reads the draws in
+``RAW`` and fetches the articles of the players in their results. Redirect pages are kept and their targets
 fetched too. ``--manifest-dir`` then writes a raw manifest of every stored page.
 The policy record decides the dump and whether retrieval is allowed today; see
 ``dump_retrieval``. ``--monitoring-dump`` reads a newer monthly dump instead, if
@@ -46,8 +47,11 @@ from tennis_api.ingestion.dump_retrieval import (
     store_pages,
     verify_index,
 )
+from tennis_api.ingestion.draw_adapter import page_title
+from tennis_api.ingestion.enwiki_dataset import _DRAW
 from tennis_api.ingestion.manifest import build_manifest, write_manifest
 from tennis_api.ingestion.season_calendar import draw_titles
+from tennis_api.ingestion.wikitext_draws import parse_draws
 from tennis_api.source_policy import MonitoringDumpRefused, load_policy, monitoring_policy
 
 POLICY = Path(__file__).resolve().parents[2] / "docs" / "data" / "historical_source_policy.json"
@@ -87,6 +91,17 @@ def _season_draws(root: Path, first: int, last: int) -> dict[int, tuple[str, ...
             text = page.findtext("revision/text") or ""
             seasons[season] = seasons.get(season, ()) + draw_titles(text, season)
     return seasons
+
+
+def _draw_players(root: Path) -> set[str]:
+    """Titles of the players linked from the results of the stored draws."""
+    titles: set[str] = set()
+    for relative, record in _stored(root).items():
+        if record["redirect"] is None and _DRAW.fullmatch(str(record["title"])):
+            text = ET.parse(root / relative).getroot().findtext("revision/text") or ""
+            titles |= {page_title(entrant.link) for match in parse_draws(text).matches
+                       for entrant in (match.winner, match.loser) if entrant.link}
+    return titles
 
 
 def fetch_with_redirects(
@@ -148,6 +163,8 @@ def main(argv: list[str] | None = None) -> int:
     group.add_argument("--titles", type=Path, help="file with one exact title per line")
     group.add_argument("--title-regex", help="full-match regex over index titles")
     group.add_argument("--season-draws", help="season range FIRST-LAST, e.g. 2000-2026")
+    group.add_argument("--draw-players", action="store_true",
+                       help="the players in the results of the draws in RAW")
     parser.add_argument("--file-size", type=int, help="multistream file size in bytes")
     parser.add_argument("--manifest-dir", type=Path, help="write a raw manifest here")
     parser.add_argument("--monitoring-dump", help="newer monthly dump, for monitoring only")
@@ -176,6 +193,8 @@ def main(argv: list[str] | None = None) -> int:
     elif args.title_regex is not None:
         pattern = re.compile(args.title_regex)
         titles = {entry.title for entry in index if pattern.fullmatch(entry.title)}
+    elif args.draw_players:
+        titles = _draw_players(args.raw_root)
     else:
         first, _, last = args.season_draws.partition("-")
         seasons = _season_draws(args.raw_root, int(first), int(last or first))
