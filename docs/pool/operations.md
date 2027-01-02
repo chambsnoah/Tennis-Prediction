@@ -545,7 +545,48 @@ Build `registry.json`, `events.json` and `season.json` from reviewed records,
 then run the new tool beside the legacy one for the same events. Decide picks
 with the legacy tool. Record differences in scores, banks, uses and standings.
 
-### 3. Cut over only when parity is confirmed
+### 3. Check the private workbooks
+
+One command compares the finished workbooks with this code (#76). Run it only
+with the owner's permission, on workbooks kept outside Git:
+
+```bash
+uv run --locked --extra excel python -m tennis_pool.parity --events <workbook folder> --season <season workbook> --out ~/parity-check --allow-provisional
+```
+
+- The event workbooks must be named `NN - <Event>.xlsm`, where `NN` is the
+  event's place in the season (01 to 13). The command never changes a workbook.
+- It counts every player listed on each event's results sheet and compares each
+  one with `score_tournament`. The first eleven events should give 564.
+- It rebuilds each entry's season from the season workbook's event sheets (five
+  picks, their substitutes and the spreadsheet flag), scores it here, and
+  compares it with the workbook's banks, uses, bonus and totals.
+- `missing_values` counts required rows or values the workbook does not give.
+  The season cannot pass while there are any.
+- `notes` counts where the sheets go against a pool rule we assumed, such as a
+  substitute from another seed band. These are evidence for #75, not failures.
+- The printed result is safe to share: counts, digests, fixed codes and
+  pass/fail. `details.json` in the `--out` folder has real names. Keep it
+  private and never commit it. The folder must be new and outside any repository.
+- It exits with 0 when everything matches, 1 when something differs, and 2 when
+  it refuses to run. Without `--allow-provisional` it refuses, because the
+  commissioner has not confirmed the rules.
+
+A difference can be a bug here, a mistake in the workbook, or a pool rule we
+read wrong. Explain each one before changing code. The draw sheet does not mark
+walkovers, so a walkover can show up as a points difference. Picks drawn at
+random look like submitted ones, so the check cannot test the random-pick rules.
+
+Result on the full 2026 season (2027-01-01, provisional rules): all 564
+documented comparisons match, and so do the 98 from the last two events. All 77
+entries and 974 entry-events went through the ledger. Of 28,212 season
+comparisons, one differs: a misspelled name in a list typed by hand in the
+workbook, where the count beside it is right. Seven required values are missing:
+the workbook's use summary has no line for seven unseeded players, each picked
+once. Both are gaps in the workbook, so the command exits with 1. The workbook
+set's digest starts with `54e4c6de953b`.
+
+### 4. Cut over only when parity is confirmed
 
 Keep the legacy data read-only and the legacy tool usable until all of these
 hold:

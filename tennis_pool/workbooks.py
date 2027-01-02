@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
 from io import BytesIO
@@ -158,15 +159,18 @@ def _check_archive(data: bytes, limits: WorkbookLimits) -> None:
 
 
 def _sheet_rows(sheet: Any) -> tuple[list[tuple[Any, ...]], set[tuple[int, int]]]:
+    """Cell values, plus formula positions, or calculated empty text when values are loaded."""
     # Source dimensions may lie or be absent. Preflight bounds actual coordinates.
     sheet.reset_dimensions()
     rows = []
-    formulas: set[tuple[int, int]] = set()
+    found: set[tuple[int, int]] = set()
     for i, row in enumerate(sheet.iter_rows()):
         rows.append(tuple(cell.value for cell in row))
-        formulas.update((i, j) for j, cell in enumerate(row) if cell.data_type == "f")
+        # Excel stores a formula's "" as t="str" with no text; an uncalculated one has no type.
+        found.update((i, j) for j, cell in enumerate(row) if cell.data_type == "f"
+                     or (cell.data_type == "str" and cell.value is None))
     width = max((len(row) for row in rows), default=0)
-    return [row + (None,) * (width - len(row)) for row in rows], formulas
+    return [row + (None,) * (width - len(row)) for row in rows], found
 
 
 @dataclass(frozen=True)
@@ -330,10 +334,23 @@ def _support_summary(
         if (width < 2 or rows[0][0] not in ("Rank", "Rankings", "Rang", "Classement")
                 or rows[0][1] not in ("Player", "Joueur", "Nom")):
             raise _UnsupportedLayout
-        for row in rows[1:]:
-            if not any(v is not None for v in row):
-                continue
+        entries = [row for row in rows[1:] if any(v is not None for v in row)]
+        shared: set[PlayerId] = set()
+        if width > 2 and rows[0][2] == "Pr\u00e9nom":
+            # The full ATP list: skip its placeholder lines, and give no rank to a
+            # surname that several lines share, since the line meant is unknown.
+            named = [row for row in entries if row[1] not in (None, "#N/A", "BYE")]
+            missing += len(entries) - len(named)
+            entries = named
+            lines = Counter(identity(row[1]) for row in entries)
+            shared = {player_id for player_id, count in lines.items() if count > 1}
+            if shared:
+                warnings.append(sheet + ":shared_names_skipped")
+        for row in entries:
             player_id = identity(row[1])
+            if player_id in shared:
+                missing += 1
+                continue
             unique(player_id)
             rank = _rank(row[0])
             missing += rank is None
@@ -344,10 +361,20 @@ def _support_summary(
             raise _UnsupportedLayout
         current = None
         participants = set()
+        top = next(i for i, row in enumerate(rows) if row[0] == "Participants")
+        headings = rows[top][2:28:2]
+        if set(headings) == {"Joueur"}:
+            # The events are then named on the row above, and nothing else may come first.
+            if top == 0 or any(v is not None for row in rows[:top - 1] for v in row[:28]):
+                raise _UnsupportedLayout
+            headings = rows[top - 1][2:28:2]
+            if None in headings:
+                raise _UnsupportedLayout
+            rows = rows[top:]
         for row in rows:
             if row[0] == "Participants":
                 # When event headings are supplied, verify their positional order.
-                if any(row[2 + i * 2] not in (None, name) for i, name in enumerate(TOURNAMENTS)):
+                if any(v not in (None, name) for v, name in zip(headings, TOURNAMENTS)):
                     raise _UnsupportedLayout
                 continue
             if row[0] is not None:
@@ -365,6 +392,9 @@ def _support_summary(
                 raise _UnsupportedLayout
             for i in range(13):
                 value, category = row[2 + i * 2:4 + i * 2]
+                # Links to an empty cell give 0 or empty text.
+                value = None if value == "" or type(value) is int and value == 0 else value
+                category = None if category == "" else category
                 if value is None:
                     if category is not None:
                         raise WorkbookImportError("pick_band_without_player")
@@ -377,14 +407,18 @@ def _support_summary(
                 records += 1
                 substitutions += alternative
     elif sheet == "Classement":
-        if (len(rows) < 4 or width < 17 or rows[3][0] not in ("Position", "Rank", "Rang")
-                or rows[3][1] not in ("Participants", "Participant", "Nom")
-                or rows[3][16] != "Total"
-                or any(heading not in (None, name)
+        general = len(rows) > 3 and rows[3][:2] == (None, "Classement g\u00e9n\u00e9ral")
+        if (len(rows) < 4 or width < 17 or rows[3][16] != "Total"
+                or not general and (rows[3][0] not in ("Position", "Rank", "Rang")
+                                    or rows[3][1] not in ("Participants", "Participant", "Nom"))
+                or any(heading is not None and " ".join(str(heading).replace("-", " ").split())
+                       != name.replace("-", " ")
                        for heading, name in zip(rows[3][2:15], TOURNAMENTS))):
             raise _UnsupportedLayout
         for row in rows[4:]:
             if not any(v is not None for v in row):
+                if general:
+                    break    # other tables follow the general standings
                 continue
             who = participant(row[1])
             unique(who)
@@ -419,7 +453,13 @@ def _support_summary(
                                     for value, maximum in zip(row[offset:offset + 4], maxima)))
             count_col, names_col = (7, 8) if masters_only else (11, 12)
             names = row[names_col]
-            ids = [] if names is None else [identity(v) for v in str(names).split(",")]
+            ids = []
+            for name in [] if names is None else str(names).split(","):
+                try:
+                    ids.append(identity(name))
+                except IdentityResolutionError:
+                    # Typed by hand: a full stop sometimes stands for the comma.
+                    ids += [identity(part) for part in re.split(r"\.\s", name)]
             if len(set(ids)) != len(ids):
                 raise WorkbookImportError("duplicate_maxed_player")
             if row[count_col] is None:
@@ -436,10 +476,15 @@ def _support_summary(
         usage_participants = [participant(rows[2][j]) for j in columns]
         if len(set(usage_participants)) != len(usage_participants):
             raise WorkbookImportError("duplicate_usage_participant")
+        counts: dict[PlayerId, tuple[Any, ...]] = {}
         for row in rows[4:]:
             if not any(v is not None for v in row):
                 continue
             player_id = identity(row[0])
+            # The same line twice says nothing new; two different lines are a conflict.
+            if row[1:] == counts.setdefault(player_id, row[1:]) and player_id in seen:
+                warnings.append(sheet + ":repeated_line_skipped")
+                continue
             unique(player_id)
             if any(v is not None and j not in columns for j, v in enumerate(row[1:], 1)):
                 raise _UnsupportedLayout
@@ -538,7 +583,7 @@ def _preview(
             sources.append((season_wb, season_formulas, season_provenance))
         if "Draw" not in wb.sheetnames:
             raise WorkbookImportError("missing_Draw")
-        rows, _ = _sheet_rows(wb["Draw"])
+        rows, empty_text = _sheet_rows(wb["Draw"])
         _, formula_positions = _sheet_rows(formulas["Draw"])
         if not rows or len(rows[0]) < 4:
             raise WorkbookImportError("unsupported_Draw_layout")
@@ -549,7 +594,7 @@ def _preview(
         for label, allowed in zip(rows[start][1:4], (
             (None, "Player", "Joueur", "Nom"),
             (None, "Rank", "Rankings", "Rang", "Classement", "ATP"),
-            (None, "Seed", "T\u00eate de s\u00e9rie", "TS"),
+            (None, "Seed", "T\u00eate de s\u00e9rie", "TS", "Favoris"),
         )):
             if label not in allowed:
                 raise WorkbookImportError("unsupported_Draw_columns")
@@ -558,17 +603,21 @@ def _preview(
             if rows[i][j] is None:
                 if "Draw:missing_formula_cache" not in warnings:
                     warnings.append("Draw:missing_formula_cache")
-                if i > start and j in (0, 1, 3):
+                # A calculated empty seed means unseeded; an empty position or name is an error.
+                if i > start and (j in (0, 1) or j == 3 and (i, j) not in empty_text):
                     raise WorkbookImportError("Draw:required_formula_cache_absent")
         slots = []
         rankings = []
         for row in rows[start + 1:]:
             if row[0] is None:
-                if any(v is not None for v in row[1:]):
+                # Helper lists to the right of the 24 bracket columns are not draw lines.
+                if any(v is not None for v in row[1:24]):
                     raise WorkbookImportError("draw_row_without_position")
                 continue
             position = _integer(row[0])
             name = row[1]
+            if format == "M6" and position > 64 and type(name) is int and name == 0:
+                name = None    # padding linked to an empty cell
             if name is None or (isinstance(name, str) and name.strip().casefold() == "bye"):
                 if row[2] not in (None, 9999, "#N/A") or row[3] is not None:
                     raise WorkbookImportError("invalid_bye_rank_or_seed")
@@ -590,7 +639,7 @@ def _preview(
         if format == "M6" and len(slots) == 128:
             if any(slot.kind is not EntryKind.BYE or slot.position != i
                    for i, slot in enumerate(slots[64:], 65)) or any(
-                       any(value is not None for value in row[4:])
+                       any(isinstance(value, str) for value in row[4:22])
                        for row in rows[start + 1:] if row[0] is not None and row[0] > 64
                    ):
                 raise WorkbookImportError("unsupported_six_round_padding")
@@ -598,8 +647,13 @@ def _preview(
             warnings.append("trailing_bye_padding_removed")
         if len(slots) != size or sum(s.player_id is not None for s in slots) != entrants:
             raise WorkbookImportError("draw_slot_or_entrant_count_mismatch")
-        if sorted(s.seed for s in slots if s.seed is not None) != list(range(1, seed_count + 1)):
+        seeds = [s.seed for s in slots if s.seed is not None]
+        # A seed who withdraws after the draw leaves a gap; a mostly unseeded sheet is an error.
+        if (len(set(seeds)) != len(seeds) or max(seeds, default=0) > seed_count
+                or len(seeds) < seed_count * 3 // 4):
             raise WorkbookImportError("draw_seed_count_mismatch")
+        if len(seeds) < seed_count:
+            warnings.append("Draw:seeds_missing")
         summaries = []
         missing_sheets = []
         unsupported = []
@@ -614,9 +668,10 @@ def _preview(
             if len(matches) > 1:
                 raise WorkbookImportError("ambiguous_support_sheet_sources")
             book, formula_book, evidence = matches[0]
-            support_rows, _ = _sheet_rows(book[sheet])
+            support_rows, empty_text = _sheet_rows(book[sheet])
             _, support_formulas = _sheet_rows(formula_book[sheet])
-            absent = {(i, j) for i, j in support_formulas if support_rows[i][j] is None}
+            absent = {(i, j) for i, j in support_formulas - empty_text
+                      if support_rows[i][j] is None}
             if absent:
                 warnings.append(sheet + ":missing_formula_cache")
             # Missing key caches cannot be mistaken for blank/no-history rows.

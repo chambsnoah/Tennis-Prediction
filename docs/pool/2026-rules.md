@@ -329,9 +329,9 @@ formula rounded by largest remainder in cents, not from the page 7 examples.
 Event prizes rank only `event_payout_eligible` ledger entries; season standings
 rank every entry, including random-assigned points and the submission bonus.
 
-Synthetic summary reconciliation is not real commissioner-workbook parity. No
-private corpus is read or published by this change, and issue #21 stays open until
-the authorized private summary comparison is independently evidenced.
+The private comparison with the real 2026 workbooks is recorded in
+[check the private workbooks](operations.md#3-check-the-private-workbooks)
+(#76). It shows that results agree; it does not confirm any provisional rule.
 
 Commissioner confirmation is deferred and is not a blocker for provisional
 development. The issue's original commissioner-confirmation criterion is not
@@ -344,9 +344,7 @@ evidence where needed; it never infers missing eliminations or awards multiple
 champions from partial results. The migrated name-based optimizer remains legacy.
 
 The synthetic table, bonus, 391-point worked-total and canonical result tests are
-not source-workbook parity. The requested 564 player-event comparisons remain
-unverified, and the old 515-comparison claim is not independently reproducible.
-No private workbook is published or inspected by this scoring change. Complete
-the authorized privacy/source audit and record an independently counted corpus
-with source fingerprints and expected components before claiming that criterion.
+not source-workbook parity. That was checked separately and privately: all 564
+documented player-event comparisons match (#76). The old 515-comparison claim is
+not reproducible. No private workbook is published.
 Full optimizer implementation is also not claimed.
