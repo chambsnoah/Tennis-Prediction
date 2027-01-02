@@ -14,7 +14,7 @@ piece in detail. This page covers the order of operations.
 | --- | --- | --- |
 | Code | `pool_optimizer/` (`run_analysis.py`, `fill_entry_form.py`, `pool.*`) | `tennis_pool` package and `web_interface` local app |
 | Data | `pool_optimizer/data/` plus the commissioner workbooks kept there | An operator-owned pool directory named by `TENNIS_POOL_ROOT` |
-| Status | Tool for live picks. Its data must first be migrated to the cited format (#78): `pool/information.py` refuses a run while `form_overrides.json` holds retired keys. See [its README](../../pool_optimizer/README.md) | Synthetic tests pass; real parity and a calibrated provider are still open |
+| Status | Tool for live picks. Its data must first be migrated to the cited format (#78): `pool/information.py` refuses a run while `form_overrides.json` holds retired keys. See [its README](../../pool_optimizer/README.md) | Scoring and season parity are checked (#76) and a model is released (#96). The commissioner has not confirmed the rules (#75), so it is not time to cut over yet |
 
 The new tool reads legacy data only as input and never writes to
 `pool_optimizer/data/` or to a workbook. Keep both tools installed until every
@@ -55,7 +55,8 @@ mkdir -m 700 ~/tennis-pool
 mkdir -m 700 ~/tennis-pool/history
 ```
 
-Files the app reads from it:
+Files the app reads from it. The first two are required: without them the app
+stops at start with `pool_input_missing`.
 
 - `registry.json` holds the reviewed `IdentityRegistry` (`to_dict()` output).
   Every workbook player label needs an exact reviewed alias here.
@@ -591,14 +592,19 @@ set's digest starts with `54e4c6de953b`.
 Keep the legacy data read-only and the legacy tool usable until all of these
 hold:
 
-- Scoring parity: every player-event score in the authorized workbooks matches
-  `tennis_pool.scoring` (#76).
-- Summary parity: `reconcile_workbook` reports no unexplained difference on
-  the real season (#76).
-- The commissioner has confirmed the provisional rule decisions, so strict
-  mode passes (#75).
-- The confirmed model is [released](#release-the-model) and the app runs with
-  `--released-model` (#96). Without one, the new tool cannot recommend.
+- **Met.** Scoring parity: every player-event score in the authorized workbooks
+  matches `tennis_pool.scoring` (#76).
+- **Met.** Summary parity: `reconcile_workbook` reports no unexplained difference
+  on the real season (#76). The differences left are gaps in the workbook,
+  explained in step 3.
+- **Not met.** The commissioner has confirmed the provisional rule decisions, so
+  strict mode passes (#75). Until then the new tool can only advise on assumed
+  rules. That is the pool owner's choice, not a confirmation.
+- **Met on the owner's computer.** The confirmed model is
+  [released](#release-the-model) and the app runs with `--released-model` (#96).
+  Without one, the new tool cannot recommend.
+
+So do not cut over yet: keep running in shadow as in step 2.
 
 Record each confirmation on its issue before relying on the new tool for a
 real sheet.
