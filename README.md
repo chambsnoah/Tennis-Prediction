@@ -234,9 +234,8 @@ uv export --locked --all-extras --group dev --no-emit-project --no-hashes --no-a
 uv run --locked pip-audit --strict --disable-pip --no-deps -r /tmp/tennis-audit.txt
 ```
 
-Chronological model smoke evaluation will join these gates when the
-chronological backtesting harness is implemented; no accuracy threshold is
-claimed by the current CI.
+CI also runs the chronological backtest (`python -m tennis_api.evaluation`) on
+invented data. It shows that the harness works; it claims no accuracy.
 
 ---
 

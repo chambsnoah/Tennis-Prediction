@@ -16,7 +16,8 @@ the Shanghai/Paris checklists (what to archive, refresh and re-run per event).
 This README covers the code; the playbook covers the process.
 
 This tool and `data/` stay in place, read-only to the new `tennis_pool` tool,
-until scoring and summary parity are confirmed. See
+until every cutover condition holds. Parity is checked (#76), but the
+commissioner has not confirmed the rules (#75). See
 [local operation and migration](../docs/pool/operations.md) for the freeze,
 shadow-run, cutover and rollback steps.
 
@@ -26,8 +27,9 @@ shadow-run, cutover and rollback steps.
    workbooks: draws with results, rankings, everyone's picks, quota banks.
 2. **Scoring formulas** ([pool/scoring.py](pool/scoring.py)) now import shared
    arithmetic from `tennis_pool.scoring`. The historical claim of 515 matching
-   player-event scores is not independently reproducible from repository fixtures;
-   issue #20 requires 564 and remains unverified. The private-workbook diagnostic
+   player-event scores is not reproducible. The documented 564 comparisons were
+   checked privately with `tennis_pool.parity` and all match (#76); that checked
+   the new tool, not this one. The private-workbook diagnostic
    (`tests/test_scoring.py`) fails on missing fixtures/count mismatches and does
    not establish canonical service parity. Use `tennis_pool.results` for gated,
    ID-based complete-bracket scoring; this optimizer's reconstruction is legacy.
